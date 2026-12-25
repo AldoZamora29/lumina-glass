@@ -1,0 +1,97 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Lumina Glass",
+  "version": "1.0.0",
+  "identifier": "com.luminaglass.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "notch",
+        "title": "Lumina Glass Notch",
+        "url": "index.html?window=notch",
+        "width": 520,
+        "height": 340,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
+      },
+      {
+        "label": "side-hud",
+        "title": "Lumina Glass Side HUD",
+        "url": "index.html?window=side-hud",
+        "width": 228,
+        "height": 310,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
+      },
+      {
+        "label": "dock",
+        "title": "Lumina Glass Dock",
+        "url": "index.html?window=dock",
+        "width": 980,
+        "height": 648,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "focus": false,
+        "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' blob: data:; img-src 'self' data: blob: asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http://localhost:1420 ws://localhost:1420"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "publisher": "Lumina Glass",
+    "shortDescription": "Notch dinámico, Dock y Widgets con estética Liquid Glass para Windows",
+    "longDescription": "Lumina Glass transforma el escritorio de Windows con un Notch superior dinámico, un Dock inferior con Launchpad y Centro de Control, panel lateral de brillo/volumen y widgets flotantes acelerados por WebGL2.",
+    "copyright": "Copyright © 2026 Lumina Glass",
+    "category": "Utility",
+    "windows": {
+      "nsis": {
+        "languages": [
+          "Spanish",
+          "English"
+        ],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

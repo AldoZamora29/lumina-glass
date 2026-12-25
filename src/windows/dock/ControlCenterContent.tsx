@@ -1,0 +1,1287 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import {
+  Bluetooth,
+  ChevronRight,
+  Leaf,
+  Loader2,
+  Music2,
+  Pause,
+  Play,
+  Scan,
+  Settings,
+  SkipBack,
+  SkipForward,
+  Timer,
+  VolumeX,
+  Wifi,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
+import {
+  ConnectivitySubmenu,
+  invokeWithTimeout,
+  type BluetoothMenuStateDto,
+} from "../../components/ConnectivitySubmenu";
+import { EMPTY_MEDIA_STATE, type MediaState } from "../notch/MusicTab";
+import { VerticalGlassSlider } from "../side-hud/VerticalGlassSlider";
+import type { AudioStateDto, SystemStatusDto, TimerStateDto } from "./DockApp";
+
+interface BrightnessState {
+  level: number;
+  supported: boolean;
+}
+
+interface AppAudioSessionDto {
+  id: string;
+  name: string;
+  volume: number;
+  muted: boolean;
+  active: boolean;
+}
+
+interface ControlCenterContentProps {
+  openSeq: number;
+  isOpen: boolean;
+  sysStatus: SystemStatusDto;
+  audio: AudioStateDto;
+  onAudioChange: (next: AudioStateDto) => void;
+  onRefreshStatus?: () => void;
+  timer: TimerStateDto;
+  onSelectTimerMinutes: (mins: number) => void;
+  onToggleTimer: () => void;
+  onResetTimer: () => void;
+  onClose: () => void;
+}
+
+let cachedBtMenuState: BluetoothMenuStateDto | null = null;
+
+function normalizeBtState(st: BluetoothMenuStateDto): BluetoothMenuStateDto {
+  const radioOn = Boolean(st.radioOn);
+  return {
+    ...st,
+    radioOn,
+    radioAvailable: st.radioAvailable !== false,
+    devices: radioOn ? st.devices ?? [] : [],
+  };
+}
+
+function mergeAppSessions(
+  prev: AppAudioSessionDto[],
+  incoming: AppAudioSessionDto[],
+  draggingId: string | null,
+  pending: Record<string, number>
+): AppAudioSessionDto[] {
+  const prevById = new Map(prev.map((s) => [s.id, s]));
+  return incoming.map((sess) => {
+    if (sess.id === draggingId || Object.prototype.hasOwnProperty.call(pending, sess.id)) {
+      const local = prevById.get(sess.id);
+      if (local) {
+        return {
+          ...sess,
+          volume: Object.prototype.hasOwnProperty.call(pending, sess.id)
+            ? pending[sess.id]
+            : local.volume,
+          muted: local.muted,
+        };
+      }
+    }
+    return sess;
+  });
+}
+
+export function ControlCenterContent({
+  openSeq,
+  isOpen,
+  sysStatus,
+  audio,
+  onAudioChange,
+  onRefreshStatus,
+  timer,
+  onSelectTimerMinutes,
+  onToggleTimer,
+  onResetTimer,
+  onClose,
+}: ControlCenterContentProps) {
+  const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
+  const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
+  const [brightness, setBrightness] = useState<BrightnessState>({
+    level: 50,
+    supported: true,
+  });
+  const [appSessions, setAppSessions] = useState<AppAudioSessionDto[]>([]);
+  const [activeSubmenu, setActiveSubmenu] = useState<"wifi" | "bluetooth" | null>(null);
+  const [energySaverPending, setEnergySaverPending] = useState<boolean | null>(null);
+  const [draggingAppId, setDraggingAppId] = useState<string | null>(null);
+  const [wifiHovered, setWifiHovered] = useState(false);
+  const [wifiPressed, setWifiPressed] = useState(false);
+  const [hoveredAppRowId, setHoveredAppRowId] = useState<string | null>(null);
+  const [btState, setBtState] = useState<BluetoothMenuStateDto | null>(() => cachedBtMenuState);
+  const [btToggling, setBtToggling] = useState(false);
+  const [btIconHovered, setBtIconHovered] = useState(false);
+  const [btBodyHovered, setBtBodyHovered] = useState(false);
+
+  const mountedRef = useRef(true);
+  const volumePendingRef = useRef<number | null>(null);
+  const volumeSendingRef = useRef(false);
+  const brightnessPendingRef = useRef<number | null>(null);
+  const brightnessSendingRef = useRef(false);
+  const draggingSessionPidRef = useRef<string | null>(null);
+  const appVolPendingRef = useRef<Record<string, number>>({});
+  const appVolTimerRef = useRef<number | null>(null);
+  const appVolInFlightRef = useRef(false);
+
+  const flushAppVolumeQueue = useCallback(() => {
+    if (appVolTimerRef.current !== null) {
+      window.clearTimeout(appVolTimerRef.current);
+      appVolTimerRef.current = null;
+    }
+    if (appVolInFlightRef.current) {
+      appVolTimerRef.current = window.setTimeout(() => {
+        appVolTimerRef.current = null;
+        flushAppVolumeQueue();
+      }, 30);
+      return;
+    }
+    const entries = Object.entries(appVolPendingRef.current);
+    if (entries.length === 0) return;
+    appVolPendingRef.current = {};
+    appVolInFlightRef.current = true;
+    void Promise.allSettled(
+      entries.map(([appId, volume]) =>
+        invoke<AppAudioSessionDto[]>("set_app_audio_volume", { appId, volume })
+      )
+    )
+      .then((results) => {
+        for (let i = results.length - 1; i >= 0; i--) {
+          const r = results[i];
+          if (r.status === "fulfilled") {
+            setAppSessions((prev) =>
+              mergeAppSessions(prev, r.value, draggingSessionPidRef.current, appVolPendingRef.current)
+            );
+            break;
+          }
+        }
+      })
+      .finally(() => {
+        appVolInFlightRef.current = false;
+        if (Object.keys(appVolPendingRef.current).length > 0 && appVolTimerRef.current === null) {
+          appVolTimerRef.current = window.setTimeout(() => {
+            appVolTimerRef.current = null;
+            flushAppVolumeQueue();
+          }, 30);
+        }
+      });
+  }, []);
+
+  const scheduleAppVolume = useCallback(
+    (appId: string, val: number) => {
+      appVolPendingRef.current[appId] = val;
+      if (appVolTimerRef.current === null) {
+        appVolTimerRef.current = window.setTimeout(() => {
+          appVolTimerRef.current = null;
+          flushAppVolumeQueue();
+        }, 30);
+      }
+    },
+    [flushAppVolumeQueue]
+  );
+
+  useEffect(() => {
+    const endDrag = () => {
+      if (draggingSessionPidRef.current !== null) {
+        draggingSessionPidRef.current = null;
+        setDraggingAppId(null);
+        if (Object.keys(appVolPendingRef.current).length > 0) {
+          flushAppVolumeQueue();
+        }
+      }
+    };
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
+    return () => {
+      window.removeEventListener("pointerup", endDrag);
+      window.removeEventListener("pointercancel", endDrag);
+      if (appVolTimerRef.current !== null) {
+        window.clearTimeout(appVolTimerRef.current);
+        appVolTimerRef.current = null;
+      }
+    };
+  }, [flushAppVolumeQueue]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const unlistenMedia = listen<MediaState>("media:changed", (ev) =>
+      setMedia(ev.payload)
+    );
+    const unlistenBright = listen<BrightnessState>("brightness:changed", (ev) =>
+      setBrightness(ev.payload)
+    );
+    const unlistenBt = listen<BluetoothMenuStateDto>("bluetooth:changed", (ev) => {
+      if (cancelled || !ev.payload) return;
+      const normalized = normalizeBtState(ev.payload);
+      cachedBtMenuState = normalized;
+      setBtState(normalized);
+    });
+
+    invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
+      .then((st) => {
+        if (cancelled || !st) return;
+        const normalized = normalizeBtState(st);
+        cachedBtMenuState = normalized;
+        setBtState(normalized);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      void unlistenMedia.then((f) => f());
+      void unlistenBright.then((f) => f());
+      void unlistenBt.then((f) => f());
+    };
+  }, []);
+
+  useEffect(() => {
+    setEnergySaverPending(null);
+  }, [sysStatus.energySaverOn]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      const tid = window.setTimeout(() => {
+        setActiveSubmenu(null);
+      }, 160);
+      return () => window.clearTimeout(tid);
+    }
+    setActiveSubmenu(null);
+    invoke<MediaState>("get_media_state").then(setMedia).catch(() => {});
+    invoke<AudioStateDto>("get_audio_state").then(onAudioChange).catch(() => {});
+    invoke<BrightnessState>("get_brightness_state").then(setBrightness).catch(() => {});
+    invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
+      .then((st) => {
+        if (!mountedRef.current || !st) return;
+        const normalized = normalizeBtState(st);
+        cachedBtMenuState = normalized;
+        setBtState(normalized);
+      })
+      .catch(() => {});
+    invoke<AppAudioSessionDto[]>("get_app_audio_sessions")
+      .then((list) =>
+        setAppSessions((prev) =>
+          mergeAppSessions(prev, list, draggingSessionPidRef.current, appVolPendingRef.current)
+        )
+      )
+      .catch(() => {});
+
+    const id = window.setInterval(() => {
+      invoke<AppAudioSessionDto[]>("get_app_audio_sessions")
+        .then((list) =>
+          setAppSessions((prev) =>
+            mergeAppSessions(prev, list, draggingSessionPidRef.current, appVolPendingRef.current)
+          )
+        )
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(id);
+  }, [isOpen, openSeq, onAudioChange]);
+
+  const flushVolumeQueue = () => {
+    if (volumeSendingRef.current || volumePendingRef.current === null) return;
+    const pct = volumePendingRef.current;
+    volumePendingRef.current = null;
+    volumeSendingRef.current = true;
+    invoke<AudioStateDto>("set_audio_volume", { volume: pct / 100 })
+      .then((st) => {
+        if (volumePendingRef.current === null) onAudioChange(st);
+      })
+      .catch(() => {})
+      .finally(() => {
+        volumeSendingRef.current = false;
+        if (volumePendingRef.current !== null) flushVolumeQueue();
+      });
+  };
+
+  const handleVolumeChange = (pct: number) => {
+    onAudioChange({ volume: pct / 100, muted: false });
+    volumePendingRef.current = pct;
+    flushVolumeQueue();
+  };
+
+  const flushBrightnessQueue = () => {
+    if (brightnessSendingRef.current || brightnessPendingRef.current === null) return;
+    const level = brightnessPendingRef.current;
+    brightnessPendingRef.current = null;
+    brightnessSendingRef.current = true;
+    invoke<BrightnessState>("set_brightness", { level })
+      .then((st) => {
+        if (brightnessPendingRef.current === null) setBrightness(st);
+      })
+      .catch(() => {})
+      .finally(() => {
+        brightnessSendingRef.current = false;
+        if (brightnessPendingRef.current !== null) flushBrightnessQueue();
+      });
+  };
+
+  const handleBrightnessChange = (level: number) => {
+    setBrightness((prev) => ({ ...prev, level }));
+    brightnessPendingRef.current = level;
+    flushBrightnessQueue();
+  };
+
+  const validThumb =
+    media.thumbnailDataUrl && brokenThumbUrl !== media.thumbnailDataUrl
+      ? media.thumbnailDataUrl
+      : null;
+
+  const volumePct = Math.round(audio.volume * 100);
+  const energySaverOn = energySaverPending ?? Boolean(sysStatus.energySaverOn);
+  const timerTotalSec = timer.totalSec;
+  const timerRemainingSec = timer.remainingSec;
+  const timerRunning = timer.running;
+
+  const btRadioAvailable = btState ? btState.radioAvailable !== false : true;
+  const btRadioOn = Boolean(btState?.radioOn);
+  const btConnectedDevices = btRadioOn
+    ? (btState?.devices ?? []).filter((d) => d.connected)
+    : [];
+  const btExtraCount = Math.max(0, btConnectedDevices.length - 1);
+  const btPrimaryLabel = btRadioOn
+    ? btConnectedDevices.length > 0
+      ? btConnectedDevices[0].name
+      : "Activado"
+    : "Apagado";
+  const btSubtitleSummary =
+    btExtraCount > 0 ? `${btPrimaryLabel} +${btExtraCount}` : btPrimaryLabel;
+  const btConnectedTooltip =
+    btConnectedDevices.length > 0
+      ? btConnectedDevices.map((d) => d.name).join(", ")
+      : btPrimaryLabel;
+
+  const handleToggleBluetoothRadio = () => {
+    if (btToggling || !btRadioAvailable) return;
+    const next = !btRadioOn;
+    setBtToggling(true);
+    void invokeWithTimeout(
+      invoke<boolean>("set_bluetooth_radio", { enabled: next }),
+      10_000,
+      "Tiempo de espera agotado al cambiar Bluetooth."
+    )
+      .then((result) => {
+        const confirmed = typeof result === "boolean" ? result : next;
+        setBtState((prev) => {
+          const updated: BluetoothMenuStateDto = {
+            radioOn: confirmed,
+            radioAvailable: prev ? prev.radioAvailable !== false : true,
+            devices: confirmed ? prev?.devices ?? [] : [],
+            error: null,
+          };
+          cachedBtMenuState = updated;
+          return updated;
+        });
+        onRefreshStatus?.();
+        return invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
+          .then((st) => {
+            if (!mountedRef.current || !st) return;
+            const normalized = normalizeBtState(st);
+            cachedBtMenuState = normalized;
+            setBtState(normalized);
+          })
+          .catch(() => {});
+      })
+      .catch(() => {
+        void invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
+          .then((st) => {
+            if (!mountedRef.current || !st) return;
+            const normalized = normalizeBtState(st);
+            cachedBtMenuState = normalized;
+            setBtState(normalized);
+          })
+          .catch(() => {});
+      })
+      .finally(() => {
+        if (mountedRef.current) {
+          setBtToggling(false);
+        }
+      });
+  };
+
+  const handleToggleEnergySaver = () => {
+    const next = !energySaverOn;
+    setEnergySaverPending(next);
+    void invoke<boolean>("set_energy_saver", { enabled: next })
+      .then(() => {
+        setEnergySaverPending(null);
+        onRefreshStatus?.();
+      })
+      .catch(() => {
+        setEnergySaverPending(null);
+      });
+  };
+
+  if (activeSubmenu !== null) {
+    return (
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          padding: 13,
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+        <ConnectivitySubmenu
+          mode={activeSubmenu}
+          compact={false}
+          onBack={() => {
+            if (activeSubmenu === "bluetooth") {
+              void invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
+                .then((st) => {
+                  if (!mountedRef.current || !st) return;
+                  const normalized = normalizeBtState(st);
+                  cachedBtMenuState = normalized;
+                  setBtState(normalized);
+                })
+                .catch(() => {});
+            }
+            setActiveSubmenu(null);
+          }}
+          onStatusChanged={onRefreshStatus}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: "100%",
+        height: "100%",
+        padding: 13,
+        display: "flex",
+        flexDirection: "column",
+        gap: 9,
+      }}
+    >
+      {/* Row 1: Wi-Fi Card + Music Card */}
+      <div
+        key={`r1-${openSeq}`}
+        className="cc-row-bounce"
+        style={
+          {
+            "--cc-delay": "25ms",
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gap: 10,
+          } as React.CSSProperties
+        }
+      >
+        <button
+          type="button"
+          className="cc-card"
+          onClick={() => setActiveSubmenu("wifi")}
+          onMouseEnter={() => setWifiHovered(true)}
+          onMouseLeave={() => {
+            setWifiHovered(false);
+            setWifiPressed(false);
+          }}
+          onPointerDown={() => setWifiPressed(true)}
+          onPointerUp={() => setWifiPressed(false)}
+          onPointerCancel={() => setWifiPressed(false)}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+            padding: 12,
+            minHeight: 100,
+            textAlign: "left",
+            cursor: "pointer",
+            transform: wifiPressed
+              ? "scale(0.965)"
+              : wifiHovered
+              ? "translateY(-1.5px)"
+              : "none",
+            boxShadow: wifiHovered ? "0 8px 20px rgba(0, 0, 0, 0.24)" : "none",
+            transition:
+              "transform 170ms cubic-bezier(0.34, 1.56, 0.64, 1), background 140ms ease, border-color 140ms ease, box-shadow 180ms ease",
+          }}
+        >
+          <div
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: "50%",
+              background: sysStatus.wifiConnected ? "var(--accent)" : "rgba(255,255,255,0.14)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#ffffff",
+              boxShadow: sysStatus.wifiConnected ? "0 3px 10px var(--accent-glow)" : "none",
+              transform: wifiPressed
+                ? "scale(0.92)"
+                : wifiHovered
+                ? "scale(1.06)"
+                : "scale(1)",
+              transition:
+                "background 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 220ms ease, transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+            }}
+          >
+            {sysStatus.wifiConnected ? <Wifi size={16} /> : <WifiOff size={16} />}
+          </div>
+          <div style={{ minWidth: 0, width: "100%" }}>
+            <div
+              style={{
+                fontSize: 13,
+                fontWeight: 650,
+                color: "#ffffff",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              {sysStatus.wifiConnected ? sysStatus.wifiSsid || "Wi-Fi conectado" : "Sin Wi-Fi"}
+            </div>
+            <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.68)", marginTop: 1 }}>
+              Wi-Fi · {sysStatus.wifiQualityLabel}
+            </div>
+          </div>
+        </button>
+
+        <div
+          className="cc-card"
+          style={{
+            position: "relative",
+            overflow: "hidden",
+            padding: 12,
+            minHeight: 100,
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+          }}
+        >
+          {validThumb && (
+            <div
+              style={{
+                position: "absolute",
+                inset: -14,
+                backgroundImage: `url("${validThumb}")`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+                filter: "blur(20px) saturate(1.4)",
+                opacity: 0.25,
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          <div
+            style={{
+              position: "relative",
+              zIndex: 1,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+            }}
+          >
+            <div
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 10,
+                overflow: "hidden",
+                background: "rgba(255,255,255,0.12)",
+                border: "1px solid rgba(255,255,255,0.16)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              {validThumb ? (
+                <img
+                  src={validThumb}
+                  alt=""
+                  draggable={false}
+                  onError={() => setBrokenThumbUrl(media.thumbnailDataUrl)}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+              ) : (
+                <Music2 size={16} color="rgba(255,255,255,0.85)" />
+              )}
+            </div>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  fontWeight: 650,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {media.hasSession ? media.title || media.sourceApp : "Sin reproducción"}
+              </div>
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: "rgba(255,255,255,0.65)",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {media.hasSession ? media.artist || media.sourceApp : "Música"}
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              position: "relative",
+              zIndex: 1,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-around",
+              paddingTop: 2,
+            }}
+          >
+            <button
+              type="button"
+              className="media-btn"
+              disabled={!media.hasSession}
+              title="Pista anterior"
+              aria-label="Pista anterior"
+              style={{ width: 26, height: 26 }}
+              onClick={() => void invoke("media_prev").catch(() => {})}
+            >
+              <SkipBack size={13} fill="currentColor" />
+            </button>
+            <button
+              type="button"
+              className="media-btn"
+              disabled={!media.hasSession}
+              title={media.isPlaying ? "Pausar" : "Reproducir"}
+              aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
+              style={{ width: 28, height: 28 }}
+              onClick={() => void invoke("media_play_pause").catch(() => {})}
+            >
+              {media.isPlaying ? (
+                <Pause size={15} fill="currentColor" />
+              ) : (
+                <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
+              )}
+            </button>
+            <button
+              type="button"
+              className="media-btn"
+              disabled={!media.hasSession}
+              title="Siguiente pista"
+              aria-label="Siguiente pista"
+              style={{ width: 26, height: 26 }}
+              onClick={() => void invoke("media_next").catch(() => {})}
+            >
+              <SkipForward size={13} fill="currentColor" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Brightness + Volume Vertical Sliders + 2x2 Quick Tiles */}
+      <div
+        key={`r2-${openSeq}`}
+        className="cc-row-bounce"
+        style={
+          {
+            "--cc-delay": "55ms",
+            display: "grid",
+            gridTemplateColumns: "auto auto 1fr",
+            gap: 10,
+            alignItems: "stretch",
+          } as React.CSSProperties
+        }
+      >
+        <VerticalGlassSlider
+          label="Brillo"
+          width={74}
+          height={146}
+          value={brightness.level}
+          disabled={!brightness.supported}
+          icon={({ value, isDragging }) => (
+            <AnimatedSunIcon value={value} active={isDragging} size={18} />
+          )}
+          onChange={handleBrightnessChange}
+        />
+        <VerticalGlassSlider
+          label="Volumen"
+          width={74}
+          height={146}
+          value={volumePct}
+          muted={audio.muted}
+          icon={({ value, isDragging, muted: m }) => (
+            <AnimatedVolumeIcon value={value} muted={m} active={isDragging} size={18} />
+          )}
+          onChange={handleVolumeChange}
+          onIconClick={() => {
+            const next = !audio.muted;
+            onAudioChange({ ...audio, muted: next });
+            void invoke<AudioStateDto>("set_audio_mute", { muted: next })
+              .then(onAudioChange)
+              .catch(() => {});
+          }}
+        />
+
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr",
+            gridTemplateRows: "1fr 1fr 34px",
+            gap: 8,
+            height: 146,
+          }}
+        >
+          <button
+            type="button"
+            className="cc-tile-btn"
+            onClick={async () => {
+              await invoke("prepare_screenshot_capture").catch(() => {});
+              void invoke("open_system_uri", { uri: "ms-screenclip:" }).catch(() => {});
+              onClose();
+            }}
+          >
+            <Scan size={16} />
+            <span>Captura</span>
+          </button>
+          <button
+            type="button"
+            className={`cc-tile-btn ${audio.muted ? "active" : ""}`}
+            onClick={() => {
+              const next = !audio.muted;
+              onAudioChange({ ...audio, muted: next });
+              void invoke<AudioStateDto>("set_audio_mute", { muted: next })
+                .then(onAudioChange)
+                .catch(() => {});
+            }}
+          >
+            <VolumeX size={16} />
+            <span>{audio.muted ? "Silenciado" : "Silenciar"}</span>
+          </button>
+          <div
+            className="cc-tile-btn"
+            style={{
+              position: "relative",
+              padding: 0,
+              overflow: "hidden",
+              alignItems: "stretch",
+              justifyContent: "stretch",
+              gap: 0,
+              cursor: "default",
+              minWidth: 0,
+              transform: btIconHovered
+                ? "translateY(0)"
+                : btBodyHovered
+                ? "translateY(-1px)"
+                : undefined,
+              transition:
+                "background 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 200ms ease, transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+              ...(btRadioOn
+                ? {
+                    background: btBodyHovered
+                      ? "rgba(59, 130, 246, 0.28)"
+                      : "rgba(59, 130, 246, 0.2)",
+                    borderColor: btBodyHovered
+                      ? "rgba(96, 165, 250, 0.62)"
+                      : "rgba(96, 165, 250, 0.44)",
+                    boxShadow: btBodyHovered
+                      ? "0 4px 16px rgba(59, 130, 246, 0.26)"
+                      : "0 0 12px rgba(59, 130, 246, 0.16)",
+                  }
+                : btBodyHovered
+                ? {
+                    background: "rgba(255, 255, 255, 0.15)",
+                    borderColor: "rgba(255, 255, 255, 0.24)",
+                  }
+                : {}),
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setActiveSubmenu("bluetooth")}
+              onMouseEnter={() => setBtBodyHovered(true)}
+              onMouseLeave={() => setBtBodyHovered(false)}
+              title={`Abrir Bluetooth · ${btConnectedTooltip}`}
+              aria-label={`Abrir Bluetooth (${btSubtitleSummary})`}
+              style={{
+                position: "absolute",
+                inset: 0,
+                width: "100%",
+                height: "100%",
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                fontFamily: "inherit",
+                padding: "4px 6px 5px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                justifyContent: "flex-end",
+                textAlign: "left",
+                cursor: "pointer",
+                minWidth: 0,
+              }}
+            >
+              <ChevronRight
+                size={11}
+                style={{
+                  position: "absolute",
+                  top: 8,
+                  right: 5,
+                  color: btRadioOn ? "#bfdbfe" : "rgba(255, 255, 255, 0.65)",
+                  opacity: btBodyHovered ? 0.95 : btRadioOn ? 0.78 : 0.48,
+                  transform: btBodyHovered ? "translateX(1.5px)" : "translateX(0)",
+                  transition: "transform 160ms ease, opacity 160ms ease, color 160ms ease",
+                  pointerEvents: "none",
+                }}
+              />
+              <span
+                style={{
+                  width: "100%",
+                  display: "flex",
+                  alignItems: "baseline",
+                  gap: 2,
+                  fontSize: 10,
+                  fontWeight: 580,
+                  lineHeight: 1.15,
+                  color: btRadioOn ? "#eff6ff" : "rgba(255, 255, 255, 0.78)",
+                  pointerEvents: "none",
+                }}
+              >
+                <span
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {btPrimaryLabel}
+                </span>
+                {btExtraCount > 0 && (
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 9,
+                      fontWeight: 650,
+                      color: "#93c5fd",
+                    }}
+                  >
+                    +{btExtraCount}
+                  </span>
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleBluetoothRadio}
+              onMouseEnter={() => setBtIconHovered(true)}
+              onMouseLeave={() => setBtIconHovered(false)}
+              disabled={btToggling || !btRadioAvailable}
+              aria-pressed={btRadioOn}
+              aria-label={btRadioOn ? "Desactivar Bluetooth" : "Activar Bluetooth"}
+              title={
+                !btRadioAvailable
+                  ? "Bluetooth no disponible"
+                  : btRadioOn
+                  ? "Desactivar Bluetooth"
+                  : "Activar Bluetooth"
+              }
+              style={{
+                position: "relative",
+                zIndex: 1,
+                margin: "4px 0 0 5px",
+                width: 22,
+                height: 22,
+                borderRadius: "50%",
+                border: btRadioOn
+                  ? "1px solid rgba(147, 197, 253, 0.62)"
+                  : "1px solid rgba(255, 255, 255, 0.14)",
+                background: btRadioOn
+                  ? btIconHovered
+                    ? "rgba(59, 130, 246, 0.92)"
+                    : "rgba(59, 130, 246, 0.78)"
+                  : btIconHovered
+                  ? "rgba(255, 255, 255, 0.22)"
+                  : "rgba(255, 255, 255, 0.12)",
+                color: btRadioOn ? "#ffffff" : "rgba(255, 255, 255, 0.72)",
+                boxShadow: btRadioOn
+                  ? btIconHovered
+                    ? "0 0 12px rgba(96, 165, 250, 0.65)"
+                    : "0 2px 8px rgba(59, 130, 246, 0.45)"
+                  : "none",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                alignSelf: "flex-start",
+                padding: 0,
+                cursor: btToggling || !btRadioAvailable ? "default" : "pointer",
+                opacity: !btRadioAvailable ? 0.45 : btToggling ? 0.85 : 1,
+                transform:
+                  btIconHovered && !btToggling && btRadioAvailable
+                    ? "scale(1.08)"
+                    : "scale(1)",
+                transition:
+                  "background 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+              }}
+            >
+              {btToggling ? (
+                <Loader2 size={11} className="spin-anim" />
+              ) : (
+                <Bluetooth size={12} />
+              )}
+            </button>
+          </div>
+          <button
+            type="button"
+            className="cc-tile-btn"
+            onClick={() => {
+              void invoke("open_settings_window", { section: null }).catch(() => {});
+              onClose();
+            }}
+          >
+            <Settings size={16} />
+            <span>Ajustes</span>
+          </button>
+          <button
+            type="button"
+            className={`cc-tile-btn ${energySaverOn ? "active" : ""}`}
+            aria-pressed={energySaverOn}
+            title="Alternar Ahorro de energía de Windows"
+            onClick={handleToggleEnergySaver}
+            style={{
+              gridColumn: "1 / span 2",
+              flexDirection: "row",
+              justifyContent: "space-between",
+              padding: "0 12px",
+              borderRadius: 12,
+              gap: 6,
+              transition:
+                "background 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 220ms ease, color 220ms ease, box-shadow 220ms ease, transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+              ...(energySaverOn
+                ? {
+                    background: "rgba(52, 211, 153, 0.24)",
+                    borderColor: "rgba(52, 211, 153, 0.55)",
+                    color: "#d1fae5",
+                    boxShadow: "0 0 14px rgba(52, 211, 153, 0.16)",
+                  }
+                : {}),
+            }}
+          >
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <Leaf
+                size={14}
+                color={energySaverOn ? "#6ee7b7" : undefined}
+                style={{
+                  transform: energySaverOn ? "scale(1.1) rotate(-8deg)" : "scale(1) rotate(0deg)",
+                  transition: "color 220ms ease, transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+                }}
+              />
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Ahorro de energía
+              </span>
+            </span>
+            <span
+              style={{
+                fontSize: 10,
+                fontWeight: 650,
+                opacity: energySaverOn ? 1 : 0.6,
+                transition: "opacity 180ms ease, color 180ms ease",
+                flexShrink: 0,
+              }}
+            >
+              {energySaverOn ? "Activo" : "Off"}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Row 3: Quick Timer Card */}
+      <div
+        key={`r3-${openSeq}`}
+        className="cc-card cc-row-bounce"
+        style={
+          {
+            "--cc-delay": "85ms",
+            padding: "9px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 7,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: "50%",
+                background: "var(--accent-soft)",
+                border: "1px solid var(--accent-border)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "var(--accent)",
+                boxShadow: timerRunning ? "0 0 12px var(--accent-glow)" : "none",
+                transition: "box-shadow 220ms ease, background 200ms ease, border-color 200ms ease",
+              }}
+            >
+              <Timer size={14} className={timerRunning ? "cc-timer-active-icon" : undefined} />
+            </div>
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 650 }}>Temporizador</div>
+              <div
+                className="tabular-nums"
+                style={{ fontSize: 10.5, color: "rgba(255,255,255,0.65)" }}
+              >
+                {timerTotalSec > 0
+                  ? `${Math.floor(timerRemainingSec / 60)
+                      .toString()
+                      .padStart(2, "0")}:${(timerRemainingSec % 60)
+                      .toString()
+                      .padStart(2, "0")}${timer.label ? ` · ${timer.label}` : ""}`
+                  : "Elige una duración (minutos)"}
+              </div>
+            </div>
+          </div>
+
+          {timerTotalSec > 0 && (
+            <div style={{ display: "flex", gap: 5 }}>
+              <button
+                type="button"
+                className="cal-nav-btn timer-pill-pop"
+                onClick={onToggleTimer}
+                title={timerRunning ? "Pausar" : "Reanudar"}
+                aria-label={timerRunning ? "Pausar temporizador" : "Reanudar temporizador"}
+              >
+                {timerRunning ? <Pause size={11} /> : <Play size={11} />}
+              </button>
+              <button
+                type="button"
+                className="cal-nav-btn timer-pill-pop"
+                style={{ animationDelay: "40ms" }}
+                onClick={onResetTimer}
+                title="Cancelar"
+                aria-label="Cancelar temporizador"
+              >
+                <X size={11} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(6, 1fr)", gap: 6 }}>
+          {[1, 5, 10, 15, 30, 60].map((mins) => {
+            const isActive = timerTotalSec === mins * 60 && timerRunning;
+            return (
+              <button
+                key={mins}
+                type="button"
+                className={`cc-preset-btn ${isActive ? "active" : ""}`}
+                style={
+                  isActive
+                    ? {
+                        background: "var(--accent-soft)",
+                        borderColor: "var(--accent-border)",
+                        color: "var(--accent)",
+                      }
+                    : undefined
+                }
+                onClick={() => onSelectTimerMinutes(mins)}
+              >
+                {mins}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Row 4: Per-App Volume Mixer */}
+      <div
+        key={`r4-${openSeq}`}
+        className="cc-card cc-row-bounce"
+        style={
+          {
+            "--cc-delay": "115ms",
+            flex: 1,
+            minHeight: 70,
+            padding: "8px 12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 5,
+          } as React.CSSProperties
+        }
+      >
+        <div
+          style={{
+            fontSize: 10,
+            fontWeight: 700,
+            letterSpacing: "0.06em",
+            color: "rgba(255,255,255,0.58)",
+          }}
+        >
+          VOLUMEN POR APP
+        </div>
+        <div
+          className="glass-scroll"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          {appSessions.length === 0 ? (
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", paddingTop: 4 }}>
+              Sin aplicaciones reproduciendo audio
+            </div>
+          ) : (
+            appSessions.map((sess, idx) => {
+              const pct = Math.round(sess.volume * 100);
+              const isDraggingApp = draggingAppId === sess.id;
+              const isRowHovered = hoveredAppRowId === sess.id || isDraggingApp;
+              return (
+                <div
+                  key={sess.id}
+                  className="cc-row-enter"
+                  onMouseEnter={() => setHoveredAppRowId(sess.id)}
+                  onMouseLeave={() =>
+                    setHoveredAppRowId((cur) => (cur === sess.id ? null : cur))
+                  }
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "2px 4px",
+                    margin: "0 -4px",
+                    borderRadius: 8,
+                    background: isRowHovered ? "rgba(255, 255, 255, 0.065)" : "transparent",
+                    transition: "background 140ms ease",
+                    animationDelay: `${Math.min(idx, 10) * 20}ms`,
+                  }}
+                >
+                  <span
+                    title={sess.name}
+                    style={{
+                      width: 72,
+                      fontSize: 11.5,
+                      fontWeight: 550,
+                      color: "rgba(255,255,255,0.92)",
+                      whiteSpace: "nowrap",
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {sess.name}
+                  </span>
+                  <input
+                    type="range"
+                    className="cc-app-slider"
+                    min={0}
+                    max={100}
+                    value={sess.muted ? 0 : pct}
+                    aria-label={`Volumen de ${sess.name}`}
+                    title={`Volumen de ${sess.name}: ${sess.muted ? 0 : pct}%`}
+                    style={{
+                      background: `linear-gradient(to right, rgba(255,255,255,0.94) ${
+                        sess.muted ? 0 : pct
+                      }%, rgba(255,255,255,0.16) ${sess.muted ? 0 : pct}%)`,
+                    }}
+                    onPointerDown={() => {
+                      draggingSessionPidRef.current = sess.id;
+                      setDraggingAppId(sess.id);
+                    }}
+                    onPointerUp={() => {
+                      draggingSessionPidRef.current = null;
+                      setDraggingAppId(null);
+                      if (Object.keys(appVolPendingRef.current).length > 0) {
+                        flushAppVolumeQueue();
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      draggingSessionPidRef.current = null;
+                      setDraggingAppId(null);
+                    }}
+                    onBlur={() => {
+                      if (draggingSessionPidRef.current === sess.id) {
+                        draggingSessionPidRef.current = null;
+                        setDraggingAppId(null);
+                      }
+                    }}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) / 100;
+                      setAppSessions((prev) =>
+                        prev.map((x) =>
+                          x.id === sess.id ? { ...x, volume: val, muted: false } : x
+                        )
+                      );
+                      scheduleAppVolume(sess.id, val);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="shelf-icon-btn"
+                    onClick={() => {
+                      void invoke<AppAudioSessionDto[]>("set_app_audio_mute", {
+                        appId: sess.id,
+                        muted: !sess.muted,
+                      })
+                        .then((list) =>
+                          setAppSessions((prev) =>
+                            mergeAppSessions(
+                              prev,
+                              list,
+                              draggingSessionPidRef.current,
+                              appVolPendingRef.current
+                            )
+                          )
+                        )
+                        .catch(() => {});
+                    }}
+                    title={sess.muted ? "Reactivar sonido" : "Silenciar app"}
+                    aria-label={sess.muted ? `Reactivar sonido de ${sess.name}` : `Silenciar ${sess.name}`}
+                  >
+                    <AnimatedVolumeIcon
+                      value={pct}
+                      muted={sess.muted}
+                      active={isDraggingApp}
+                      size={13}
+                    />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

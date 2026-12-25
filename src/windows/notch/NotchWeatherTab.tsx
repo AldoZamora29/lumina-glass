@@ -1,0 +1,873 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Check,
+  Cloud,
+  CloudFog,
+  CloudLightning,
+  CloudMoon,
+  CloudRain,
+  CloudSnow,
+  CloudSun,
+  Droplets,
+  MapPin,
+  Moon,
+  Pencil,
+  RefreshCw,
+  Sun,
+  Thermometer,
+  Wind,
+  X,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+export interface WeatherHourlyItem {
+  timeLabel: string;
+  tempC: number;
+  weatherCode: number;
+  precipProb: number;
+}
+
+export interface WeatherDailyItem {
+  date: string;
+  weatherCode: number;
+  tempMaxC: number;
+  tempMinC: number;
+  precipProbMax: number;
+}
+
+export interface WeatherStateDto {
+  available: boolean;
+  tempC: number;
+  apparentTempC?: number;
+  humidityPct?: number;
+  windSpeedKmh?: number;
+  weatherCode: number;
+  isDay?: boolean;
+  city: string;
+  updatedAtUnix?: number;
+  hourly?: WeatherHourlyItem[];
+  daily?: WeatherDailyItem[];
+}
+
+export const EMPTY_WEATHER: WeatherStateDto = {
+  available: false,
+  tempC: 0,
+  apparentTempC: 0,
+  humidityPct: 0,
+  windSpeedKmh: 0,
+  weatherCode: 0,
+  isDay: true,
+  city: "",
+  updatedAtUnix: 0,
+  hourly: [],
+  daily: [],
+};
+
+export function renderWeatherIcon(code: number, size = 14, isDay = true) {
+  if (code === 0) {
+    return isDay ? (
+      <Sun size={size} color="#fbbf24" strokeWidth={2.2} />
+    ) : (
+      <Moon size={size} color="#cbd5e1" strokeWidth={2.1} />
+    );
+  }
+  if (code === 1 || code === 2) {
+    return isDay ? (
+      <CloudSun size={size} color="#fde68a" strokeWidth={2.1} />
+    ) : (
+      <CloudMoon size={size} color="#cbd5e1" strokeWidth={2.1} />
+    );
+  }
+  if (code === 45 || code === 48) {
+    return <CloudFog size={size} color="rgba(255,255,255,0.75)" strokeWidth={2.1} />;
+  }
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) {
+    return <CloudRain size={size} color="#7dd3fc" strokeWidth={2.1} />;
+  }
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) {
+    return <CloudSnow size={size} color="#e0f2fe" strokeWidth={2.1} />;
+  }
+  if (code === 95 || code === 96 || code === 99) {
+    return <CloudLightning size={size} color="#fcd34d" strokeWidth={2.1} />;
+  }
+  return <Cloud size={size} color="rgba(255,255,255,0.84)" strokeWidth={2.1} />;
+}
+
+function getWeatherIconAnimClass(code: number, isDay = true): string | undefined {
+  if (code === 0) return isDay ? "weather-icon-sun" : undefined;
+  if (code === 95 || code === 96 || code === 99) return "weather-icon-storm";
+  return "weather-icon-cloud";
+}
+
+function getWeatherLabel(code: number, isDay = true): string {
+  if (code === 0) return isDay ? "Despejado" : "Noche despejada";
+  if (code === 1) return isDay ? "Mayormente soleado" : "Poco nuboso";
+  if (code === 2) return "Parcialmente nublado";
+  if (code === 3) return "Nublado";
+  if (code === 45 || code === 48) return "Niebla";
+  if (code >= 51 && code <= 57) return "Llovizna";
+  if (code >= 61 && code <= 67) return "Lluvia";
+  if (code >= 71 && code <= 77) return "Nieve";
+  if (code >= 80 && code <= 82) return "Chubascos";
+  if (code === 85 || code === 86) return "Nieve intensa";
+  if (code >= 95) return "Tormenta eléctrica";
+  return "Variable";
+}
+
+function formatDayLabel(isoDate: string, idx: number): string {
+  if (idx === 0) return "Hoy";
+  const parsed = new Date(`${isoDate}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return isoDate.slice(5);
+  return parsed
+    .toLocaleDateString("es-MX", { weekday: "short" })
+    .replace(".", "")
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+interface NotchWeatherTabProps {
+  weather: WeatherStateDto;
+  onWeatherChange: (next: WeatherStateDto) => void;
+}
+
+export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabProps) {
+  const [editingCity, setEditingCity] = useState(false);
+  const [cityQuery, setCityQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshDone, setRefreshDone] = useState(false);
+  const [refreshPulseSeq, setRefreshPulseSeq] = useState(0);
+  const [savingCity, setSavingCity] = useState(false);
+  const [cityError, setCityError] = useState<string | null>(null);
+  const [cityBtnHover, setCityBtnHover] = useState(false);
+  const [hoveredHour, setHoveredHour] = useState<number | null>(null);
+  const [hoveredDay, setHoveredDay] = useState<number | null>(null);
+
+  const mountedRef = useRef(true);
+  const refreshDoneTimerRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (refreshDoneTimerRef.current !== null) {
+        window.clearTimeout(refreshDoneTimerRef.current);
+        refreshDoneTimerRef.current = null;
+      }
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const showTempError = (msg: string) => {
+    if (!mountedRef.current) return;
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setCityError(msg);
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      if (mountedRef.current) {
+        setCityError(null);
+      }
+    }, 3500);
+  };
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    if (refreshDoneTimerRef.current !== null) {
+      window.clearTimeout(refreshDoneTimerRef.current);
+      refreshDoneTimerRef.current = null;
+    }
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setRefreshing(true);
+    setRefreshDone(false);
+    setCityError(null);
+    const minSpin = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 550);
+    });
+    try {
+      const [result] = await Promise.allSettled([
+        invoke<WeatherStateDto>("refresh_weather"),
+        minSpin,
+      ]);
+      if (!mountedRef.current) return;
+      if (result.status === "fulfilled" && result.value && result.value.available) {
+        onWeatherChange(result.value);
+        setRefreshPulseSeq((n) => n + 1);
+        setRefreshDone(true);
+        refreshDoneTimerRef.current = window.setTimeout(() => {
+          refreshDoneTimerRef.current = null;
+          if (mountedRef.current) {
+            setRefreshDone(false);
+          }
+        }, 1400);
+      } else if (result.status === "rejected") {
+        const err = result.reason;
+        const msg =
+          typeof err === "string"
+            ? err
+            : err instanceof Error
+            ? err.message
+            : "No se pudo actualizar el clima.";
+        showTempError(msg || "No se pudo actualizar el clima.");
+      } else {
+        showTempError("No se pudo actualizar el clima.");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRefreshing(false);
+      }
+    }
+  };
+
+  const handleSaveCity = async () => {
+    const q = cityQuery.trim();
+    if (!q) return;
+    setSavingCity(true);
+    setCityError(null);
+    try {
+      const updated = await invoke<WeatherStateDto>("set_weather_city", { query: q });
+      if (updated) onWeatherChange(updated);
+      setEditingCity(false);
+      setCityQuery("");
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
+      setCityError(msg || "No se encontró esa ciudad.");
+    } finally {
+      setSavingCity(false);
+    }
+  };
+
+  const isDay = weather.isDay !== false;
+  const hourly = (weather.hourly ?? []).slice(0, 6);
+  const daily = (weather.daily ?? []).slice(0, 5);
+
+  const weekMin = daily.length > 0 ? Math.min(...daily.map((d) => d.tempMinC)) : 0;
+  const weekMax = daily.length > 0 ? Math.max(...daily.map((d) => d.tempMaxC)) : 1;
+  const weekSpan = Math.max(1, weekMax - weekMin);
+
+  if (!weather.available) {
+    return (
+      <div
+        className="glass-tile"
+        style={{
+          flex: 1,
+          height: 221,
+          padding: 16,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 10,
+          textAlign: "center",
+        }}
+      >
+        <Cloud size={32} opacity={0.55} />
+        <div style={{ fontSize: 13, fontWeight: 650 }}>Sin datos meteorológicos</div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSaveCity();
+          }}
+          style={{ display: "flex", gap: 6, width: "100%", maxWidth: 260 }}
+        >
+          <input
+            type="text"
+            value={cityQuery}
+            placeholder="Buscar ciudad (ej. Madrid, CDMX)..."
+            onChange={(e) => setCityQuery(e.target.value)}
+            style={{
+              flex: 1,
+              height: 28,
+              borderRadius: 9,
+              border: "1px solid rgba(255,255,255,0.18)",
+              background: "rgba(0,0,0,0.28)",
+              color: "#ffffff",
+              fontSize: 11.5,
+              padding: "0 10px",
+              outline: "none",
+              userSelect: "text",
+            }}
+          />
+          <button
+            type="submit"
+            disabled={!cityQuery.trim() || savingCity}
+            className="shelf-seg-btn active"
+            style={{
+              background: "var(--accent)",
+              borderColor: "var(--accent-border)",
+              color: "#fff",
+            }}
+          >
+            {savingCity ? "..." : "Buscar"}
+          </button>
+          <button
+            type="button"
+            className="cal-nav-btn"
+            style={{
+              width: 28,
+              height: 28,
+              background: refreshing
+                ? "var(--accent-soft)"
+                : refreshDone
+                ? "rgba(52, 211, 153, 0.16)"
+                : undefined,
+              color: refreshing
+                ? "var(--accent)"
+                : refreshDone
+                ? "#34d399"
+                : undefined,
+              transition: "background 160ms ease, color 160ms ease",
+            }}
+            disabled={refreshing}
+            onClick={() => void handleRefresh()}
+            title="Reintentar"
+            aria-label="Reintentar"
+          >
+            {refreshDone && !refreshing ? (
+              <Check size={12} color="#34d399" className="weather-check-pop" />
+            ) : (
+              <RefreshCw size={12} className={refreshing ? "spin-anim" : undefined} />
+            )}
+          </button>
+        </form>
+        {cityError && (
+          <span style={{ fontSize: 10.5, color: "#fca5a5" }}>{cityError}</span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        flex: 1,
+        height: 221,
+        minHeight: 0,
+        display: "grid",
+        gridTemplateColumns: "194px 1fr",
+        gap: 8,
+      }}
+    >
+      {/* Left: Hero current weather + editable city + chips */}
+      <div
+        className="glass-tile"
+        style={{
+          padding: "10px 11px",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          minWidth: 0,
+          overflow: "hidden",
+        }}
+      >
+        {/* City bar + refresh */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 4,
+            minHeight: 24,
+          }}
+        >
+          {editingCity ? (
+            <form
+              className="weather-city-input-enter"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveCity();
+              }}
+              style={{ display: "flex", alignItems: "center", gap: 4, width: "100%" }}
+            >
+              <input
+                type="text"
+                autoFocus
+                value={cityQuery}
+                placeholder="Ciudad..."
+                onChange={(e) => setCityQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setEditingCity(false);
+                    setCityError(null);
+                  }
+                }}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 22,
+                  borderRadius: 7,
+                  border: "1px solid var(--accent-border)",
+                  background: "rgba(0,0,0,0.34)",
+                  color: "#fff",
+                  fontSize: 10.5,
+                  padding: "0 6px",
+                  outline: "none",
+                  userSelect: "text",
+                }}
+              />
+              <button
+                type="submit"
+                disabled={savingCity || !cityQuery.trim()}
+                className="shelf-icon-btn"
+                title="Guardar ciudad"
+                style={{ width: 20, height: 20, color: "#6ee7b7" }}
+              >
+                <Check size={12} />
+              </button>
+              <button
+                type="button"
+                className="shelf-icon-btn"
+                title="Cancelar"
+                onClick={() => {
+                  setEditingCity(false);
+                  setCityError(null);
+                }}
+                style={{ width: 20, height: 20 }}
+              >
+                <X size={12} />
+              </button>
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                onMouseEnter={() => setCityBtnHover(true)}
+                onMouseLeave={() => setCityBtnHover(false)}
+                onClick={() => {
+                  setCityQuery(weather.city || "");
+                  setEditingCity(true);
+                  setCityError(null);
+                }}
+                title="Cambiar ciudad"
+                style={{
+                  border: "none",
+                  background: cityBtnHover ? "rgba(255,255,255,0.1)" : "transparent",
+                  color: cityBtnHover ? "#ffffff" : "rgba(255,255,255,0.9)",
+                  fontFamily: "inherit",
+                  fontSize: 11,
+                  fontWeight: 650,
+                  padding: "2px 6px",
+                  marginLeft: -4,
+                  borderRadius: 7,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  cursor: "pointer",
+                  minWidth: 0,
+                  maxWidth: "100%",
+                  overflow: "hidden",
+                  transition: "background 150ms ease, color 150ms ease, transform 150ms ease",
+                }}
+              >
+                <MapPin size={11} color="var(--accent)" style={{ flexShrink: 0 }} />
+                <span
+                  style={{
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {weather.city || "Ubicación"}
+                </span>
+                <Pencil size={9.5} opacity={0.55} style={{ flexShrink: 0 }} />
+              </button>
+
+              <button
+                type="button"
+                className="shelf-icon-btn"
+                onClick={() => void handleRefresh()}
+                disabled={refreshing}
+                title={refreshDone ? "Clima actualizado" : "Actualizar clima"}
+                aria-label="Actualizar clima"
+                style={{
+                  width: 22,
+                  height: 22,
+                  flexShrink: 0,
+                  background: refreshing
+                    ? "var(--accent-soft)"
+                    : refreshDone
+                    ? "rgba(52, 211, 153, 0.16)"
+                    : undefined,
+                  color: refreshing
+                    ? "var(--accent)"
+                    : refreshDone
+                    ? "#34d399"
+                    : undefined,
+                  transition: "background 160ms ease, color 160ms ease",
+                }}
+              >
+                {refreshDone && !refreshing ? (
+                  <Check size={11.5} color="#34d399" className="weather-check-pop" />
+                ) : (
+                  <RefreshCw size={11.5} className={refreshing ? "spin-anim" : undefined} />
+                )}
+              </button>
+            </>
+          )}
+        </div>
+
+        {cityError && (
+          <div style={{ fontSize: 9.5, color: "#fca5a5", marginTop: -2 }}>{cityError}</div>
+        )}
+
+        {/* Hero Temp + Icon */}
+        <div
+          key={`hero-${refreshPulseSeq}`}
+          className={refreshPulseSeq > 0 ? "weather-data-pulse" : undefined}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 6,
+            padding: "4px 2px",
+            opacity: refreshing ? 0.68 : 1,
+            transition: "opacity 180ms ease",
+          }}
+        >
+          <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+            <span
+              className="tabular-nums"
+              style={{
+                fontSize: 38,
+                fontWeight: 700,
+                lineHeight: 0.96,
+                letterSpacing: "-0.04em",
+              }}
+            >
+              {Math.round(weather.tempC)}°
+            </span>
+            <span
+              style={{
+                fontSize: 10.5,
+                color: refreshDone ? "#6ee7b7" : "var(--text-secondary)",
+                fontWeight: 550,
+                marginTop: 5,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                transition: "color 180ms ease",
+              }}
+            >
+              {refreshDone ? "Actualizado" : getWeatherLabel(weather.weatherCode, isDay)}
+            </span>
+          </div>
+          <div
+            style={{
+              width: 58,
+              height: 58,
+              borderRadius: 18,
+              background: isDay
+                ? "radial-gradient(circle at 30% 30%, rgba(251,191,36,0.22), rgba(255,255,255,0.03))"
+                : "radial-gradient(circle at 30% 30%, rgba(148,163,184,0.22), rgba(255,255,255,0.03))",
+              border: "1px solid rgba(255,255,255,0.1)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+          >
+            <span
+              className={getWeatherIconAnimClass(weather.weatherCode, isDay)}
+              style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              {renderWeatherIcon(weather.weatherCode, 34, isDay)}
+            </span>
+          </div>
+        </div>
+
+        {/* Bottom 3 metric chips */}
+        <div
+          key={`chips-${refreshPulseSeq}`}
+          className={`tabular-nums${refreshPulseSeq > 0 ? " weather-data-pulse" : ""}`}
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(3, 1fr)",
+            gap: 4,
+            opacity: refreshing ? 0.68 : 1,
+            transition: "opacity 180ms ease",
+          }}
+        >
+          <div
+            style={{
+              borderRadius: 10,
+              background: "rgba(255,255,255,0.06)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              padding: "5px 4px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 1,
+            }}
+            title="Sensación térmica"
+          >
+            <Thermometer size={11} color="#fbbf24" />
+            <span style={{ fontSize: 10.5, fontWeight: 700 }}>
+              {Math.round(weather.apparentTempC ?? weather.tempC)}°
+            </span>
+            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>Sensac.</span>
+          </div>
+
+          <div
+            style={{
+              borderRadius: 10,
+              background: "rgba(255,255,255,0.06)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              padding: "5px 4px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 1,
+            }}
+            title="Humedad relativa"
+          >
+            <Droplets size={11} color="#7dd3fc" />
+            <span style={{ fontSize: 10.5, fontWeight: 700 }}>
+              {Math.round(weather.humidityPct ?? 0)}%
+            </span>
+            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>Humed.</span>
+          </div>
+
+          <div
+            style={{
+              borderRadius: 10,
+              background: "rgba(255,255,255,0.06)",
+              border: "1px solid rgba(255,255,255,0.08)",
+              padding: "5px 4px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 1,
+            }}
+            title="Velocidad del viento"
+          >
+            <Wind size={11} color="#a7f3d0" />
+            <span style={{ fontSize: 10.5, fontWeight: 700 }}>
+              {Math.round(weather.windSpeedKmh ?? 0)}
+            </span>
+            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>km/h</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Right: Hourly strip + 5-day forecast */}
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: 7,
+          minWidth: 0,
+          minHeight: 0,
+        }}
+      >
+        {/* Hourly Forecast Strip */}
+        <div
+          className="glass-tile"
+          style={{
+            height: 76,
+            flexShrink: 0,
+            padding: "7px 8px",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+          }}
+        >
+          <span
+            style={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              letterSpacing: "0.06em",
+              textTransform: "uppercase",
+              color: "rgba(255,255,255,0.52)",
+              paddingLeft: 2,
+            }}
+          >
+            Próximas horas
+          </span>
+
+          {hourly.length > 0 ? (
+            <div
+              className="tabular-nums"
+              style={{
+                display: "grid",
+                gridTemplateColumns: `repeat(${hourly.length}, minmax(0, 1fr))`,
+                gap: 4,
+              }}
+            >
+              {hourly.map((h, i) => (
+                <div
+                  key={`${h.timeLabel}-${i}`}
+                  className="weather-item-enter"
+                  onMouseEnter={() => setHoveredHour(i)}
+                  onMouseLeave={() => setHoveredHour(null)}
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    gap: 2,
+                    borderRadius: 8,
+                    padding: "2px 1px",
+                    background: hoveredHour === i ? "rgba(255,255,255,0.08)" : "transparent",
+                    transform: hoveredHour === i ? "translateY(-1px)" : "translateY(0)",
+                    transition: "background 140ms ease, transform 140ms ease",
+                    animationDelay: `${i * 22}ms`,
+                  }}
+                >
+                  <span style={{ fontSize: 9, color: "var(--text-secondary)" }}>
+                    {h.timeLabel}
+                  </span>
+                  {renderWeatherIcon(h.weatherCode, 13, true)}
+                  <span style={{ fontSize: 10.5, fontWeight: 650 }}>
+                    {Math.round(h.tempC)}°
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div style={{ fontSize: 10.5, color: "var(--text-secondary)", paddingLeft: 2 }}>
+              Sin pronóstico horario disponible
+            </div>
+          )}
+        </div>
+
+        {/* 5-Day Forecast */}
+        <div
+          className="glass-tile"
+          style={{
+            flex: 1,
+            minHeight: 0,
+            padding: "7px 10px",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+          }}
+        >
+          <span
+            style={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              letterSpacing: "0.06em",
+              textTransform: "uppercase",
+              color: "rgba(255,255,255,0.52)",
+            }}
+          >
+            Próximos 5 días
+          </span>
+
+          {daily.length > 0 ? (
+            <div
+              className="tabular-nums"
+              style={{
+                flex: 1,
+                display: "flex",
+                flexDirection: "column",
+                justifyContent: "space-around",
+                gap: 2,
+                paddingTop: 2,
+              }}
+            >
+              {daily.map((d, idx) => {
+                const startPct = Math.max(
+                  0,
+                  Math.min(100, ((d.tempMinC - weekMin) / weekSpan) * 100)
+                );
+                const endPct = Math.max(
+                  startPct + 8,
+                  Math.min(100, ((d.tempMaxC - weekMin) / weekSpan) * 100)
+                );
+                return (
+                  <div
+                    key={d.date}
+                    className="weather-item-enter"
+                    onMouseEnter={() => setHoveredDay(idx)}
+                    onMouseLeave={() => setHoveredDay(null)}
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "34px 20px 26px 24px 1fr 24px",
+                      alignItems: "center",
+                      gap: 5,
+                      fontSize: 10.5,
+                      borderRadius: 6,
+                      padding: "1px 4px",
+                      margin: "0 -4px",
+                      background: hoveredDay === idx ? "rgba(255,255,255,0.065)" : "transparent",
+                      transition: "background 140ms ease",
+                      animationDelay: `${idx * 22}ms`,
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontWeight: idx === 0 ? 700 : 550,
+                        color: idx === 0 ? "#ffffff" : "rgba(255,255,255,0.82)",
+                      }}
+                    >
+                      {formatDayLabel(d.date, idx)}
+                    </span>
+                    <span style={{ display: "inline-flex", justifyContent: "center" }}>
+                      {renderWeatherIcon(d.weatherCode, 12.5, true)}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 9,
+                        color: d.precipProbMax >= 15 ? "#7dd3fc" : "transparent",
+                        textAlign: "right",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {d.precipProbMax >= 15 ? `${Math.round(d.precipProbMax)}%` : "0%"}
+                    </span>
+                    <span
+                      style={{
+                        color: "var(--text-secondary)",
+                        textAlign: "right",
+                        fontSize: 10,
+                      }}
+                    >
+                      {Math.round(d.tempMinC)}°
+                    </span>
+                    <div
+                      style={{
+                        position: "relative",
+                        height: 4,
+                        borderRadius: 999,
+                        background: "rgba(255,255,255,0.12)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        className="weather-range-bar-fill"
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          bottom: 0,
+                          left: `${startPct}%`,
+                          width: `${Math.max(8, endPct - startPct)}%`,
+                          borderRadius: 999,
+                          background: "linear-gradient(90deg, #38bdf8 0%, #fbbf24 100%)",
+                        }}
+                      />
+                    </div>
+                    <span style={{ fontWeight: 650, textAlign: "right", fontSize: 10 }}>
+                      {Math.round(d.tempMaxC)}°
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
+              Sin pronóstico extendido disponible
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

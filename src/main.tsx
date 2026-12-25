@@ -1,0 +1,103 @@
+import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import "./styles/global.css";
+import { DesktopWidgetApp } from "./windows/desktop-widget/DesktopWidgetApp";
+import { DockApp } from "./windows/dock/DockApp";
+import { NotchApp } from "./windows/notch/NotchApp";
+import { SettingsApp } from "./windows/settings/SettingsApp";
+import { SideHudApp } from "./windows/side-hud/SideHudApp";
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, message: error?.message || "Error inesperado" };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[Lumina ErrorBoundary]", error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          style={{
+            width: "100vw",
+            height: "100vh",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 12,
+            padding: 20,
+            background: "rgba(12, 15, 22, 0.94)",
+            color: "rgba(255, 255, 255, 0.92)",
+            fontFamily: "system-ui, -apple-system, sans-serif",
+            textAlign: "center",
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ fontSize: 15, fontWeight: 700 }}>Algo salió mal</div>
+          <div
+            style={{
+              fontSize: 12,
+              color: "rgba(255, 255, 255, 0.65)",
+              maxWidth: 320,
+              wordBreak: "break-word",
+            }}
+          >
+            {this.state.message}
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              marginTop: 4,
+              padding: "7px 16px",
+              borderRadius: 999,
+              border: "1px solid rgba(255, 255, 255, 0.2)",
+              background: "rgba(255, 255, 255, 0.14)",
+              color: "#fff",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Recargar
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const params = new URLSearchParams(window.location.search);
+const windowType = params.get("window") ?? "notch";
+const widgetId = params.get("id") ?? "widget-clock";
+const widgetKind = params.get("kind") ?? "clock";
+const settingsTab = params.get("tab");
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <ErrorBoundary>
+      {windowType === "side-hud" ? (
+        <SideHudApp />
+      ) : windowType === "widget" ? (
+        <DesktopWidgetApp widgetId={widgetId} kind={widgetKind} />
+      ) : windowType === "dock" ? (
+        <DockApp />
+      ) : windowType === "settings" ? (
+        <SettingsApp initialTab={settingsTab} />
+      ) : (
+        <NotchApp />
+      )}
+    </ErrorBoundary>
+  </StrictMode>
+);

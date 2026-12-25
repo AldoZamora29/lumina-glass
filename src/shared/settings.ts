@@ -1,0 +1,104 @@
+import type { GlassOptics } from "../engine/LiquidGlassCanvas";
+
+export interface AppSettings {
+  edgeEnabled: boolean;
+  edgeDwellMs: number;
+  edgeHideDelayMs: number;
+  edgeBandTop: number;
+  edgeBandBottom: number;
+  edgeTriggerMarginPx: number;
+  hideInFullscreen: boolean;
+  captureMode: boolean;
+  powerSaverMode: boolean;
+  notchEnabled: boolean;
+  notchAutoExpand: boolean;
+  notchCollapseDelayMs: number;
+  notchCompactWidth: number;
+  notchShowClock: boolean;
+  notchShowMedia: boolean;
+  notchDefaultTab: string;
+  notchVisualStyle: "island" | "notch";
+  notchDisplayMode: "fixed" | "smart";
+  notchSmartHideDelayMs: number;
+  notchHandleNotifications: boolean;
+  notchSuppressWindowsToasts: boolean;
+  launchAtStartup: boolean;
+  dockEnabled: boolean;
+  dockMagnification: boolean;
+  dockMagnificationScale: number;
+  dockLiquidDeform: boolean;
+  dockVisualStyle: "floating" | "notch" | "full-width";
+  dockIconSize: number;
+  dockBottomMargin: number;
+  dockHideTaskbar: boolean;
+  dockDisplayMode: "fixed" | "smart";
+  dockSmartHideDelayMs: number;
+  dockAutoHide: boolean;
+  dockAutoHideDelayMs: number;
+  dockInterceptWinKey: boolean;
+  dockShowStatusTray: boolean;
+  dockClock24h: boolean;
+  launchpadColumns: number;
+  launchpadShowMetrics: boolean;
+  animationSpeed: number;
+  accentColor: string;
+  glassOptics?: GlassOptics | null;
+  dockSchemaVersion?: number;
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  edgeEnabled: true,
+  edgeDwellMs: 85,
+  edgeHideDelayMs: 240,
+  edgeBandTop: 0.22,
+  edgeBandBottom: 0.78,
+  edgeTriggerMarginPx: 3,
+  hideInFullscreen: true,
+  captureMode: false,
+  powerSaverMode: false,
+  notchEnabled: true,
+  notchAutoExpand: true,
+  notchCollapseDelayMs: 220,
+  notchCompactWidth: 220,
+  notchShowClock: true,
+  notchShowMedia: true,
+  notchDefaultTab: "control",
+  notchVisualStyle: "island",
+  notchDisplayMode: "fixed",
+  notchSmartHideDelayMs: 1500,
+  notchHandleNotifications: true,
+  notchSuppressWindowsToasts: true,
+  launchAtStartup: false,
+  dockEnabled: true,
+  dockMagnification: true,
+  dockMagnificationScale: 1.48,
+  dockLiquidDeform: true,
+  dockVisualStyle: "floating",
+  dockIconSize: 46,
+  dockBottomMargin: 10,
+  dockHideTaskbar: true,
+  dockDisplayMode: "fixed",
+  dockSmartHideDelayMs: 1500,
+  dockAutoHide: false,
+  dockAutoHideDelayMs: 340,
+  dockInterceptWinKey: true,
+  dockShowStatusTray: true,
+  dockClock24h: false,
+  launchpadColumns: 9,
+  launchpadShowMetrics: true,
+  animationSpeed: 1.0,
+  accentColor: "#38bdf8",
+  glassOptics: null,
+};
+
+export function applyAccentColor(hex: string): void {
+  const valid = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : DEFAULT_APP_SETTINGS.accentColor;
+  const r = parseInt(valid.slice(1, 3), 16);
+  const g = parseInt(valid.slice(3, 5), 16);
+  const b = parseInt(valid.slice(5, 7), 16);
+  const root = document.documentElement.style;
+  root.setProperty("--accent", valid);
+  root.setProperty("--accent-soft", `rgba(${r}, ${g}, ${b}, 0.18)`);
+  root.setProperty("--accent-border", `rgba(${r}, ${g}, ${b}, 0.45)`);
+  root.setProperty("--accent-glow", `rgba(${r}, ${g}, ${b}, 0.36)`);
+}

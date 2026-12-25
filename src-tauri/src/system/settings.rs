@@ -1,0 +1,581 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use windows::core::w;
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_SZ,
+};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GlassOpticsDto {
+    pub blur: f64,
+    pub refraction: f64,
+    pub chromatic: f64,
+    pub tint_alpha: f64,
+    pub rim_strength: f64,
+    pub smooth_k: f64,
+    pub saturation: f64,
+    pub shadow_strength: f64,
+    pub tint_hex: String,
+}
+
+impl Default for GlassOpticsDto {
+    fn default() -> Self {
+        Self {
+            blur: 1.35,
+            refraction: 1.15,
+            chromatic: 1.05,
+            tint_alpha: 0.58,
+            rim_strength: 1.05,
+            smooth_k: 12.0,
+            saturation: 1.18,
+            shadow_strength: 1.0,
+            tint_hex: "#0e1016".to_string(),
+        }
+    }
+}
+
+fn clamp_finite(v: f64, default: f64, min: f64, max: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+pub fn sanitize_glass_optics(mut o: GlassOpticsDto) -> GlassOpticsDto {
+    o.blur = clamp_finite(o.blur, 1.35, 0.10, 2.80);
+    o.refraction = clamp_finite(o.refraction, 1.15, 0.0, 2.0);
+    o.chromatic = clamp_finite(o.chromatic, 1.05, 0.0, 2.0);
+    o.tint_alpha = clamp_finite(o.tint_alpha, 0.58, 0.25, 0.85);
+    o.rim_strength = clamp_finite(o.rim_strength, 1.05, 0.0, 2.0);
+    o.smooth_k = clamp_finite(o.smooth_k, 12.0, 0.0, 60.0);
+    o.saturation = clamp_finite(o.saturation, 1.18, 0.5, 2.0);
+    o.shadow_strength = clamp_finite(o.shadow_strength, 1.0, 0.0, 1.5);
+    let trimmed = o.tint_hex.trim();
+    if is_valid_hex_color(trimmed) {
+        o.tint_hex = trimmed.to_ascii_lowercase();
+    } else {
+        o.tint_hex = "#0e1016".to_string();
+    }
+    o
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub edge_enabled: bool,
+    pub edge_dwell_ms: u64,
+    pub edge_hide_delay_ms: u64,
+    pub edge_band_top: f64,
+    pub edge_band_bottom: f64,
+    pub edge_trigger_margin_px: i32,
+    pub hide_in_fullscreen: bool,
+    pub notch_enabled: bool,
+    pub notch_auto_expand: bool,
+    pub notch_collapse_delay_ms: u64,
+    pub notch_compact_width: u32,
+    pub notch_show_clock: bool,
+    pub notch_show_media: bool,
+    pub notch_default_tab: String,
+    pub notch_visual_style: String,
+    pub notch_display_mode: String,
+    pub notch_smart_hide_delay_ms: u64,
+    pub notch_handle_notifications: bool,
+    pub notch_suppress_windows_toasts: bool,
+    pub launch_at_startup: bool,
+    pub dock_enabled: bool,
+    pub dock_visual_style: String,
+    pub dock_liquid_deform: bool,
+    pub dock_magnification: bool,
+    pub dock_magnification_scale: f64,
+    pub dock_icon_size: u32,
+    pub dock_bottom_margin: i32,
+    pub dock_hide_taskbar: bool,
+    pub dock_auto_hide: bool,
+    pub dock_auto_hide_delay_ms: u64,
+    pub dock_display_mode: String,
+    pub dock_smart_hide_delay_ms: u64,
+    pub dock_intercept_win_key: bool,
+    pub dock_show_status_tray: bool,
+    pub dock_clock_24h: bool,
+    pub launchpad_columns: u32,
+    pub launchpad_show_metrics: bool,
+    pub animation_speed: f64,
+    pub accent_color: String,
+    pub dock_schema_version: u32,
+    pub capture_mode: bool,
+    pub power_saver_mode: bool,
+    pub glass_optics: Option<GlassOpticsDto>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            edge_enabled: true,
+            edge_dwell_ms: 85,
+            edge_hide_delay_ms: 240,
+            edge_band_top: 0.22,
+            edge_band_bottom: 0.78,
+            edge_trigger_margin_px: 3,
+            hide_in_fullscreen: true,
+            notch_enabled: true,
+            notch_auto_expand: true,
+            notch_collapse_delay_ms: 220,
+            notch_compact_width: 220,
+            notch_show_clock: true,
+            notch_show_media: true,
+            notch_default_tab: "control".to_string(),
+            notch_visual_style: "island".to_string(),
+            notch_display_mode: "fixed".to_string(),
+            notch_smart_hide_delay_ms: 1500,
+            notch_handle_notifications: true,
+            notch_suppress_windows_toasts: true,
+            launch_at_startup: false,
+            dock_enabled: true,
+            dock_visual_style: "floating".to_string(),
+            dock_liquid_deform: true,
+            dock_magnification: true,
+            dock_magnification_scale: 1.48,
+            dock_icon_size: 46,
+            dock_bottom_margin: 10,
+            dock_hide_taskbar: true,
+            dock_auto_hide: false,
+            dock_auto_hide_delay_ms: 340,
+            dock_display_mode: "fixed".to_string(),
+            dock_smart_hide_delay_ms: 1500,
+            dock_intercept_win_key: true,
+            dock_show_status_tray: true,
+            dock_clock_24h: false,
+            launchpad_columns: 9,
+            launchpad_show_metrics: true,
+            animation_speed: 1.0,
+            accent_color: "#38bdf8".to_string(),
+            dock_schema_version: 3,
+            capture_mode: false,
+            power_saver_mode: false,
+            glass_optics: None,
+        }
+    }
+}
+
+fn is_valid_hex_color(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
+    s.edge_dwell_ms = s.edge_dwell_ms.clamp(30, 300);
+    s.edge_hide_delay_ms = s.edge_hide_delay_ms.clamp(100, 800);
+    s.edge_band_top = if s.edge_band_top.is_nan() {
+        0.22
+    } else {
+        s.edge_band_top.clamp(0.0, 0.45)
+    };
+    s.edge_band_bottom = if s.edge_band_bottom.is_nan() {
+        0.78
+    } else {
+        s.edge_band_bottom.clamp(0.55, 1.0)
+    };
+    if s.edge_band_bottom <= s.edge_band_top + 0.1 {
+        s.edge_band_bottom = (s.edge_band_top + 0.15).min(1.0);
+    }
+    s.edge_trigger_margin_px = s.edge_trigger_margin_px.clamp(2, 16);
+
+    s.notch_collapse_delay_ms = s.notch_collapse_delay_ms.clamp(80, 1000);
+    s.notch_compact_width = s.notch_compact_width.clamp(180, 320);
+    if !matches!(
+        s.notch_default_tab.as_str(),
+        "control" | "weather" | "music" | "clock" | "metrics" | "shelf"
+    ) {
+        s.notch_default_tab = "control".to_string();
+    }
+    if !matches!(s.notch_visual_style.as_str(), "island" | "notch") {
+        s.notch_visual_style = "island".to_string();
+    }
+    if !matches!(s.notch_display_mode.as_str(), "fixed" | "smart") {
+        s.notch_display_mode = "fixed".to_string();
+    }
+    s.notch_smart_hide_delay_ms = s.notch_smart_hide_delay_ms.clamp(300, 15000);
+
+    s.dock_icon_size = s.dock_icon_size.clamp(36, 64);
+    s.dock_magnification_scale = if s.dock_magnification_scale.is_nan() {
+        1.48
+    } else {
+        s.dock_magnification_scale.clamp(1.05, 1.80)
+    };
+    s.dock_bottom_margin = s.dock_bottom_margin.clamp(0, 32);
+    s.dock_auto_hide_delay_ms = s.dock_auto_hide_delay_ms.clamp(100, 1200);
+    if !matches!(s.dock_display_mode.as_str(), "fixed" | "smart") {
+        s.dock_display_mode = "fixed".to_string();
+    }
+    if !matches!(
+        s.dock_visual_style.as_str(),
+        "floating" | "notch" | "full-width"
+    ) {
+        s.dock_visual_style = "floating".to_string();
+    }
+    s.dock_smart_hide_delay_ms = s.dock_smart_hide_delay_ms.clamp(300, 15000);
+    s.dock_auto_hide = s.dock_display_mode == "smart";
+    s.launchpad_columns = s.launchpad_columns.clamp(6, 11);
+    s.animation_speed = if s.animation_speed.is_nan() {
+        1.0
+    } else {
+        s.animation_speed.clamp(0.6, 1.6)
+    };
+    if !is_valid_hex_color(s.accent_color.trim()) {
+        s.accent_color = "#38bdf8".to_string();
+    } else {
+        s.accent_color = s.accent_color.trim().to_string();
+    }
+
+    if !s.dock_enabled {
+        s.dock_hide_taskbar = false;
+    }
+    if s.dock_schema_version < 3 {
+        s.dock_schema_version = 3;
+    }
+    s.glass_optics = s.glass_optics.map(sanitize_glass_optics);
+    s
+}
+
+pub fn sync_windows_startup(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let res = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
+        if res.is_err() {
+            return Err(format!("RegOpenKeyExW failed: {:?}", res));
+        }
+
+        let op_res = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("current_exe failed: {e}"))?;
+            let val_str = format!("\"{}\"", exe.to_string_lossy());
+            let mut utf16: Vec<u16> = val_str.encode_utf16().collect();
+            utf16.push(0);
+            let bytes = std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
+            let set_res = RegSetValueExW(hkey, w!("LuminaGlass"), 0, REG_SZ, Some(bytes));
+            if set_res.is_err() {
+                Err(format!("RegSetValueExW failed: {:?}", set_res))
+            } else {
+                Ok(())
+            }
+        } else {
+            let del_res = RegDeleteValueW(hkey, w!("LuminaGlass"));
+            if del_res.is_ok() || del_res == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("RegDeleteValueW failed: {:?}", del_res))
+            }
+        };
+
+        let _ = RegCloseKey(hkey);
+        op_res
+    }
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    current: RwLock<AppSettings>,
+}
+
+impl SettingsStore {
+    pub fn load_or_default(app_data_dir: PathBuf) -> Arc<Self> {
+        let _ = std::fs::create_dir_all(&app_data_dir);
+        let path = app_data_dir.join("settings.json");
+
+        let loaded = match std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+        {
+            Some(parsed) => {
+                let (clean, migrated) = migrate_settings(parsed);
+                if migrated {
+                    if let Ok(json) = serde_json::to_string_pretty(&clean) {
+                        let _ = std::fs::write(&path, json);
+                    }
+                }
+                clean
+            }
+            None => AppSettings::default(),
+        };
+
+        if loaded.launch_at_startup {
+            let _ = sync_windows_startup(true);
+        }
+
+        Arc::new(Self {
+            path,
+            current: RwLock::new(loaded),
+        })
+    }
+
+    pub fn get(&self) -> AppSettings {
+        self.current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn update(&self, incoming: AppSettings) -> Result<AppSettings, String> {
+        let clean = sanitize_settings(incoming);
+        let prev_startup = self
+            .current
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .launch_at_startup;
+        if clean.launch_at_startup != prev_startup {
+            sync_windows_startup(clean.launch_at_startup)?;
+        }
+
+        let json = serde_json::to_string_pretty(&clean)
+            .map_err(|e| format!("Serialize settings failed: {e}"))?;
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&self.path, json).map_err(|e| format!("Write settings failed: {e}"))?;
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = clean.clone();
+        Ok(clean)
+    }
+}
+
+fn migrate_settings(mut parsed: AppSettings) -> (AppSettings, bool) {
+    let mut migrated = false;
+    if parsed.dock_schema_version < 2 {
+        parsed.dock_hide_taskbar = parsed.dock_enabled;
+        parsed.dock_schema_version = 2;
+        migrated = true;
+    }
+    if parsed.dock_schema_version < 3 {
+        parsed.dock_display_mode = if parsed.dock_auto_hide {
+            "smart".to_string()
+        } else {
+            "fixed".to_string()
+        };
+        if parsed.notch_default_tab == "music" {
+            parsed.notch_default_tab = "control".to_string();
+        }
+        parsed.dock_schema_version = 3;
+        migrated = true;
+    }
+    (sanitize_settings(parsed), migrated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_settings_clamps_ranges_and_band_order() {
+        let s = sanitize_settings(AppSettings {
+            edge_enabled: true,
+            edge_dwell_ms: 5,
+            edge_hide_delay_ms: 2500,
+            edge_band_top: -0.2,
+            edge_band_bottom: 1.4,
+            edge_trigger_margin_px: 50,
+            hide_in_fullscreen: false,
+            notch_enabled: true,
+            notch_auto_expand: true,
+            notch_collapse_delay_ms: 10,
+            notch_compact_width: 900,
+            notch_show_clock: false,
+            notch_show_media: true,
+            notch_default_tab: "invalid".to_string(),
+            notch_visual_style: "capsule".to_string(),
+            notch_display_mode: "unknown".to_string(),
+            notch_smart_hide_delay_ms: 100,
+            notch_handle_notifications: false,
+            notch_suppress_windows_toasts: false,
+            launch_at_startup: false,
+            dock_enabled: true,
+            dock_visual_style: "invalid-style".to_string(),
+            dock_liquid_deform: false,
+            dock_magnification: true,
+            dock_magnification_scale: 3.0,
+            dock_icon_size: 120,
+            dock_bottom_margin: -5,
+            dock_hide_taskbar: true,
+            dock_auto_hide: true,
+            dock_auto_hide_delay_ms: 5000,
+            dock_display_mode: "floating".to_string(),
+            dock_smart_hide_delay_ms: 50,
+            dock_intercept_win_key: true,
+            dock_show_status_tray: true,
+            dock_clock_24h: true,
+            launchpad_columns: 20,
+            launchpad_show_metrics: false,
+            animation_speed: 4.0,
+            accent_color: "not-hex".to_string(),
+            dock_schema_version: 3,
+            capture_mode: false,
+            power_saver_mode: false,
+            glass_optics: Some(GlassOpticsDto {
+                blur: 9.0,
+                refraction: -1.0,
+                chromatic: f64::NAN,
+                tint_alpha: 0.1,
+                rim_strength: 5.0,
+                smooth_k: 99.0,
+                saturation: 0.2,
+                shadow_strength: f64::INFINITY,
+                tint_hex: "bad".to_string(),
+            }),
+        });
+        assert_eq!(s.edge_dwell_ms, 30);
+        assert_eq!(s.edge_hide_delay_ms, 800);
+        assert_eq!(s.edge_band_top, 0.0);
+        assert_eq!(s.edge_band_bottom, 1.0);
+        assert_eq!(s.edge_trigger_margin_px, 16);
+        assert_eq!(s.notch_collapse_delay_ms, 80);
+        assert_eq!(s.notch_compact_width, 320);
+        assert_eq!(s.notch_default_tab, "control");
+        assert_eq!(s.notch_visual_style, "island");
+        assert_eq!(s.notch_display_mode, "fixed");
+        assert_eq!(s.notch_smart_hide_delay_ms, 300);
+        assert!((s.dock_magnification_scale - 1.80).abs() < 1e-6);
+        assert_eq!(s.dock_icon_size, 64);
+        assert_eq!(s.dock_bottom_margin, 0);
+        assert_eq!(s.dock_auto_hide_delay_ms, 1200);
+        assert_eq!(s.dock_display_mode, "fixed");
+        assert_eq!(s.dock_visual_style, "floating");
+        assert!(!s.dock_liquid_deform);
+        assert!(!s.notch_handle_notifications);
+        assert!(!s.notch_suppress_windows_toasts);
+        assert_eq!(s.dock_smart_hide_delay_ms, 300);
+        assert!(!s.dock_auto_hide);
+        assert_eq!(s.launchpad_columns, 11);
+        assert!((s.animation_speed - 1.6).abs() < 1e-6);
+        assert_eq!(s.accent_color, "#38bdf8");
+        assert!(s.dock_hide_taskbar);
+        assert_eq!(s.dock_schema_version, 3);
+        let optics = s.glass_optics.expect("optics should remain Some");
+        assert!((optics.blur - 2.80).abs() < 1e-6);
+        assert!((optics.refraction - 0.0).abs() < 1e-6);
+        assert!((optics.chromatic - 1.05).abs() < 1e-6);
+        assert!((optics.tint_alpha - 0.25).abs() < 1e-6);
+        assert!((optics.rim_strength - 2.0).abs() < 1e-6);
+        assert!((optics.smooth_k - 60.0).abs() < 1e-6);
+        assert!((optics.saturation - 0.5).abs() < 1e-6);
+        assert!((optics.shadow_strength - 1.0).abs() < 1e-6);
+        assert_eq!(optics.tint_hex, "#0e1016");
+
+        let default_optics = GlassOpticsDto::default();
+        assert_eq!(default_optics.tint_hex, "#0e1016");
+        assert!((default_optics.blur - 1.35).abs() < 1e-6);
+        let defaults = AppSettings::default();
+        assert!(!defaults.capture_mode);
+        assert!(!defaults.power_saver_mode);
+        assert_eq!(defaults.notch_visual_style, "island");
+        assert_eq!(defaults.notch_default_tab, "control");
+        assert_eq!(defaults.notch_display_mode, "fixed");
+        assert_eq!(defaults.notch_smart_hide_delay_ms, 1500);
+        assert_eq!(defaults.dock_display_mode, "fixed");
+        assert_eq!(defaults.dock_visual_style, "floating");
+        assert!(defaults.dock_liquid_deform);
+        assert!(defaults.notch_handle_notifications);
+        assert!(defaults.notch_suppress_windows_toasts);
+        assert_eq!(defaults.dock_smart_hide_delay_ms, 1500);
+        assert_eq!(defaults.dock_schema_version, 3);
+
+        let weather_and_notch = sanitize_settings(AppSettings {
+            notch_default_tab: "weather".to_string(),
+            dock_visual_style: "notch".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(weather_and_notch.notch_default_tab, "weather");
+        assert_eq!(weather_and_notch.dock_visual_style, "notch");
+
+        let full_width = sanitize_settings(AppSettings {
+            dock_visual_style: "full-width".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(full_width.dock_visual_style, "full-width");
+
+        let smart = sanitize_settings(AppSettings {
+            notch_display_mode: "smart".to_string(),
+            notch_smart_hide_delay_ms: 99000,
+            dock_display_mode: "smart".to_string(),
+            dock_smart_hide_delay_ms: 99000,
+            notch_visual_style: "notch".to_string(),
+            notch_default_tab: "music".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(smart.notch_display_mode, "smart");
+        assert_eq!(smart.notch_smart_hide_delay_ms, 15000);
+        assert_eq!(smart.dock_display_mode, "smart");
+        assert_eq!(smart.dock_smart_hide_delay_ms, 15000);
+        assert!(smart.dock_auto_hide);
+        assert_eq!(smart.notch_visual_style, "notch");
+        assert_eq!(smart.notch_default_tab, "music");
+
+        let disabled = sanitize_settings(AppSettings {
+            dock_enabled: false,
+            dock_hide_taskbar: true,
+            dock_icon_size: 10,
+            dock_schema_version: 0,
+            accent_color: "#a855f7".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(disabled.dock_icon_size, 36);
+        assert!(!disabled.dock_hide_taskbar);
+        assert_eq!(disabled.dock_schema_version, 3);
+        assert_eq!(disabled.accent_color, "#a855f7");
+    }
+
+    #[test]
+    fn migrate_settings_upgrades_v1_and_v2_to_v3() {
+        let v1 = AppSettings {
+            dock_enabled: true,
+            dock_hide_taskbar: false,
+            dock_auto_hide: true,
+            notch_default_tab: "music".to_string(),
+            dock_schema_version: 1,
+            ..Default::default()
+        };
+        let (migrated_v1, did_migrate_v1) = migrate_settings(v1);
+        assert!(did_migrate_v1);
+        assert!(migrated_v1.dock_hide_taskbar);
+        assert_eq!(migrated_v1.dock_display_mode, "smart");
+        assert!(migrated_v1.dock_auto_hide);
+        assert_eq!(migrated_v1.notch_default_tab, "control");
+        assert_eq!(migrated_v1.dock_schema_version, 3);
+
+        let v2_fixed = AppSettings {
+            dock_enabled: true,
+            dock_hide_taskbar: false,
+            dock_auto_hide: false,
+            notch_default_tab: "music".to_string(),
+            dock_schema_version: 2,
+            ..Default::default()
+        };
+        let (migrated_v2, did_migrate_v2) = migrate_settings(v2_fixed);
+        assert!(did_migrate_v2);
+        assert!(!migrated_v2.dock_hide_taskbar);
+        assert_eq!(migrated_v2.dock_display_mode, "fixed");
+        assert!(!migrated_v2.dock_auto_hide);
+        assert_eq!(migrated_v2.notch_default_tab, "control");
+        assert_eq!(migrated_v2.dock_schema_version, 3);
+
+        let v3 = AppSettings {
+            dock_schema_version: 3,
+            notch_default_tab: "music".to_string(),
+            dock_display_mode: "smart".to_string(),
+            ..Default::default()
+        };
+        let (kept_v3, did_migrate_v3) = migrate_settings(v3);
+        assert!(!did_migrate_v3);
+        assert_eq!(kept_v3.notch_default_tab, "music");
+        assert_eq!(kept_v3.dock_display_mode, "smart");
+        assert!(kept_v3.dock_auto_hide);
+    }
+}
