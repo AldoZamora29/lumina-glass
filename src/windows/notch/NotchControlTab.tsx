@@ -335,17 +335,28 @@ function normalizeBtTileState(st: BluetoothMenuStateDto): BluetoothMenuStateDto 
   };
 }
 
+function formatDuration(sec: number): string {
+  const safe = Math.max(0, Math.floor(sec));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+
 interface NotchControlTabProps {
   sysStatus: SystemStatusDto;
   btState?: BluetoothMenuStateDto | null;
   onBtStateChange?: (next: BluetoothMenuStateDto) => void;
   media: MediaState;
+  livePosition?: number;
+  seekHint?: string | null;
   trackSwapSeq?: number;
   trackSwapDir?: 1 | -1;
   sourceSwapSeq?: number;
   onMediaPrev: () => void;
   onMediaPlayPause: () => void;
   onMediaNext: () => void;
+  onSeek?: (sec: number) => void;
+  onUnsupportedSeek?: () => void;
   onCloseNotch: () => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
   onStatusChanged?: () => void;
@@ -356,11 +367,15 @@ export function NotchControlTab({
   btState: btStateProp,
   onBtStateChange,
   media,
+  livePosition,
+  seekHint,
   trackSwapSeq = 0,
   trackSwapDir = 1,
   onMediaPrev,
   onMediaPlayPause,
   onMediaNext,
+  onSeek,
+  onUnsupportedSeek,
   onCloseNotch,
   onScrubbingChange,
   onStatusChanged,
@@ -422,6 +437,10 @@ export function NotchControlTab({
 
   const draggingAudioRef = useRef(false);
   const draggingBrightRef = useRef(false);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
+  const draggingSeekRef = useRef(false);
+  const [seekDragPct, setSeekDragPct] = useState<number | null>(null);
+  const [hoverSeekBar, setHoverSeekBar] = useState(false);
   const latestVolumeRef = useRef(50);
   const latestBrightRef = useRef(70);
   const lastAudioSendRef = useRef(0);
@@ -430,11 +449,25 @@ export function NotchControlTab({
   const brightTimerRef = useRef<number | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  const onScrubbingChangeRef = useRef(onScrubbingChange);
+  onScrubbingChangeRef.current = onScrubbingChange;
+
+  const emitScrubbingState = () => {
+    onScrubbingChange?.(
+      draggingAudioRef.current || draggingBrightRef.current || draggingSeekRef.current
+    );
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (draggingSeekRef.current) {
+        draggingSeekRef.current = false;
+        onScrubbingChangeRef.current?.(
+          draggingAudioRef.current || draggingBrightRef.current
+        );
+      }
     };
   }, []);
 
@@ -619,7 +652,7 @@ export function NotchControlTab({
         void invoke("set_brightness", { level: latestBrightRef.current }).catch(() => {});
       }
     }
-    onScrubbingChange?.(draggingAudioRef.current || draggingBrightRef.current);
+    emitScrubbingState();
   };
 
   const toggleMute = () => {
@@ -725,6 +758,25 @@ export function NotchControlTab({
     : btConnectedDevices.length === 1
     ? btConnectedDevices[0].name
     : `${btConnectedDevices[0].name} +${btConnectedDevices.length - 1}`;
+
+  const mediaDuration = media.hasSession ? Math.max(0, media.durationSec) : 0;
+  const baseMediaPos = livePosition ?? media.positionSec;
+  const effectiveMediaPos =
+    seekDragPct !== null
+      ? seekDragPct * mediaDuration
+      : Math.min(baseMediaPos, mediaDuration || baseMediaPos);
+  const mediaProgressPct =
+    mediaDuration > 0
+      ? Math.max(0, Math.min(100, (effectiveMediaPos / mediaDuration) * 100))
+      : 0;
+
+  const pctFromSeekClientX = (clientX: number) => {
+    const el = seekBarRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
 
   return (
     <div
@@ -1012,7 +1064,7 @@ export function NotchControlTab({
           style={{
             position: "relative",
             overflow: "hidden",
-            padding: 12,
+            padding: "9px 11px",
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
@@ -1057,16 +1109,16 @@ export function NotchControlTab({
               zIndex: 1,
               display: "flex",
               alignItems: "center",
-              gap: 9,
+              gap: 8,
               minWidth: 0,
             }}
           >
             <div
               style={{
                 position: "relative",
-                width: 36,
-                height: 36,
-                borderRadius: 10,
+                width: 32,
+                height: 32,
+                borderRadius: 9,
                 overflow: "hidden",
                 background: "rgba(255,255,255,0.12)",
                 border: "1px solid rgba(255,255,255,0.16)",
@@ -1107,7 +1159,7 @@ export function NotchControlTab({
                   }}
                 />
               ) : (
-                !prevThumb && <Music2 size={16} color="rgba(255,255,255,0.85)" />
+                !prevThumb && <Music2 size={15} color="rgba(255,255,255,0.85)" />
               )}
             </div>
             <div
@@ -1121,7 +1173,7 @@ export function NotchControlTab({
             >
               <div
                 style={{
-                  fontSize: 12,
+                  fontSize: 11.5,
                   fontWeight: 650,
                   whiteSpace: "nowrap",
                   overflow: "hidden",
@@ -1132,7 +1184,7 @@ export function NotchControlTab({
               </div>
               <div
                 style={{
-                  fontSize: 10.5,
+                  fontSize: 10,
                   color: "rgba(255,255,255,0.65)",
                   whiteSpace: "nowrap",
                   overflow: "hidden",
@@ -1144,6 +1196,190 @@ export function NotchControlTab({
             </div>
           </div>
 
+          {/* Línea de tiempo interactiva (igual a pestaña de Música) */}
+          <div
+            style={{
+              position: "relative",
+              zIndex: 1,
+              display: "flex",
+              flexDirection: "column",
+              gap: 1,
+              opacity: media.hasSession ? 1 : 0.45,
+            }}
+          >
+            <div
+              ref={seekBarRef}
+              role="slider"
+              tabIndex={media.hasSession && mediaDuration > 0 ? 0 : -1}
+              aria-label="Posición de reproducción"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(mediaDuration)}
+              aria-valuenow={Math.round(effectiveMediaPos)}
+              aria-disabled={!media.hasSession || !media.canSeek || mediaDuration <= 0}
+              onMouseEnter={() => setHoverSeekBar(true)}
+              onMouseLeave={() => setHoverSeekBar(false)}
+              onKeyDown={(e) => {
+                if (!media.hasSession || mediaDuration <= 0) return;
+                if (!media.canSeek) {
+                  if (
+                    e.key === "ArrowLeft" ||
+                    e.key === "ArrowRight" ||
+                    e.key === "Home" ||
+                    e.key === "End"
+                  ) {
+                    e.preventDefault();
+                    onUnsupportedSeek?.();
+                  }
+                  return;
+                }
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  onSeek?.(Math.max(0, effectiveMediaPos - (e.shiftKey ? 15 : 5)));
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  onSeek?.(Math.min(mediaDuration, effectiveMediaPos + (e.shiftKey ? 15 : 5)));
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  onSeek?.(0);
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  onSeek?.(mediaDuration);
+                }
+              }}
+              title={
+                !media.hasSession
+                  ? "Sin reproducción activa"
+                  : media.canSeek
+                  ? "Clic o arrastra para mover la posición"
+                  : `${media.sourceApp || "Este reproductor"} no permite mover la posición desde Windows`
+              }
+              onPointerDown={(e) => {
+                if (!media.hasSession || mediaDuration <= 0) return;
+                if (!media.canSeek) {
+                  onUnsupportedSeek?.();
+                  return;
+                }
+                e.currentTarget.setPointerCapture(e.pointerId);
+                const pct = pctFromSeekClientX(e.clientX);
+                draggingSeekRef.current = true;
+                setSeekDragPct(pct);
+                emitScrubbingState();
+              }}
+              onPointerMove={(e) => {
+                if (!draggingSeekRef.current) return;
+                const pct = pctFromSeekClientX(e.clientX);
+                setSeekDragPct(pct);
+              }}
+              onPointerUp={(e) => {
+                if (!draggingSeekRef.current) return;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                const pct = pctFromSeekClientX(e.clientX);
+                draggingSeekRef.current = false;
+                setSeekDragPct(null);
+                emitScrubbingState();
+                onSeek?.(pct * mediaDuration);
+              }}
+              onPointerCancel={() => {
+                if (!draggingSeekRef.current) return;
+                draggingSeekRef.current = false;
+                setSeekDragPct(null);
+                emitScrubbingState();
+              }}
+              style={{
+                position: "relative",
+                height: 14,
+                display: "flex",
+                alignItems: "center",
+                cursor:
+                  media.hasSession && mediaDuration > 0
+                    ? media.canSeek
+                      ? "pointer"
+                      : "not-allowed"
+                    : "default",
+                touchAction: "none",
+              }}
+            >
+              <div
+                style={{
+                  position: "relative",
+                  width: "100%",
+                  height: hoverSeekBar || seekDragPct !== null ? 5 : 4,
+                  borderRadius: 999,
+                  background: "rgba(255, 255, 255, 0.16)",
+                  transition: "height 120ms ease",
+                }}
+              >
+                <div
+                  style={{
+                    width: `${mediaProgressPct}%`,
+                    height: "100%",
+                    borderRadius: 999,
+                    background:
+                      hoverSeekBar || seekDragPct !== null
+                        ? "var(--accent)"
+                        : "rgba(255, 255, 255, 0.9)",
+                    transition:
+                      seekDragPct !== null
+                        ? "none"
+                        : "width 140ms linear, background 120ms ease",
+                  }}
+                />
+                {media.hasSession && media.canSeek && (hoverSeekBar || seekDragPct !== null) && (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: `${mediaProgressPct}%`,
+                      top: "50%",
+                      width: 10,
+                      height: 10,
+                      borderRadius: "50%",
+                      background: "#ffffff",
+                      boxShadow: "0 1px 6px rgba(0, 0, 0, 0.5)",
+                      transform: "translate(-50%, -50%)",
+                      pointerEvents: "none",
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div
+              className="tabular-nums"
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                fontSize: 9.5,
+                lineHeight: 1.1,
+                color: seekHint ? "#fbbf24" : "rgba(255, 255, 255, 0.55)",
+              }}
+            >
+              {seekHint ? (
+                <span
+                  style={{
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    fontWeight: 600,
+                  }}
+                >
+                  {seekHint}
+                </span>
+              ) : (
+                <>
+                  <span>{formatDuration(effectiveMediaPos)}</span>
+                  <span>
+                    {mediaDuration > 0
+                      ? `-${formatDuration(Math.max(0, mediaDuration - effectiveMediaPos))}`
+                      : "--:--"}
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+
           <div
             style={{
               position: "relative",
@@ -1151,7 +1387,7 @@ export function NotchControlTab({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-around",
-              paddingTop: 4,
+              paddingTop: 0,
             }}
           >
             <button
@@ -1160,10 +1396,10 @@ export function NotchControlTab({
               disabled={!media.hasSession}
               title="Pista anterior"
               aria-label="Pista anterior"
-              style={{ width: 28, height: 28 }}
+              style={{ width: 26, height: 26 }}
               onClick={onMediaPrev}
             >
-              <SkipBack size={14} fill="currentColor" />
+              <SkipBack size={13} fill="currentColor" />
             </button>
             <button
               type="button"
@@ -1172,16 +1408,16 @@ export function NotchControlTab({
               title={media.isPlaying ? "Pausar" : "Reproducir"}
               aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
               style={{
-                width: 34,
-                height: 34,
+                width: 30,
+                height: 30,
                 background: media.hasSession ? "rgba(255,255,255,0.14)" : "transparent",
               }}
               onClick={onMediaPlayPause}
             >
               {media.isPlaying ? (
-                <Pause size={16} fill="currentColor" />
+                <Pause size={14} fill="currentColor" />
               ) : (
-                <Play size={16} fill="currentColor" style={{ marginLeft: 1 }} />
+                <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
               )}
             </button>
             <button
@@ -1190,10 +1426,10 @@ export function NotchControlTab({
               disabled={!media.hasSession}
               title="Siguiente pista"
               aria-label="Siguiente pista"
-              style={{ width: 28, height: 28 }}
+              style={{ width: 26, height: 26 }}
               onClick={onMediaNext}
             >
-              <SkipForward size={14} fill="currentColor" />
+              <SkipForward size={13} fill="currentColor" />
             </button>
           </div>
         </div>

@@ -2046,12 +2046,23 @@ export function NotchApp() {
                     btState={btState}
                     onBtStateChange={setBtState}
                     media={media}
+                    livePosition={livePosition}
+                    seekHint={seekHint}
                     trackSwapSeq={trackSwapSeq}
                     trackSwapDir={trackSwapDir}
                     sourceSwapSeq={sourceSwapSeq}
                     onMediaPrev={() => handleMediaAction("media_prev")}
                     onMediaPlayPause={() => handleMediaAction("media_play_pause")}
                     onMediaNext={() => handleMediaAction("media_next")}
+                    onSeek={(sec) => {
+                      setLivePosition(sec);
+                      handleMediaAction("media_seek", { positionSec: sec });
+                    }}
+                    onUnsupportedSeek={() =>
+                      showTemporarySeekHint(
+                        `${media.sourceApp || "Este reproductor"} no permite mover la barra desde Windows`
+                      )
+                    }
                     onCloseNotch={collapseImmediately}
                     onStatusChanged={refreshSystemStatus}
                     onScrubbingChange={(scrubbing) => {
