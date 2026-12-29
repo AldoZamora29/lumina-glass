@@ -40,6 +40,10 @@ use system::sys_status::{
     SystemStatusController, SystemStatusDto,
 };
 use system::timer::{TimerController, TimerStateDto};
+use system::updater::{
+    open_release_page as open_updater_release_page, UpdateCheckResultDto, UpdateManager,
+    UpdateProgressDto, CURRENT_VERSION,
+};
 use system::user_profile::{get_cached_user_profile, UserProfileDto};
 use system::weather::{WeatherController, WeatherStateDto};
 use tauri::ipc::Response;
@@ -252,6 +256,7 @@ pub struct AppState {
     pub pre_battery_optics: Arc<Mutex<Option<GlassOpticsDto>>>,
     pub last_auto_preset: Arc<Mutex<Option<String>>>,
     pub dnd_before_pomodoro: Arc<Mutex<Option<bool>>>,
+    pub updater: Arc<UpdateManager>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2005,9 +2010,8 @@ fn restore_windows_taskbar(app: tauri::AppHandle, state: State<AppState>) -> Res
     Ok(saved)
 }
 
-#[tauri::command]
-fn quit_app(app: tauri::AppHandle, state: State<AppState>) {
-    cloak_and_hide_all_windows(&app);
+fn perform_graceful_shutdown(app: &tauri::AppHandle, state: &AppState) {
+    cloak_and_hide_all_windows(app);
     state.lan_drop.stop();
     state.top_appbar.shutdown();
     state.bottom_appbar.shutdown();
@@ -2017,7 +2021,73 @@ fn quit_app(app: tauri::AppHandle, state: State<AppState>) {
     state.connectivity.shutdown();
     state.win_key.shutdown();
     state.taskbar.force_restore_now();
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle, state: State<AppState>) {
+    perform_graceful_shutdown(&app, &state);
     app.exit(0);
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+fn get_cached_update_status(state: State<AppState>) -> Option<UpdateCheckResultDto> {
+    state.updater.get_last_check()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateCheckResultDto, String> {
+    let updater = Arc::clone(&state.updater);
+    let result = tauri::async_runtime::spawn_blocking(move || updater.check_for_updates())
+        .await
+        .map_err(|e| format!("Tarea de búsqueda de actualizaciones falló: {e}"))??;
+    let _ = app.emit("updater:status", &result);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let updater = Arc::clone(&state.updater);
+    let app_prog = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        updater.download_update(|prog| {
+            let _ = app_prog.emit("updater:progress", &prog);
+        })
+    })
+    .await
+    .map_err(|e| format!("Tarea de descarga falló: {e}"))??;
+
+    let _ = app.emit(
+        "updater:progress",
+        &UpdateProgressDto {
+            stage: "installing".to_string(),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: 100.0,
+            message: "Cerrando Lumina Glass e iniciando instalador...".to_string(),
+        },
+    );
+
+    perform_graceful_shutdown(&app, &state);
+    state.updater.launch_downloaded_installer()?;
+    std::thread::sleep(Duration::from_millis(120));
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    open_updater_release_page(&url)
 }
 
 #[tauri::command]
@@ -2210,6 +2280,7 @@ pub fn run() {
             let spotlight_enabled = Arc::new(AtomicBool::new(cur_settings.spotlight_enabled));
             let lyrics_cache = Arc::new(LyricsCache::new());
             let lan_drop = LanDropServer::new();
+            let updater = UpdateManager::new();
             let privacy_state = Arc::new(RwLock::new(PrivacyStateDto::default()));
             let downloads_state = Arc::new(RwLock::new(DownloadsStateDto::default()));
             let pre_battery_optics: Arc<Mutex<Option<GlassOpticsDto>>> =
@@ -2485,7 +2556,33 @@ pub fn run() {
                 pre_battery_optics: Arc::clone(&pre_battery_optics),
                 last_auto_preset: Arc::clone(&last_auto_preset),
                 dnd_before_pomodoro: Arc::clone(&dnd_before_pomodoro),
+                updater: Arc::clone(&updater),
             });
+
+            // Silent background update check 15s after startup (if enabled in settings).
+            {
+                let upd_app = app.handle().clone();
+                let upd_mgr = Arc::clone(&updater);
+                let upd_settings = Arc::clone(&settings);
+                let _ = std::thread::Builder::new()
+                    .name("lumina-update-check".to_string())
+                    .spawn(move || {
+                        for _ in 0..15 {
+                            if is_app_shutting_down() {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        if is_app_shutting_down() || !upd_settings.get().auto_check_updates {
+                            return;
+                        }
+                        if let Ok(res) = upd_mgr.check_for_updates() {
+                            if res.update_available {
+                                let _ = upd_app.emit("updater:status", &res);
+                            }
+                        }
+                    });
+            }
 
             // Sync secondary dock windows & auto game mode on fullscreen transitions.
             {
@@ -3207,6 +3304,11 @@ pub fn run() {
             set_dnd_enabled,
             export_profile_json,
             import_profile_json,
+            get_app_version,
+            get_cached_update_status,
+            check_for_updates,
+            download_and_install_update,
+            open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

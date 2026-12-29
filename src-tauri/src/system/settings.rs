@@ -186,6 +186,7 @@ pub struct AppSettings {
     pub auto_theme_night_hour: u32,
     pub auto_game_mode_enabled: bool,
     pub auto_battery_optics_enabled: bool,
+    pub auto_check_updates: bool,
     pub dock_stacks: Vec<DockStackConfig>,
 }
 
@@ -252,6 +253,7 @@ impl Default for AppSettings {
             auto_theme_night_hour: 19,
             auto_game_mode_enabled: true,
             auto_battery_optics_enabled: false,
+            auto_check_updates: true,
             dock_stacks: Vec::new(),
         }
     }
@@ -612,6 +614,7 @@ mod tests {
         assert!((default_optics.blur - 1.35).abs() < 1e-6);
         let defaults = AppSettings::default();
         assert!(!defaults.power_saver_mode);
+        assert!(defaults.auto_check_updates);
         assert_eq!(defaults.notch_visual_style, "island");
         assert_eq!(defaults.notch_default_tab, "control");
         assert_eq!(defaults.notch_display_mode, "fixed");

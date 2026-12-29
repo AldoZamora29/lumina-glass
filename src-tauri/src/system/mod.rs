@@ -13,5 +13,6 @@ pub mod privacy;
 pub mod settings;
 pub mod sys_status;
 pub mod timer;
+pub mod updater;
 pub mod user_profile;
 pub mod weather;

@@ -68,6 +68,7 @@ export interface AppSettings {
   autoThemeNightHour: number;
   autoGameModeEnabled: boolean;
   autoBatteryOpticsEnabled: boolean;
+  autoCheckUpdates: boolean;
   dockStacks: DockStackConfig[];
 }
 
@@ -131,6 +132,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoThemeNightHour: 19,
   autoGameModeEnabled: true,
   autoBatteryOpticsEnabled: false,
+  autoCheckUpdates: true,
   dockStacks: [],
 };
 

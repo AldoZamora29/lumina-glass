@@ -7,11 +7,13 @@ import {
   ArrowDown,
   ArrowUp,
   CalendarDays,
+  CheckCircle2,
   CheckSquare,
   Clock,
   CloudSun,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Folder,
@@ -122,6 +124,28 @@ interface AppMemoryStats {
   webviewRamMb: number;
   totalRamMb: number;
   processCount: number;
+}
+
+interface UpdateCheckResultDto {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  pubDate: string;
+  notes: string;
+  downloadUrl: string;
+  sha256: string;
+  sizeBytes: number;
+  releaseUrl: string;
+  checkedAtMs: number;
+  source: string;
+}
+
+interface UpdateProgressDto {
+  stage: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  message: string;
 }
 
 interface MonitorInfoDto {
@@ -270,6 +294,12 @@ export function SettingsApp({
   const [stackPathDraft, setStackPathDraft] = useState("");
   const [stackViewModeDraft, setStackViewModeDraft] = useState<"grid" | "list">("grid");
   const [profileBusy, setProfileBusy] = useState(false);
+  const [appVersion, setAppVersion] = useState("2.0.0");
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
   const [navIndicator, setNavIndicator] = useState({ top: 0, height: 0, ready: false });
   const navBtnRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
@@ -568,6 +598,12 @@ export function SettingsApp({
     invoke<DesktopWidgetConfig[]>("get_desktop_widgets").then(setWidgets).catch(() => {});
     invoke<DockItemDto[]>("get_dock_items").then(setDockItems).catch(() => {});
     invoke<MonitorInfoDto[]>("list_monitors").then(setMonitors).catch(() => {});
+    invoke<string>("get_app_version").then(setAppVersion).catch(() => {});
+    invoke<UpdateCheckResultDto | null>("get_cached_update_status")
+      .then((cached) => {
+        if (cached) setUpdateInfo(cached);
+      })
+      .catch(() => {});
     refreshSystemProbe();
 
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
@@ -611,6 +647,17 @@ export function SettingsApp({
         setSection(ev.payload as SettingsSection);
       }
     });
+    const unlistenUpdaterStatus = listen<UpdateCheckResultDto>("updater:status", (ev) => {
+      if (ev.payload) {
+        setUpdateInfo(ev.payload);
+        setUpdateError(null);
+      }
+    });
+    const unlistenUpdaterProgress = listen<UpdateProgressDto>("updater:progress", (ev) => {
+      if (ev.payload) {
+        setUpdateProgress(ev.payload);
+      }
+    });
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -650,6 +697,8 @@ export function SettingsApp({
       void unlistenBrightness.then((f) => f());
       void unlistenSideHudVis.then((f) => f());
       void unlistenNav.then((f) => f());
+      void unlistenUpdaterStatus.then((f) => f());
+      void unlistenUpdaterProgress.then((f) => f());
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", syncGlassBounds);
     };
@@ -1003,7 +1052,20 @@ export function SettingsApp({
                 onClick={() => setSection(item.id)}
               >
                 <span className="settings-nav-icon">{item.icon}</span>
-                <span>{item.label}</span>
+                <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
+                {item.id === "system" && updateInfo?.updateAvailable && (
+                  <span
+                    title={`Nueva versión v${updateInfo.latestVersion} disponible`}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: "50%",
+                      background: "var(--accent)",
+                      boxShadow: "0 0 8px var(--accent-glow)",
+                      flexShrink: 0,
+                    }}
+                  />
+                )}
               </button>
             ))}
           </div>
@@ -2547,6 +2609,245 @@ export function SettingsApp({
                     onChange={(v) => setField("launchAtStartup", v)}
                   />
                 </div>
+              </div>
+
+              <div className="settings-card">
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    marginBottom: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div className="settings-card-title" style={{ marginBottom: 0 }}>
+                    Actualizaciones de Lumina Glass
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: "rgba(255,255,255,0.08)",
+                        border: "1px solid rgba(255,255,255,0.14)",
+                        color: "rgba(255,255,255,0.82)",
+                      }}
+                    >
+                      v{appVersion}
+                    </span>
+                    {updateInfo && (
+                      <span
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          padding: "2px 8px",
+                          borderRadius: 999,
+                          background: updateInfo.updateAvailable
+                            ? "var(--accent-soft)"
+                            : "rgba(74, 222, 128, 0.14)",
+                          border: updateInfo.updateAvailable
+                            ? "1px solid var(--accent-border)"
+                            : "1px solid rgba(74, 222, 128, 0.35)",
+                          color: updateInfo.updateAvailable ? "#e0f2fe" : "#bbf7d0",
+                        }}
+                      >
+                        {updateInfo.updateAvailable
+                          ? `v${updateInfo.latestVersion} disponible`
+                          : "Actualizado"}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="settings-toggle-list" style={{ marginBottom: 12 }}>
+                  <SettingToggle
+                    label="Comprobar actualizaciones al iniciar"
+                    desc="Verifica silenciosamente nuevas versiones en GitHub Releases"
+                    checked={settings.autoCheckUpdates}
+                    onChange={(v) => setField("autoCheckUpdates", v)}
+                  />
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="shelf-seg-btn"
+                    disabled={checkingUpdates || installingUpdate}
+                    onClick={() => {
+                      setCheckingUpdates(true);
+                      setUpdateError(null);
+                      void invoke<UpdateCheckResultDto>("check_for_updates")
+                        .then((res) => {
+                          setUpdateInfo(res);
+                          flashStatus(
+                            res.updateAvailable
+                              ? `Nueva versión v${res.latestVersion} disponible`
+                              : `Estás al día (v${res.currentVersion})`
+                          );
+                        })
+                        .catch((err) => {
+                          setUpdateError(String(err));
+                        })
+                        .finally(() => setCheckingUpdates(false));
+                    }}
+                  >
+                    <RefreshCw
+                      size={12}
+                      style={{
+                        animation: checkingUpdates ? "spin 0.85s linear infinite" : undefined,
+                      }}
+                    />
+                    {checkingUpdates ? "Buscando..." : "Buscar actualizaciones"}
+                  </button>
+
+                  {updateInfo && !updateInfo.updateAvailable && !updateError && (
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 5,
+                        fontSize: 11.5,
+                        color: "#86efac",
+                      }}
+                    >
+                      <CheckCircle2 size={13} /> Estás al día · v{updateInfo.currentVersion}
+                    </span>
+                  )}
+                </div>
+
+                {updateInfo?.updateAvailable && (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      padding: 12,
+                      borderRadius: 12,
+                      background: "rgba(255,255,255,0.06)",
+                      border: "1px solid var(--accent-border)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 8,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#fff" }}>
+                        Nueva versión v{updateInfo.latestVersion}
+                      </div>
+                      {updateInfo.sizeBytes > 0 && (
+                        <span style={{ fontSize: 11, color: "rgba(255,255,255,0.62)" }}>
+                          {(updateInfo.sizeBytes / (1024 * 1024)).toFixed(2)} MB · SHA-256 verificado
+                        </span>
+                      )}
+                    </div>
+                    {updateInfo.notes && (
+                      <div
+                        style={{
+                          fontSize: 11,
+                          lineHeight: 1.45,
+                          color: "rgba(255,255,255,0.7)",
+                          maxHeight: 68,
+                          overflow: "hidden",
+                          whiteSpace: "pre-line",
+                        }}
+                      >
+                        {updateInfo.notes.slice(0, 260)}
+                        {updateInfo.notes.length > 260 ? "…" : ""}
+                      </div>
+                    )}
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="shelf-seg-btn active"
+                        disabled={installingUpdate}
+                        onClick={() => {
+                          setInstallingUpdate(true);
+                          setUpdateError(null);
+                          setUpdateProgress({
+                            stage: "downloading",
+                            downloadedBytes: 0,
+                            totalBytes: updateInfo.sizeBytes,
+                            percent: 0,
+                            message: "Iniciando descarga...",
+                          });
+                          void invoke("download_and_install_update").catch((err) => {
+                            setInstallingUpdate(false);
+                            setUpdateProgress(null);
+                            setUpdateError(String(err));
+                          });
+                        }}
+                      >
+                        <Download size={12} />
+                        {installingUpdate ? "Actualizando..." : "Descargar e instalar ahora"}
+                      </button>
+                      <button
+                        type="button"
+                        className="shelf-seg-btn"
+                        onClick={() => {
+                          void invoke("open_release_page", {
+                            url: updateInfo.releaseUrl,
+                          }).catch(() => {});
+                        }}
+                      >
+                        <ExternalLink size={12} /> Ver en GitHub
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {updateProgress && (installingUpdate || updateProgress.stage !== "ready") && (
+                  <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 5 }}>
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        fontSize: 11,
+                        color: "rgba(255,255,255,0.75)",
+                      }}
+                    >
+                      <span>{updateProgress.message}</span>
+                      <span>
+                        {updateProgress.totalBytes > 0
+                          ? `${(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(2)} / ${(updateProgress.totalBytes / (1024 * 1024)).toFixed(2)} MB`
+                          : `${Math.round(updateProgress.percent)}%`}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        height: 6,
+                        borderRadius: 999,
+                        background: "rgba(255,255,255,0.12)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: "100%",
+                          width: `${Math.max(2, Math.min(100, updateProgress.percent))}%`,
+                          borderRadius: 999,
+                          background: "var(--accent)",
+                          transition: "width 140ms ease",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {updateError && (
+                  <div style={{ marginTop: 8, fontSize: 11, color: "#fca5a5" }}>
+                    {updateError}
+                  </div>
+                )}
               </div>
 
               <div className="settings-card">

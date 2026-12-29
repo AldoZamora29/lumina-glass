@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de versión existente (ej. v2.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify version matches tag
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          if (-not $tag.StartsWith("v")) {
+            throw "El tag '$tag' debe iniciar con 'v' (ej. v2.1.0)."
+          }
+          $ver = $tag.Substring(1)
+          $pkgVer = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauriVer = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $cargoText = Get-Content -Raw src-tauri/Cargo.toml
+          if ($cargoText -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $cargoVer = $Matches[1]
+          } else {
+            throw "No se encontró version en src-tauri/Cargo.toml"
+          }
+          Write-Host "Tag=$ver package.json=$pkgVer tauri.conf.json=$tauriVer Cargo.toml=$cargoVer"
+          if ($pkgVer -ne $ver -or $tauriVer -ne $ver -or $cargoVer -ne $ver) {
+            throw "Las versiones no coinciden con el tag $tag."
+          }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Typecheck TypeScript
+        run: npx tsc --noEmit
+
+      - name: Run Rust unit tests
+        run: cargo test --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri NSIS installer
+        run: npm run tauri build
+
+      - name: Prepare release assets and latest.json
+        run: |
+          $ver = $env:VERSION
+          $tag = $env:TAG
+          $srcExe = "src-tauri/target/release/bundle/nsis/Lumina Glass_${ver}_x64-setup.exe"
+          if (-not (Test-Path $srcExe)) {
+            throw "No se encontró el instalador en $srcExe"
+          }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $assetName = "Lumina-Glass-${ver}-x64-setup.exe"
+          $destExe = "release-assets/$assetName"
+          Copy-Item -Force $srcExe $destExe
+
+          $sha256 = (Get-FileHash -Path $destExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sizeBytes = (Get-Item $destExe).Length
+          $repo = "${{ github.repository }}"
+          $manifest = [ordered]@{
+            version     = $ver
+            pubDate     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            notes       = "Lumina Glass $tag — descarga e instalación automática verificada con SHA-256."
+            downloadUrl = "https://github.com/$repo/releases/download/$tag/$assetName"
+            sha256      = $sha256
+            sizeBytes   = $sizeBytes
+            releaseUrl  = "https://github.com/$repo/releases/tag/$tag"
+          }
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "release-assets/latest.json"),
+            ($manifest | ConvertTo-Json -Depth 4),
+            $utf8NoBom
+          )
+          Write-Host "Prepared $assetName ($sizeBytes bytes, sha256=$sha256)"
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:TAG
+          $ver = $env:VERSION
+          $exe = "release-assets/Lumina-Glass-${ver}-x64-setup.exe"
+          $manifest = "release-assets/latest.json"
+          $repo = "${{ github.repository }}"
+          gh release view $tag -R $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exe $manifest --clobber -R $repo
+          } else {
+            gh release create $tag $exe $manifest -R $repo --title "Lumina Glass $tag" --generate-notes
+          }

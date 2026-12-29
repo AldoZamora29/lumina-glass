@@ -105,6 +105,19 @@ El instalador NSIS se genera en:
 src-tauri/target/release/bundle/nsis/Lumina Glass_2.0.0_x64-setup.exe
 ```
 
+## Actualizaciones automáticas
+
+Lumina Glass incluye un **auto-actualizador nativo en Rust** (WinHTTP + verificación criptográfica **SHA-256**, sin dependencias externas):
+
+- Disponible en **Ajustes → Sistema y Diagnóstico → Actualizaciones de Lumina Glass**.
+- Comprobación silenciosa opcional al iniciar la app desde `releases/latest/download/latest.json` (con respaldo a GitHub Releases API).
+- Verifica el hash SHA-256 antes y después de descargar, cierra ordenadamente el Dock/barra de tareas y ejecuta el instalador NSIS en modo actualización (`/P /UPDATE /R`).
+
+## CI/CD con GitHub Actions
+
+- **`.github/workflows/ci.yml`:** en cada `push` o `pull_request` a `main` ejecuta `npm ci`, `npx tsc --noEmit`, `npm run build` y `cargo test --lib` en Windows.
+- **`.github/workflows/release.yml`:** al publicar un tag `v*` (ej. `v2.1.0`), valida que las versiones coincidan (`package.json`, `Cargo.toml`, `tauri.conf.json`), ejecuta pruebas, compila el instalador NSIS, genera `latest.json` con SHA-256 y crea/actualiza la GitHub Release automáticamente.
+
 ## Firma local opcional
 
 Para firmar localmente los binarios con Authenticode en tu equipo:
