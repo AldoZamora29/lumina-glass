@@ -1,0 +1,500 @@
+/* Cleaner MusicTab aesthetic + Apple Music-style synced lyrics */
+
+.music-root {
+  flex: 1;
+  height: 221px;
+  min-height: 0;
+  padding: 10px 12px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.music-root.compact-open {
+  padding: 9px 11px;
+}
+
+.music-ambient-layer {
+  position: absolute;
+  inset: -26px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(34px) saturate(1.45) brightness(0.85);
+  opacity: 0.24;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.music-ambient-vignette {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 12, 18, 0.14) 0%,
+    rgba(10, 12, 18, 0.28) 100%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.music-main-row {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  position: relative;
+  z-index: 1;
+}
+
+.music-main-row.lyrics-open {
+  gap: 10px;
+}
+
+.music-player-col {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.music-player-col.lyrics-open {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  width: 192px;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.music-art-frame {
+  position: relative;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 260ms ease;
+}
+
+.music-art-frame.lg {
+  width: 104px;
+  height: 104px;
+  border-radius: 16px;
+}
+
+.music-art-frame.sm {
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+}
+
+.music-art-frame.playing {
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.music-art-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.music-source-pill {
+  font-size: 9px;
+  font-weight: 680;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 118px;
+}
+
+.music-lyrics-toggle {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.8);
+  border-radius: 999px;
+  padding: 2.5px 8px;
+  font-size: 9.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease,
+    color 160ms ease, transform 140ms ease;
+}
+
+.music-lyrics-toggle:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.music-lyrics-toggle.active {
+  background: var(--accent-soft, rgba(56, 189, 248, 0.2));
+  border-color: var(--accent-border, rgba(56, 189, 248, 0.48));
+  color: #ffffff;
+}
+
+.music-lyrics-toggle:active {
+  transform: scale(0.94);
+}
+
+.music-scrubber-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.music-scrubber-hit {
+  position: relative;
+  height: 15px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+}
+
+.music-scrubber-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  transition: height 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.music-scrubber-hit:hover .music-scrubber-track,
+.music-scrubber-hit.dragging .music-scrubber-track {
+  height: 6px;
+}
+
+.music-scrubber-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  transition: width 140ms linear, background 150ms ease;
+}
+
+.music-scrubber-hit:hover .music-scrubber-fill,
+.music-scrubber-hit.dragging .music-scrubber-fill {
+  background: #ffffff;
+}
+
+.music-scrubber-hit.dragging .music-scrubber-fill {
+  transition: none;
+}
+
+.music-scrubber-thumb {
+  position: absolute;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.48);
+  transform: translate(-50%, -50%) scale(0);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease;
+}
+
+.music-scrubber-hit:hover .music-scrubber-thumb,
+.music-scrubber-hit.dragging .music-scrubber-thumb {
+  transform: translate(-50%, -50%) scale(1);
+  opacity: 1;
+}
+
+/* Apple Music-style synced lyrics panel */
+.apple-lyrics-panel {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.apple-lyrics-header {
+  padding: 5px 6px 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex-shrink: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.apple-provider-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.apple-provider-pills::-webkit-scrollbar {
+  display: none;
+}
+
+.apple-provider-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.52);
+  font-size: 8.6px;
+  font-weight: 660;
+  letter-spacing: 0.01em;
+  padding: 2px 5px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 150ms ease, border-color 150ms ease,
+    color 150ms ease, transform 120ms ease;
+}
+
+.apple-provider-pill:hover {
+  color: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.apple-provider-pill.active {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+.apple-provider-badge {
+  font-size: 7.8px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.56);
+  padding: 1.5px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.apple-provider-badge.synced {
+  color: var(--accent, #7dd3fc);
+  background: var(--accent-soft, rgba(56, 189, 248, 0.14));
+}
+
+.apple-lyrics-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 26px 10px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 78%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 78%,
+    transparent 100%
+  );
+}
+
+.apple-lyrics-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.apple-lyric-line {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin: 0;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12.2px;
+  font-weight: 660;
+  line-height: 1.28;
+  letter-spacing: -0.014em;
+  color: rgba(255, 255, 255, 0.56);
+  transform-origin: left center;
+  border-radius: 8px;
+  transition:
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 360ms ease,
+    filter 360ms ease,
+    color 260ms ease,
+    background 180ms ease;
+}
+
+.apple-lyric-line.past {
+  opacity: 0.3;
+  filter: blur(0.95px);
+  transform: scale(0.96) translateY(-1px);
+}
+
+.apple-lyric-line.dist-1 {
+  opacity: 0.56;
+  filter: blur(0.45px);
+  transform: scale(0.985);
+}
+
+.apple-lyric-line.dist-2 {
+  opacity: 0.34;
+  filter: blur(1.1px);
+  transform: scale(0.965);
+}
+
+.apple-lyric-line.dist-far {
+  opacity: 0.2;
+  filter: blur(1.7px);
+  transform: scale(0.95);
+}
+
+.apple-lyric-line.active {
+  font-size: 13.4px;
+  font-weight: 760;
+  opacity: 1;
+  filter: blur(0px);
+  transform: scale(1.03);
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(255, 255, 255, 0.24);
+}
+
+.apple-lyric-text-fill {
+  display: inline;
+  background-image: linear-gradient(
+    90deg,
+    #ffffff 0%,
+    #ffffff var(--line-fill, 100%),
+    rgba(255, 255, 255, 0.42) calc(var(--line-fill, 100%) + 12%),
+    rgba(255, 255, 255, 0.42) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.apple-lyrics-scroll:hover .apple-lyric-line {
+  filter: blur(0px);
+}
+
+.apple-lyrics-scroll:hover .apple-lyric-line:not(.active):hover {
+  opacity: 0.92;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.apple-interlude-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+}
+
+.apple-interlude-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.85);
+  animation: apple-dot-pulse 1.35s ease-in-out infinite;
+}
+
+.apple-interlude-dot:nth-child(2) {
+  animation-delay: 0.18s;
+}
+
+.apple-interlude-dot:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes apple-dot-pulse {
+  0%, 100% {
+    opacity: 0.32;
+    transform: scale(0.84);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+.apple-lyrics-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.apple-lyrics-retry-btn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 9.8px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 150ms ease, transform 120ms ease;
+}
+
+.apple-lyrics-retry-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.apple-lyrics-retry-btn:active {
+  transform: scale(0.95);
+}
+
+.apple-lyrics-plain {
+  white-space: pre-wrap;
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1.56;
+  color: rgba(255, 255, 255, 0.84);
+  padding-bottom: 12px;
+}

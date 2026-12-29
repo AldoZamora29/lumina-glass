@@ -9,6 +9,7 @@ pub mod file_shelf;
 pub mod lan_drop;
 pub mod logger;
 pub mod lyrics;
+pub mod lyrics_providers;
 pub mod media_sessions;
 pub mod media_smtc;
 pub mod metrics;

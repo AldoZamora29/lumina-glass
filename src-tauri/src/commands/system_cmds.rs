@@ -193,6 +193,14 @@ pub async fn refresh_weather(state: State<'_, AppState>) -> Result<WeatherStateD
 }
 
 #[tauri::command]
+pub async fn detect_weather_location(state: State<'_, AppState>) -> Result<WeatherStateDto, String> {
+    let weather = Arc::clone(&state.weather);
+    tauri::async_runtime::spawn_blocking(move || weather.detect_current_location())
+        .await
+        .map_err(|e| format!("Weather location task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn set_weather_city(
     query: String,
     state: State<'_, AppState>,
@@ -730,11 +738,12 @@ pub async fn get_synced_lyrics(
     artist: String,
     album: String,
     duration_sec: f64,
+    provider: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<SyncedLyricsDto, String> {
     let cache = Arc::clone(&state.lyrics_cache);
     tauri::async_runtime::spawn_blocking(move || {
-        cache.get_or_fetch(&title, &artist, &album, duration_sec)
+        cache.get_or_fetch(&title, &artist, &album, duration_sec, provider.as_deref())
     })
     .await
     .map_err(|e| format!("Lyrics task failed: {e}"))

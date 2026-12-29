@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.2.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.2.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.2.0-x64-setup.exe)
+[![Descargar v2.4.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.4.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,25 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.2.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.2.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.2.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.4.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.4.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.4.0
+
+| Live Activity integrado en el Notch (PNG + Estuche) | Clima · Geolocalización real |
+| :---: | :---: |
+| ![Live Activity Audífonos](docs/media/live-activity-earbuds-v240.png) | ![Clima Monclova](docs/media/weather-monclova-v240.png) |
+
+| Música · Letras estilo Apple Music multi-proveedor |
+| :---: |
+| ![Música Apple Lyrics](docs/media/music-apple-lyrics-v240.png) |
+
+- **Clima con ubicación real:** detección automática por geolocalización IP (`ipwho.is` → `get.geojs.io` → fallback zona horaria solo sin red), botón dedicado de ubicación actual (`LocateFixed`) en el Notch y campo `manual` retrocompatible para respetar ciudades elegidas manualmente.
+- **Música rediseñada y letras estilo Apple Music:** nuevo módulo `AppleLyricsPanel` con profundidad de campo por distancia, desenfoque suave que se aclara al pasar el cursor, relleno progresivo horizontal sincronizado, auto-centrado fluido, limpieza automática de ruido en metadatos y soporte multi-proveedor (**Auto · LRCLIB · NetEase · Lyrics.ovh**).
+- **Live Activities integrados dentro del Notch:** el propio Notch se morfea elásticamente como Dynamic Island (sin segunda cápsula flotante abajo). Los dispositivos Bluetooth de audio muestran PNGs transparentes de estudio (`earbuds.png`, `headphones.png`, `speaker.png`) y, para audífonos in-ear, icono de estuche de carga (`earbuds-case.png`) con lectura real de batería cuando Windows la expone (`—` honesto cuando no se reporta).
 
 ---
 

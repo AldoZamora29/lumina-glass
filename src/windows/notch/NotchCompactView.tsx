@@ -565,6 +565,7 @@ export function useNotchCompactHeader({
 export interface NotchCompactViewProps {
   lang: ResolvedLanguage;
   compactPillRef: RefObject<HTMLDivElement | null>;
+  headerInnerRef?: RefObject<HTMLDivElement | null>;
   compactDims: NotchCapsuleTarget;
   smartPeekTarget: NotchCapsuleTarget;
   isMacNotch: boolean;
@@ -576,11 +577,13 @@ export interface NotchCompactViewProps {
   onMouseLeave: () => void;
   onExpand: () => void;
   headerInner: ReactNode;
+  liveInlineContent?: ReactNode;
 }
 
 export function NotchCompactView({
   lang,
   compactPillRef,
+  headerInnerRef,
   compactDims,
   isMacNotch,
   expanded,
@@ -590,12 +593,13 @@ export function NotchCompactView({
   onMouseLeave,
   onExpand,
   headerInner,
+  liveInlineContent,
 }: NotchCompactViewProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   return (
     <>
-      {/* Compact Live-Activity Pill (GPU transform + opacity ONLY during expand/collapse) */}
+      {/* Compact Live-Activity Pill (morphs smoothly for inline Live Activities & expand/collapse) */}
       <div
         ref={compactPillRef}
         onMouseEnter={onMouseEnter}
@@ -618,6 +622,7 @@ export function NotchCompactView({
         }}
       >
         <div
+          ref={headerInnerRef}
           role="button"
           tabIndex={0}
           className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
@@ -631,8 +636,7 @@ export function NotchCompactView({
             }
           }}
           style={{
-            height: compactDims.h,
-            minHeight: compactDims.h,
+            height: "100%",
             width: "100%",
             padding: "0 13px",
             border: "none",
@@ -651,6 +655,7 @@ export function NotchCompactView({
         >
           {headerInner}
         </div>
+        {liveInlineContent}
       </div>
     </>
   );

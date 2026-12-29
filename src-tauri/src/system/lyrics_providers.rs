@@ -1,0 +1,728 @@
+use crate::system::lyrics::{parse_lrc, url_encode, SyncedLyricsDto};
+use std::ffi::c_void;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE, WINHTTP_FLAG_REFRESH,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+};
+
+const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LyricsProvider {
+    Auto,
+    Lrclib,
+    Netease,
+    LyricsOvh,
+}
+
+impl LyricsProvider {
+    pub fn from_str_opt(raw: Option<&str>) -> Self {
+        match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "lrclib" => Self::Lrclib,
+            "netease" => Self::Netease,
+            "lyrics.ovh" | "lyricsovh" | "ovh" => Self::LyricsOvh,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Lrclib => "lrclib",
+            Self::Netease => "netease",
+            Self::LyricsOvh => "lyrics.ovh",
+        }
+    }
+}
+
+struct WinHttpHandle(*mut c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub fn winhttp_get_https_with_headers(
+    host: &str,
+    path_and_query: &str,
+    extra_headers: &[(&str, &str)],
+) -> Option<String> {
+    unsafe {
+        let mut session_ptr = WinHttpOpen(
+            w!("LuminaGlass/2.4"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session_ptr.is_null() {
+            session_ptr = WinHttpOpen(
+                w!("LuminaGlass/2.4"),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+        }
+        if session_ptr.is_null() {
+            return None;
+        }
+        let _session = WinHttpHandle(session_ptr);
+        let _ = WinHttpSetTimeouts(session_ptr, 5000, 5000, 5000, 6500);
+
+        let h_host = HSTRING::from(host);
+        let connect_ptr = WinHttpConnect(session_ptr, &h_host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+        if connect_ptr.is_null() {
+            return None;
+        }
+        let _connect = WinHttpHandle(connect_ptr);
+
+        let h_path = HSTRING::from(path_and_query);
+        let req_ptr = WinHttpOpenRequest(
+            connect_ptr,
+            w!("GET"),
+            &h_path,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
+        );
+        if req_ptr.is_null() {
+            return None;
+        }
+        let _req = WinHttpHandle(req_ptr);
+
+        for (name, value) in extra_headers {
+            let line = format!("{name}: {value}\r\n");
+            let h_line = HSTRING::from(line.as_str());
+            let _ = WinHttpAddRequestHeaders(
+                req_ptr,
+                h_line.as_wide(),
+                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+            );
+        }
+
+        if WinHttpSendRequest(req_ptr, None, None, 0, 0, 0).is_err() {
+            return None;
+        }
+        if WinHttpReceiveResponse(req_ptr, std::ptr::null_mut()).is_err() {
+            return None;
+        }
+
+        let mut status_code = 0u32;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let mut header_idx = 0u32;
+        if WinHttpQueryHeaders(
+            req_ptr,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status_code as *mut u32 as *mut c_void),
+            &mut status_len,
+            &mut header_idx,
+        )
+        .is_err()
+            || !(200..300).contains(&status_code)
+        {
+            return None;
+        }
+
+        let mut body = Vec::new();
+        loop {
+            let mut avail = 0u32;
+            if WinHttpQueryDataAvailable(req_ptr, &mut avail).is_err() || avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(MAX_RESPONSE_BYTES.saturating_sub(body.len()));
+            if to_read == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; to_read];
+            let mut read = 0u32;
+            if WinHttpReadData(
+                req_ptr,
+                chunk.as_mut_ptr() as *mut c_void,
+                to_read as u32,
+                &mut read,
+            )
+            .is_err()
+                || read == 0
+            {
+                break;
+            }
+            body.extend_from_slice(&chunk[..read as usize]);
+        }
+
+        if body.is_empty() {
+            None
+        } else {
+            String::from_utf8(body).ok()
+        }
+    }
+}
+
+fn strip_bracketed_noise(input: &str, open: char, close: char) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+
+    let mut i = 0;
+    while i < chars.len() {
+        let (byte_idx, ch) = chars[i];
+        if ch == open {
+            if depth == 0 {
+                start = byte_idx;
+            }
+            depth += 1;
+        } else if ch == close && depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                let end = byte_idx + ch.len_utf8();
+                let segment = &input[start + open.len_utf8()..byte_idx];
+                let low = segment.trim().to_ascii_lowercase();
+                let is_noise = low.contains("official")
+                    || low.contains("video")
+                    || low.contains("audio")
+                    || low.contains("lyric")
+                    || low.contains("visualiz")
+                    || low.contains("remaster")
+                    || low.contains("hd")
+                    || low.contains("4k")
+                    || low.contains("mv")
+                    || low.contains("live")
+                    || low.contains("feat.")
+                    || low.contains("feat ")
+                    || low.contains("ft.")
+                    || low.contains("ft ")
+                    || low.contains("with ")
+                    || low.contains("bonus track")
+                    || low.contains("explicit")
+                    || low.contains("radio edit");
+                if !is_noise {
+                    out.push_str(&input[start..end]);
+                }
+            }
+        } else if depth == 0 {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    if depth > 0 {
+        out.push_str(&input[start..]);
+    }
+    out
+}
+
+/// Cleans common streaming/YouTube noise from track titles and artists
+/// to improve match rates across lyrics providers.
+pub fn clean_track_metadata(title: &str, artist: &str) -> (String, String) {
+    let raw_t = title.trim();
+    let raw_a = artist.trim();
+
+    let mut t = strip_bracketed_noise(raw_t, '(', ')');
+    t = strip_bracketed_noise(&t, '[', ']');
+
+    for marker in [
+        " - remastered",
+        " - single version",
+        " - radio edit",
+        " - official",
+        " - lyrics",
+        " - lyric video",
+        " | official",
+        " feat.",
+        " feat ",
+        " ft.",
+        " ft ",
+    ] {
+        let low = t.to_ascii_lowercase();
+        if let Some(pos) = low.find(marker) {
+            let candidate = t[..pos].trim();
+            if !candidate.is_empty() {
+                t = candidate.to_string();
+            }
+        }
+    }
+
+    let cleaned_title = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let final_title = if cleaned_title.is_empty() {
+        raw_t.to_string()
+    } else {
+        cleaned_title
+    };
+
+    let mut a = raw_a.to_string();
+    if let Some(stripped) = a
+        .strip_suffix(" - Topic")
+        .or_else(|| a.strip_suffix(" - topic"))
+    {
+        a = stripped.trim().to_string();
+    }
+    if let Some((first, _)) = a.split_once(',') {
+        if !first.trim().is_empty() && a.len() > 28 {
+            a = first.trim().to_string();
+        }
+    }
+    let final_artist = if a.is_empty() {
+        raw_a.to_string()
+    } else {
+        a
+    };
+
+    (final_title, final_artist)
+}
+
+fn parse_lrclib_entry(entry: &serde_json::Value, track_key: &str) -> Option<SyncedLyricsDto> {
+    let synced_raw = entry
+        .get("syncedLyrics")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let plain_raw = entry
+        .get("plainLyrics")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if let Some(lrc) = synced_raw {
+        let lines = parse_lrc(lrc);
+        if !lines.is_empty() {
+            return Some(SyncedLyricsDto {
+                found: true,
+                synced: true,
+                track_key: track_key.to_string(),
+                lines,
+                plain_text: plain_raw,
+                provider: Some("lrclib".to_string()),
+            });
+        }
+    }
+
+    if let Some(plain) = plain_raw {
+        return Some(SyncedLyricsDto {
+            found: true,
+            synced: false,
+            track_key: track_key.to_string(),
+            lines: Vec::new(),
+            plain_text: Some(plain),
+            provider: Some("lrclib".to_string()),
+        });
+    }
+
+    None
+}
+
+fn query_lrclib_pair(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_sec: f64,
+    track_key: &str,
+) -> Option<SyncedLyricsDto> {
+    let mut query = format!(
+        "/api/get?track_name={}&artist_name={}",
+        url_encode(title),
+        url_encode(artist)
+    );
+    if !album.is_empty() {
+        query.push_str(&format!("&album_name={}", url_encode(album)));
+    }
+    if duration_sec.is_finite() && duration_sec > 1.0 {
+        query.push_str(&format!("&duration={}", duration_sec.round() as u64));
+    }
+
+    if let Some(body) = winhttp_get_https_with_headers("lrclib.net", &query, &[]) {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(parsed) = parse_lrclib_entry(&json, track_key) {
+                return Some(parsed);
+            }
+        }
+    }
+
+    let search_q = format!("{artist} {title}").trim().to_string();
+    if !search_q.is_empty() {
+        let search_path = format!("/api/search?q={}", url_encode(&search_q));
+        if let Some(body) = winhttp_get_https_with_headers("lrclib.net", &search_path, &[]) {
+            if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&body) {
+                for item in &items {
+                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
+                        if parsed.synced {
+                            return Some(parsed);
+                        }
+                    }
+                }
+                for item in &items {
+                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub fn fetch_lrclib(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_sec: f64,
+    track_key: &str,
+) -> Option<SyncedLyricsDto> {
+    let first = query_lrclib_pair(title, artist, album, duration_sec, track_key);
+    if first.as_ref().is_some_and(|r| r.synced) {
+        return first;
+    }
+
+    let (clean_t, clean_a) = clean_track_metadata(title, artist);
+    if clean_t != title || clean_a != artist {
+        let second = query_lrclib_pair(&clean_t, &clean_a, "", duration_sec, track_key);
+        if second.as_ref().is_some_and(|r| r.synced) {
+            return second;
+        }
+        return first.or(second);
+    }
+
+    first
+}
+
+fn norm_ascii_words(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Scores a NetEase search result list and returns the best matching song ID.
+pub fn pick_best_netease_song_id(
+    search_json: &str,
+    title: &str,
+    artist: &str,
+    duration_sec: f64,
+) -> Option<u64> {
+    let val: serde_json::Value = serde_json::from_str(search_json).ok()?;
+    let songs = val.get("result")?.get("songs")?.as_array()?;
+    let target_title = norm_ascii_words(title);
+    let target_artist = norm_ascii_words(artist);
+
+    let mut best: Option<(i32, u64)> = None;
+    for song in songs {
+        let Some(id) = song.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let name = norm_ascii_words(song.get("name").and_then(|v| v.as_str()).unwrap_or(""));
+        let artists_joined = song
+            .get("artists")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                    .map(norm_ascii_words)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+
+        let mut score = 0i32;
+        if !target_title.is_empty() {
+            if name == target_title {
+                score += 60;
+            } else if name.contains(&target_title) || target_title.contains(&name) {
+                score += 32;
+            }
+        }
+        if !target_artist.is_empty() {
+            if artists_joined.contains(&target_artist) || target_artist.contains(&artists_joined) {
+                score += 45;
+            } else if target_artist
+                .split_whitespace()
+                .any(|w| w.len() >= 3 && artists_joined.contains(w))
+            {
+                score += 18;
+            }
+        }
+        if duration_sec.is_finite() && duration_sec > 5.0 {
+            if let Some(dur_ms) = song.get("duration").and_then(|v| v.as_f64()) {
+                let diff = (dur_ms / 1000.0 - duration_sec).abs();
+                if diff <= 3.0 {
+                    score += 24;
+                } else if diff <= 8.0 {
+                    score += 10;
+                } else if diff > 25.0 {
+                    score -= 18;
+                }
+            }
+        }
+
+        match best {
+            Some((best_score, _)) if score <= best_score => {}
+            _ => best = Some((score, id)),
+        }
+    }
+
+    best.map(|(_, id)| id)
+}
+
+fn is_netease_credit_line(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with("作词")
+        || t.starts_with("作曲")
+        || t.starts_with("编曲")
+        || t.starts_with("制作人")
+        || t.starts_with("混音")
+        || t.starts_with("母带")
+        || t.starts_with("监制")
+}
+
+/// Parses a NetEase lyric endpoint JSON payload into a `SyncedLyricsDto`.
+pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<SyncedLyricsDto> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let lrc_raw = val
+        .get("lrc")
+        .and_then(|o| o.get("lyric"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let mut lines = parse_lrc(lrc_raw);
+    lines.retain(|l| !is_netease_credit_line(&l.text));
+
+    if !lines.is_empty() {
+        let plain = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Some(SyncedLyricsDto {
+            found: true,
+            synced: true,
+            track_key: track_key.to_string(),
+            lines,
+            plain_text: Some(plain),
+            provider: Some("netease".to_string()),
+        });
+    }
+
+    let plain_clean: String = lrc_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('[') && !is_netease_credit_line(s))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !plain_clean.is_empty() {
+        return Some(SyncedLyricsDto {
+            found: true,
+            synced: false,
+            track_key: track_key.to_string(),
+            lines: Vec::new(),
+            plain_text: Some(plain_clean),
+            provider: Some("netease".to_string()),
+        });
+    }
+
+    None
+}
+
+pub fn fetch_netease(
+    title: &str,
+    artist: &str,
+    duration_sec: f64,
+    track_key: &str,
+) -> Option<SyncedLyricsDto> {
+    let (clean_t, clean_a) = clean_track_metadata(title, artist);
+    let query_text = format!("{clean_a} {clean_t}").trim().to_string();
+    if query_text.is_empty() {
+        return None;
+    }
+    let headers = [
+        ("Referer", "https://music.163.com/"),
+        (
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        ),
+    ];
+    let search_path = format!("/api/search/get?s={}&type=1&limit=5", url_encode(&query_text));
+    let search_body = winhttp_get_https_with_headers("music.163.com", &search_path, &headers)?;
+    let song_id = pick_best_netease_song_id(&search_body, &clean_t, &clean_a, duration_sec)?;
+    let lyric_path = format!("/api/song/lyric?id={song_id}&lv=1&tv=-1");
+    let lyric_body = winhttp_get_https_with_headers("music.163.com", &lyric_path, &headers)?;
+    parse_netease_lyric_response(&lyric_body, track_key)
+}
+
+/// Parses a `lyrics.ovh` JSON payload into plain lyrics.
+pub fn parse_lyrics_ovh_response(body: &str, track_key: &str) -> Option<SyncedLyricsDto> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let raw = val.get("lyrics").and_then(|v| v.as_str())?;
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<&str> = normalized.lines().collect();
+    if let Some(first) = lines.first() {
+        if first
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("paroles de la chanson")
+        {
+            lines.remove(0);
+        }
+    }
+    let cleaned = lines.join("\n").trim().to_string();
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(SyncedLyricsDto {
+        found: true,
+        synced: false,
+        track_key: track_key.to_string(),
+        lines: Vec::new(),
+        plain_text: Some(cleaned),
+        provider: Some("lyrics.ovh".to_string()),
+    })
+}
+
+fn query_lyrics_ovh_pair(title: &str, artist: &str, track_key: &str) -> Option<SyncedLyricsDto> {
+    if title.is_empty() || artist.is_empty() {
+        return None;
+    }
+    let path = format!("/v1/{}/{}", url_encode(artist), url_encode(title));
+    let body = winhttp_get_https_with_headers("api.lyrics.ovh", &path, &[])?;
+    parse_lyrics_ovh_response(&body, track_key)
+}
+
+pub fn fetch_lyrics_ovh(title: &str, artist: &str, track_key: &str) -> Option<SyncedLyricsDto> {
+    if let Some(res) = query_lyrics_ovh_pair(title, artist, track_key) {
+        return Some(res);
+    }
+    let (clean_t, clean_a) = clean_track_metadata(title, artist);
+    if clean_t != title || clean_a != artist {
+        return query_lyrics_ovh_pair(&clean_t, &clean_a, track_key);
+    }
+    None
+}
+
+pub fn fetch_lyrics_for_provider(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_sec: f64,
+    track_key: &str,
+    provider: LyricsProvider,
+) -> SyncedLyricsDto {
+    match provider {
+        LyricsProvider::Lrclib => fetch_lrclib(title, artist, album, duration_sec, track_key)
+            .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
+        LyricsProvider::Netease => fetch_netease(title, artist, duration_sec, track_key)
+            .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
+        LyricsProvider::LyricsOvh => fetch_lyrics_ovh(title, artist, track_key)
+            .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
+        LyricsProvider::Auto => {
+            let mut plain_fallback: Option<SyncedLyricsDto> = None;
+
+            if let Some(res) = fetch_lrclib(title, artist, album, duration_sec, track_key) {
+                if res.synced {
+                    return res;
+                }
+                plain_fallback = Some(res);
+            }
+
+            if let Some(res) = fetch_netease(title, artist, duration_sec, track_key) {
+                if res.synced {
+                    return res;
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(res);
+                }
+            }
+
+            if let Some(plain) = plain_fallback {
+                return plain;
+            }
+
+            fetch_lyrics_ovh(title, artist, track_key)
+                .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string()))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_youtube_and_streaming_track_metadata() {
+        let (t1, a1) = clean_track_metadata("Blinding Lights (Official Video) [4K]", "The Weeknd - Topic");
+        assert_eq!(t1, "Blinding Lights");
+        assert_eq!(a1, "The Weeknd");
+
+        let (t2, a2) = clean_track_metadata("Song Name (feat. Someone) - Remastered 2020", "Artist");
+        assert_eq!(t2, "Song Name");
+        assert_eq!(a2, "Artist");
+
+        let (t3, _) = clean_track_metadata("Time (Pt. 2)", "Pink Floyd");
+        assert_eq!(t3, "Time (Pt. 2)");
+    }
+
+    #[test]
+    fn parses_netease_search_and_lrc_response() {
+        let search = r#"{
+            "result": {
+                "songs": [
+                    {"id": 111, "name": "Other Song", "duration": 180000, "artists": [{"name": "Random"}]},
+                    {"id": 222, "name": "Blinding Lights", "duration": 200040, "artists": [{"name": "The Weeknd"}]}
+                ]
+            }
+        }"#;
+        let id = pick_best_netease_song_id(search, "Blinding Lights", "The Weeknd", 200.0);
+        assert_eq!(id, Some(222));
+
+        let lyric_body = r#"{
+            "lrc": {
+                "lyric": "[00:00.000] 作词 : Abel Tesfaye\n[00:13.200]Yeah, I've been tryna call\n[00:17.500]I've been on my own for long enough\n"
+            }
+        }"#;
+        let parsed = parse_netease_lyric_response(lyric_body, "the weeknd::blinding lights")
+            .expect("netease lyric should parse");
+        assert!(parsed.found);
+        assert!(parsed.synced);
+        assert_eq!(parsed.provider.as_deref(), Some("netease"));
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].text, "Yeah, I've been tryna call");
+    }
+
+    #[test]
+    fn parses_lyrics_ovh_and_strips_french_header() {
+        let body = "{\"lyrics\":\"Paroles de la chanson Test par Artist\\r\\nLine one\\r\\nLine two\\r\\n\"}";
+        let parsed = parse_lyrics_ovh_response(body, "artist::test").expect("ovh should parse");
+        assert!(parsed.found);
+        assert!(!parsed.synced);
+        assert_eq!(parsed.provider.as_deref(), Some("lyrics.ovh"));
+        assert_eq!(parsed.plain_text.as_deref(), Some("Line one\nLine two"));
+    }
+
+    #[test]
+    fn resolves_provider_strings() {
+        assert_eq!(LyricsProvider::from_str_opt(None), LyricsProvider::Auto);
+        assert_eq!(LyricsProvider::from_str_opt(Some("lrclib")), LyricsProvider::Lrclib);
+        assert_eq!(LyricsProvider::from_str_opt(Some("netease")), LyricsProvider::Netease);
+        assert_eq!(LyricsProvider::from_str_opt(Some("lyrics.ovh")), LyricsProvider::LyricsOvh);
+        assert_eq!(LyricsProvider::from_str_opt(Some("unknown")), LyricsProvider::Auto);
+    }
+}

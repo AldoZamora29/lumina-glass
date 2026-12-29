@@ -77,6 +77,8 @@ pub struct BluetoothDeviceDto {
     pub category: String,
     pub connected: bool,
     pub battery_pct: Option<u8>,
+    #[serde(default)]
+    pub case_battery_pct: Option<u8>,
     pub is_audio: bool,
 }
 
@@ -808,14 +810,52 @@ fn read_prop_u8(props: &windows::Foundation::Collections::IMapView<HSTRING, wind
     pv.GetUInt8().ok().map(|v| v.min(100))
 }
 
-fn read_bt_battery_map() -> HashMap<String, u8> {
-    let mut map = HashMap::new();
+/// Classifies all PnP battery readings belonging to the same Bluetooth `ContainerId`
+/// into `(device_battery_pct, case_battery_pct)`.
+/// Nodes whose display name hints at a charging case are routed to `case_battery_pct`;
+/// otherwise, the first reading is the headset/device battery and a distinct secondary
+/// reading (e.g., BLE multi-battery devices) becomes `case_battery_pct`.
+pub fn classify_bt_batteries(entries: &[(String, u8)]) -> (Option<u8>, Option<u8>) {
+    let mut device_pct: Option<u8> = None;
+    let mut case_pct: Option<u8> = None;
+
+    for (name, raw_pct) in entries {
+        let pct = (*raw_pct).min(100);
+        let low = name.to_ascii_lowercase();
+        let is_case = low.contains("case")
+            || low.contains("estuche")
+            || low.contains("cradle")
+            || low.contains("charging")
+            || low.contains("box")
+            || low.contains("dock");
+
+        if is_case {
+            if case_pct.is_none() {
+                case_pct = Some(pct);
+            }
+        } else if device_pct.is_none() {
+            device_pct = Some(pct);
+        } else if case_pct.is_none() && device_pct != Some(pct) {
+            case_pct = Some(pct);
+        }
+    }
+
+    (device_pct, case_pct)
+}
+
+fn read_bt_battery_map() -> HashMap<String, (Option<u8>, Option<u8>)> {
+    let mut grouped: HashMap<String, Vec<(String, u8)>> = HashMap::new();
     let battery_key = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
-    let props = make_string_iterable(&[battery_key, "System.Devices.ContainerId"]);
+    let props = make_string_iterable(&[
+        battery_key,
+        "System.Devices.ContainerId",
+        "System.ItemNameDisplay",
+    ]);
 
     for filter in [
         r#"System.Devices.DeviceInstanceId:~~"BTHENUM\{0000111E-""#,
         r#"System.Devices.DeviceInstanceId:~~"BTHLEDEVICE\""#,
+        r#"System.Devices.DeviceInstanceId:~~"BTHLE\""#,
     ] {
         let aqs = HSTRING::from(filter);
         let Ok(op) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
@@ -843,11 +883,19 @@ fn read_bt_battery_map() -> HashMap<String, u8> {
                 continue;
             };
             if let Some(pct) = read_prop_u8(&p, battery_key) {
-                map.entry(cid).or_insert(pct);
+                let name = info
+                    .Name()
+                    .map(|h| h.to_string_lossy().trim().to_string())
+                    .unwrap_or_default();
+                grouped.entry(cid).or_default().push((name, pct));
             }
         }
     }
-    map
+
+    grouped
+        .into_iter()
+        .map(|(cid, entries)| (cid, classify_bt_batteries(&entries)))
+        .collect()
 }
 
 fn is_meaningful_category(cat: &str) -> bool {
@@ -870,10 +918,16 @@ pub fn dedupe_bluetooth_devices(raw: Vec<BluetoothDeviceDto>) -> Vec<BluetoothDe
 
     for dev in raw {
         let normalized_battery = if dev.connected { dev.battery_pct } else { None };
+        let normalized_case_battery = if dev.connected {
+            dev.case_battery_pct
+        } else {
+            None
+        };
         let key = normalize_container_id(&dev.container_id);
         if key.is_empty() {
             without_container.push(BluetoothDeviceDto {
                 battery_pct: normalized_battery,
+                case_battery_pct: normalized_case_battery,
                 ..dev
             });
             continue;
@@ -885,6 +939,11 @@ pub fn dedupe_bluetooth_devices(raw: Vec<BluetoothDeviceDto>) -> Vec<BluetoothDe
                 let merged_audio = existing.is_audio || dev.is_audio;
                 let merged_battery = if merged_connected {
                     dev.battery_pct.or(existing.battery_pct)
+                } else {
+                    None
+                };
+                let merged_case_battery = if merged_connected {
+                    dev.case_battery_pct.or(existing.case_battery_pct)
                 } else {
                     None
                 };
@@ -919,12 +978,14 @@ pub fn dedupe_bluetooth_devices(raw: Vec<BluetoothDeviceDto>) -> Vec<BluetoothDe
                     category: merged_category,
                     connected: merged_connected,
                     battery_pct: merged_battery,
+                    case_battery_pct: merged_case_battery,
                     is_audio: merged_audio,
                 };
             })
             .or_insert_with(|| BluetoothDeviceDto {
                 container_id: key,
                 battery_pct: normalized_battery,
+                case_battery_pct: normalized_case_battery,
                 ..dev
             });
     }
@@ -1009,10 +1070,10 @@ fn fetch_bluetooth_state_on_mta(
         let in_active_audio =
             !container_id.is_empty() && active_audio_containers.contains(&container_id);
         let connected = resolve_bt_connected(aep_connected, aep_present, in_active_audio);
-        let battery_pct = if connected {
-            battery_map.get(&container_id).copied()
+        let (battery_pct, case_battery_pct) = if connected {
+            battery_map.get(&container_id).copied().unwrap_or((None, None))
         } else {
-            None
+            (None, None)
         };
 
         raw_devices.push(BluetoothDeviceDto {
@@ -1022,6 +1083,7 @@ fn fetch_bluetooth_state_on_mta(
             category,
             connected,
             battery_pct,
+            case_battery_pct,
             is_audio,
         });
     }
@@ -1752,6 +1814,35 @@ mod tests {
     }
 
     #[test]
+    fn classifies_device_and_case_batteries() {
+        assert_eq!(
+            classify_bt_batteries(&[("realme Buds Air 5 Pro".to_string(), 40)]),
+            (Some(40), None)
+        );
+        assert_eq!(
+            classify_bt_batteries(&[
+                ("Buds Pro".to_string(), 65),
+                ("Charging Case".to_string(), 92),
+            ]),
+            (Some(65), Some(92))
+        );
+        assert_eq!(
+            classify_bt_batteries(&[
+                ("Estuche de carga".to_string(), 80),
+                ("Earbuds".to_string(), 100),
+            ]),
+            (Some(100), Some(80))
+        );
+        assert_eq!(
+            classify_bt_batteries(&[
+                ("BLE Battery 1".to_string(), 55),
+                ("BLE Battery 2".to_string(), 88),
+            ]),
+            (Some(55), Some(88))
+        );
+    }
+
+    #[test]
     fn dedupes_bluetooth_devices_by_container_id() {
         let raw = vec![
             BluetoothDeviceDto {
@@ -1761,6 +1852,7 @@ mod tests {
                 category: String::new(),
                 connected: false,
                 battery_pct: None,
+                case_battery_pct: None,
                 is_audio: false,
             },
             BluetoothDeviceDto {
@@ -1770,6 +1862,7 @@ mod tests {
                 category: "Audio.Headphones".to_string(),
                 connected: true,
                 battery_pct: Some(85),
+                case_battery_pct: Some(90),
                 is_audio: true,
             },
             BluetoothDeviceDto {
@@ -1779,6 +1872,7 @@ mod tests {
                 category: "Input.Mouse".to_string(),
                 connected: false,
                 battery_pct: Some(60),
+                case_battery_pct: None,
                 is_audio: false,
             },
         ];
@@ -1803,6 +1897,7 @@ mod tests {
                 category: "Unknown".to_string(),
                 connected: true,
                 battery_pct: Some(72),
+                case_battery_pct: None,
                 is_audio: false,
             },
             BluetoothDeviceDto {
@@ -1812,6 +1907,7 @@ mod tests {
                 category: "Communication.Headset.Bluetooth".to_string(),
                 connected: false,
                 battery_pct: None,
+                case_battery_pct: None,
                 is_audio: true,
             },
         ];

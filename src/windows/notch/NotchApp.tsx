@@ -52,6 +52,7 @@ import {
 } from "./NotchNotificationsTab";
 import { NotchToastBanner } from "./NotchToastBanner";
 import { NotchLiveActivityBanner } from "./NotchLiveActivityBanner";
+import { computeInlineLiveCapsule } from "./btVisuals";
 import {
   useNotchLiveActivities,
   type LiveActivityItem,
@@ -177,6 +178,9 @@ export function NotchApp() {
   activeLiveRef.current = activeLiveActivity;
   const renderedLiveRef = useRef<LiveActivityItem | null>(null);
   renderedLiveRef.current = renderedLive;
+  const compactHeaderInnerRef = useRef<HTMLDivElement | null>(null);
+  const liveInlineRef = useRef<HTMLDivElement | null>(null);
+  const liveMorphRef = useRef({ p: 0, v: 0 });
 
   // Media SMTC state
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
@@ -1245,17 +1249,24 @@ export function NotchApp() {
       return;
     }
     const target = expanded ? expandedTarget : compactDims;
-    const filletPad = isMacNotch ? target.f : 0;
     const hasLive = !expanded && Boolean(activeLiveActivity || renderedLive);
-    const hasToast = !expanded && Boolean(notifToast || renderedToast || hasLive);
-    const baseW = hasLive
-      ? Math.max(target.w, 356)
+    const hasToast = !expanded && !hasLive && Boolean(notifToast || renderedToast);
+    const liveCap = hasLive
+      ? computeInlineLiveCapsule((activeLiveActivity || renderedLive)!, isMacNotch, COMPACT_Y)
+      : null;
+    const baseW = liveCap
+      ? liveCap.w
       : hasToast
       ? Math.max(target.w, 344)
       : target.w;
-    const baseH = hasToast ? target.h + 8 + Math.ceil(toastHeightRef.current) + 12 : target.h;
-    const x = Math.max(0, (WIN_W - baseW) / 2 - filletPad);
-    const w = Math.min(WIN_W, baseW + filletPad * 2);
+    const baseH = liveCap
+      ? liveCap.h
+      : hasToast
+      ? target.h + 8 + Math.ceil(toastHeightRef.current) + 12
+      : target.h;
+    const filletPadLive = isMacNotch ? (liveCap ? liveCap.f : target.f) : 0;
+    const x = Math.max(0, (WIN_W - baseW) / 2 - filletPadLive);
+    const w = Math.min(WIN_W, baseW + filletPadLive * 2);
     const anchorTopEdge = settings.notchDisplayMode === "smart" && !isMacNotch;
     void invoke("set_notch_hit_rect", {
       x,
@@ -1330,7 +1341,13 @@ export function NotchApp() {
       const macMode = isMacNotchRef.current;
       const fsHidden = isFullscreenRef.current;
       const isExpandedTarget = expandedRef.current;
-      const compactTarget = smartHiddenRef.current
+      const em = expandMorphRef.current;
+      const activeLive = activeLiveRef.current;
+      const showInlineLiveTarget =
+        !isExpandedTarget && em.phase === "closed" && activeLive !== null && !fsHidden;
+      const compactTarget = showInlineLiveTarget
+        ? computeInlineLiveCapsule(activeLive, macMode, COMPACT_Y)
+        : smartHiddenRef.current
         ? macMode
           ? MAC_SMART_PEEK
           : ISLAND_SMART_PEEK
@@ -1338,7 +1355,6 @@ export function NotchApp() {
       const expBase = macMode ? MAC_EXPANDED : ISLAND_EXPANDED;
       const cur = morphRef.current;
       const vel = velRef.current;
-      const em = expandMorphRef.current;
 
       const cTarget = fsHidden
         ? {
@@ -1478,9 +1494,38 @@ export function NotchApp() {
         em.contentAlpha = 1;
       }
 
-      const hasBannerTarget = notifToastRef.current !== null || activeLiveRef.current !== null;
+      const liveTarget = showInlineLiveTarget ? 1 : 0;
+      const lm = liveMorphRef.current;
+      const lStiff = 360 * speed;
+      const lDamp = 26 * dampScale;
+      const lFade = Math.exp(-lDamp * dt);
+      lm.v = (lm.v + (liveTarget - lm.p) * lStiff * dt) * lFade;
+      lm.p = Math.max(0, Math.min(1.06, lm.p + lm.v * dt));
+      const liveSettled =
+        Math.abs(liveTarget - lm.p) < 0.008 && Math.abs(lm.v) < 0.04;
+      if (liveSettled) {
+        lm.p = liveTarget;
+        lm.v = 0;
+      }
+      if (
+        liveTarget === 0 &&
+        lm.p <= 0.015 &&
+        liveSettled &&
+        renderedLiveRef.current !== null
+      ) {
+        lm.p = 0;
+        lm.v = 0;
+        renderedLiveRef.current = null;
+        setRenderedLive(null);
+      }
+
       const toastTarget =
-        !isExpandedTarget && em.phase === "closed" && hasBannerTarget && !fsHidden
+        !isExpandedTarget &&
+        em.phase === "closed" &&
+        !showInlineLiveTarget &&
+        renderedLiveRef.current === null &&
+        notifToastRef.current !== null &&
+        !fsHidden
           ? 1
           : 0;
       const tm = toastMorphRef.current;
@@ -1500,14 +1545,12 @@ export function NotchApp() {
         toastTarget === 0 &&
         tm.p <= 0.015 &&
         toastSettled &&
-        (renderedToastRef.current !== null || renderedLiveRef.current !== null)
+        renderedToastRef.current !== null
       ) {
         tm.p = 0;
         tm.v = 0;
         renderedToastRef.current = null;
-        renderedLiveRef.current = null;
         setRenderedToast(null);
-        setRenderedLive(null);
       }
 
       // Music-reactive glass modulation (sleeps at 0% CPU when quiet or disabled)
@@ -1540,8 +1583,9 @@ export function NotchApp() {
         Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
         (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
 
-      const settled = compactSettled && expandSettled && toastSettled && musicSettled;
+      const settled = compactSettled && expandSettled && liveSettled && toastSettled && musicSettled;
       const tp = tm.p;
+      const lp = Math.max(0, Math.min(1, lm.p));
 
       // Interpolate SDF capsule smoothly between compact pill and expanded 484×310 target
       const fusion = Math.min(1, Math.max(0, Math.min(em.pW, em.pY)));
@@ -1592,6 +1636,23 @@ export function NotchApp() {
           em.phase === "closed" && compactOp > 0.2 ? "auto" : "none";
       }
 
+      if (compactHeaderInnerRef.current) {
+        const hdrOp = Math.max(0, Math.min(1, 1 - lp * 2.2));
+        const finalHdrOp = smartHiddenRef.current && !isExpandedTarget ? 0 : hdrOp;
+        compactHeaderInnerRef.current.style.opacity = finalHdrOp.toFixed(3);
+        compactHeaderInnerRef.current.style.pointerEvents =
+          em.phase === "closed" && lp < 0.22 && finalHdrOp > 0.1 ? "auto" : "none";
+      }
+
+      if (liveInlineRef.current) {
+        const liveOp = Math.max(0, Math.min(1, (lp - 0.14) / 0.72));
+        const liveScale = 0.95 + 0.05 * lp;
+        liveInlineRef.current.style.opacity = liveOp.toFixed(3);
+        liveInlineRef.current.style.transform = `scale(${liveScale.toFixed(4)})`;
+        liveInlineRef.current.style.pointerEvents =
+          showInlineLiveTarget && lp > 0.35 ? "auto" : "none";
+      }
+
       // Expanded shell DOM: fixed 484×310 layout, pure GPU transform+scale+opacity during morph
       if (expandedShellRef.current) {
         if (em.phase === "closed") {
@@ -1622,7 +1683,7 @@ export function NotchApp() {
       const toastH = toastHeightRef.current || 58;
 
       const showingBanner =
-        renderedLiveRef.current !== null || renderedToastRef.current !== null;
+        renderedLiveRef.current === null && renderedToastRef.current !== null;
       if (
         tp > 0.015 &&
         showingBanner &&
@@ -1630,7 +1691,7 @@ export function NotchApp() {
         !isExpandedTarget &&
         em.phase === "closed"
       ) {
-        const TOAST_W = renderedLiveRef.current !== null ? 348 : 336;
+        const TOAST_W = 336;
         const TOAST_GAP = 8;
         const sx = 0.86 + 0.14 * tp;
         const sy = 0.84 + 0.16 * tp;
@@ -1655,13 +1716,16 @@ export function NotchApp() {
         requestRenderRef.current?.();
         if (!isExpandedTarget && em.phase === "closed") {
           const filPad = macMode ? Math.ceil(cur.f) : 0;
-          const toastActive =
-            notifToastRef.current !== null ||
+          const liveActive =
             activeLiveRef.current !== null ||
-            toastMorphRef.current.p > 0.015 ||
-            renderedToastRef.current !== null ||
+            liveMorphRef.current.p > 0.015 ||
             renderedLiveRef.current !== null;
-          if (smartHiddenRef.current && !toastActive) {
+          const toastActive =
+            !liveActive &&
+            (notifToastRef.current !== null ||
+              toastMorphRef.current.p > 0.015 ||
+              renderedToastRef.current !== null);
+          if (smartHiddenRef.current && !toastActive && !liveActive) {
             sendBackdropRoi([
               Math.round(Math.max(0, compactX - 24 - filPad)),
               0,
@@ -1669,8 +1733,7 @@ export function NotchApp() {
               36,
             ]);
           } else {
-            const bannerRoiW = renderedLiveRef.current !== null ? 348 : 336;
-            const roiW = toastActive ? Math.max(cur.w, bannerRoiW) : cur.w;
+            const roiW = toastActive ? Math.max(cur.w, 336) : cur.w;
             const roiX = (WIN_W - roiW) / 2;
             const roiBottom = toastActive
               ? cur.y + cur.h + 8 + toastHeightRef.current + 36
@@ -1691,27 +1754,34 @@ export function NotchApp() {
 
     const wakeSpring = () => {
       if (disposed) return;
+      const liveActive =
+        !expandedRef.current &&
+        expandMorphRef.current.phase === "closed" &&
+        (activeLiveRef.current !== null ||
+          liveMorphRef.current.p > 0.015 ||
+          renderedLiveRef.current !== null);
       const toastActive =
         !expandedRef.current &&
         expandMorphRef.current.phase === "closed" &&
+        !liveActive &&
         (notifToastRef.current !== null ||
-          activeLiveRef.current !== null ||
           toastMorphRef.current.p > 0.015 ||
-          renderedToastRef.current !== null ||
-          renderedLiveRef.current !== null);
+          renderedToastRef.current !== null);
       if (
         expandedRef.current ||
         expandMorphRef.current.phase !== "closed" ||
         !smartHiddenRef.current ||
-        toastActive
+        toastActive ||
+        liveActive
       ) {
         const cur = morphRef.current;
         if (expandedRef.current || expandMorphRef.current.phase !== "closed") {
           sendBackdropRoi(null);
         } else {
-          const tDims = compactDimsRef.current;
-          const bannerRoiW = renderedLiveRef.current !== null ? 348 : 336;
-          const maxW = Math.max(cur.w, tDims.w, toastActive ? bannerRoiW : 0);
+          const tDims = liveActive && activeLiveRef.current
+            ? computeInlineLiveCapsule(activeLiveRef.current, isMacNotchRef.current, COMPACT_Y)
+            : compactDimsRef.current;
+          const maxW = Math.max(cur.w, tDims.w, toastActive ? 336 : 0);
           const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, tDims.f)) : 0;
           const tx = (WIN_W - maxW) / 2;
           const bottomBase = Math.max(cur.y, tDims.y) + Math.max(cur.h, tDims.h);
@@ -2002,6 +2072,7 @@ export function NotchApp() {
       <NotchCompactView
         lang={lang}
         compactPillRef={compactPillRef}
+        headerInnerRef={compactHeaderInnerRef}
         compactDims={compactDims}
         smartPeekTarget={smartPeekTarget}
         isMacNotch={isMacNotch}
@@ -2013,6 +2084,19 @@ export function NotchApp() {
         onMouseLeave={handleMouseLeave}
         onExpand={() => openExpanded()}
         headerInner={compactHeaderInner}
+        liveInlineContent={
+          !expanded && renderedLive && !isFullscreen ? (
+            <NotchLiveActivityBanner
+              lang={lang}
+              activity={renderedLive}
+              bannerRef={liveInlineRef}
+              onDismiss={dismissLiveActivity}
+              onMouseEnter={() => setLiveBannerHovered(true)}
+              onMouseLeave={() => setLiveBannerHovered(false)}
+              onVirtualDesktopChanged={updateLiveVirtualDesktop}
+            />
+          ) : null
+        }
       />
 
       {/* Fixed-layout GPU-composited Expanded Notch Shell (484×310, zero layout thrashing) */}
@@ -2287,31 +2371,17 @@ export function NotchApp() {
         </div>
       )}
 
-      {/* Transient Liquid Glass Live Activity or Notification Toast below compact Notch */}
-      {!expanded && renderedLive && !isFullscreen ? (
-        <NotchLiveActivityBanner
+      {/* Transient Liquid Glass Notification Toast below compact Notch (only when no inline Live Activity is active) */}
+      {!expanded && !renderedLive && renderedToast && !isFullscreen && (
+        <NotchToastBanner
           lang={lang}
-          activity={renderedLive}
-          bannerRef={toastCardRef}
-          onDismiss={dismissLiveActivity}
-          onMouseEnter={() => setLiveBannerHovered(true)}
-          onMouseLeave={() => setLiveBannerHovered(false)}
-          onVirtualDesktopChanged={updateLiveVirtualDesktop}
+          toast={renderedToast}
+          toastRef={toastCardRef}
+          iconBroken={toastIconBroken}
+          onIconError={() => setToastIconBroken(true)}
+          onOpen={handleOpenToast}
+          onDismiss={dismissNotification}
         />
-      ) : (
-        !expanded &&
-        renderedToast &&
-        !isFullscreen && (
-          <NotchToastBanner
-            lang={lang}
-            toast={renderedToast}
-            toastRef={toastCardRef}
-            iconBroken={toastIconBroken}
-            onIconError={() => setToastIconBroken(true)}
-            onOpen={handleOpenToast}
-            onDismiss={dismissNotification}
-          />
-        )
       )}
     </div>
   );

@@ -9,6 +9,7 @@ import {
   CloudSnow,
   CloudSun,
   Droplets,
+  LocateFixed,
   MapPin,
   Moon,
   Pencil,
@@ -148,7 +149,9 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
   const [editingCity, setEditingCity] = useState(false);
   const [cityQuery, setCityQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [locating, setLocating] = useState(false);
   const [refreshDone, setRefreshDone] = useState(false);
+  const [refreshDoneLabel, setRefreshDoneLabel] = useState<string | null>(null);
   const [refreshPulseSeq, setRefreshPulseSeq] = useState(0);
   const [savingCity, setSavingCity] = useState(false);
   const [cityError, setCityError] = useState<string | null>(null);
@@ -215,11 +218,13 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
       if (result.status === "fulfilled" && result.value && result.value.available) {
         onWeatherChange(result.value);
         setRefreshPulseSeq((n) => n + 1);
+        setRefreshDoneLabel(t("weather.updated"));
         setRefreshDone(true);
         refreshDoneTimerRef.current = window.setTimeout(() => {
           refreshDoneTimerRef.current = null;
           if (mountedRef.current) {
             setRefreshDone(false);
+            setRefreshDoneLabel(null);
           }
         }, 1400);
       } else if (result.status === "rejected") {
@@ -237,6 +242,61 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
     } finally {
       if (mountedRef.current) {
         setRefreshing(false);
+      }
+    }
+  };
+
+  const handleDetectLocation = async () => {
+    if (locating || refreshing) return;
+    if (refreshDoneTimerRef.current !== null) {
+      window.clearTimeout(refreshDoneTimerRef.current);
+      refreshDoneTimerRef.current = null;
+    }
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setLocating(true);
+    setRefreshDone(false);
+    setCityError(null);
+    const minSpin = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 450);
+    });
+    try {
+      const [result] = await Promise.allSettled([
+        invoke<WeatherStateDto>("detect_weather_location"),
+        minSpin,
+      ]);
+      if (!mountedRef.current) return;
+      if (result.status === "fulfilled" && result.value && result.value.available) {
+        onWeatherChange(result.value);
+        setEditingCity(false);
+        setCityQuery("");
+        setRefreshPulseSeq((n) => n + 1);
+        setRefreshDoneLabel(t("weather.locationUpdated"));
+        setRefreshDone(true);
+        refreshDoneTimerRef.current = window.setTimeout(() => {
+          refreshDoneTimerRef.current = null;
+          if (mountedRef.current) {
+            setRefreshDone(false);
+            setRefreshDoneLabel(null);
+          }
+        }, 1600);
+      } else if (result.status === "rejected") {
+        const err = result.reason;
+        const msg =
+          typeof err === "string"
+            ? err
+            : err instanceof Error
+            ? err.message
+            : t("weather.detectLocationError");
+        showTempError(msg || t("weather.detectLocationError"));
+      } else {
+        showTempError(t("weather.detectLocationError"));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLocating(false);
       }
     }
   };
@@ -328,6 +388,23 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
             style={{
               width: 28,
               height: 28,
+              background: locating ? "var(--accent-soft)" : undefined,
+              color: locating ? "var(--accent)" : undefined,
+              transition: "background 160ms ease, color 160ms ease",
+            }}
+            disabled={locating || refreshing}
+            onClick={() => void handleDetectLocation()}
+            title={t("weather.detectLocationTooltip")}
+            aria-label={t("weather.detectLocationTooltip")}
+          >
+            <LocateFixed size={12} className={locating ? "spin-anim" : undefined} />
+          </button>
+          <button
+            type="button"
+            className="cal-nav-btn"
+            style={{
+              width: 28,
+              height: 28,
               background: refreshing
                 ? "var(--accent-soft)"
                 : refreshDone
@@ -340,7 +417,7 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                 : undefined,
               transition: "background 160ms ease, color 160ms ease",
             }}
-            disabled={refreshing}
+            disabled={refreshing || locating}
             onClick={() => void handleRefresh()}
             title={t("weather.retry")}
             aria-label={t("weather.retry")}
@@ -495,36 +572,56 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                 <Pencil size={9.5} opacity={0.55} style={{ flexShrink: 0 }} />
               </button>
 
-              <button
-                type="button"
-                className="shelf-icon-btn"
-                onClick={() => void handleRefresh()}
-                disabled={refreshing}
-                title={refreshDone ? t("weather.updatedTooltip") : t("weather.refreshTooltip")}
-                aria-label={t("weather.refreshTooltip")}
-                style={{
-                  width: 22,
-                  height: 22,
-                  flexShrink: 0,
-                  background: refreshing
-                    ? "var(--accent-soft)"
-                    : refreshDone
-                    ? "rgba(52, 211, 153, 0.16)"
-                    : undefined,
-                  color: refreshing
-                    ? "var(--accent)"
-                    : refreshDone
-                    ? "#34d399"
-                    : undefined,
-                  transition: "background 160ms ease, color 160ms ease",
-                }}
-              >
-                {refreshDone && !refreshing ? (
-                  <Check size={11.5} color="#34d399" className="weather-check-pop" />
-                ) : (
-                  <RefreshCw size={11.5} className={refreshing ? "spin-anim" : undefined} />
-                )}
-              </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  onClick={() => void handleDetectLocation()}
+                  disabled={locating || refreshing}
+                  title={locating ? t("weather.detectingLocation") : t("weather.detectLocationTooltip")}
+                  aria-label={t("weather.detectLocationTooltip")}
+                  style={{
+                    width: 21,
+                    height: 21,
+                    flexShrink: 0,
+                    background: locating ? "var(--accent-soft)" : undefined,
+                    color: locating ? "var(--accent)" : undefined,
+                    transition: "background 160ms ease, color 160ms ease",
+                  }}
+                >
+                  <LocateFixed size={11} className={locating ? "spin-anim" : undefined} />
+                </button>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  onClick={() => void handleRefresh()}
+                  disabled={refreshing || locating}
+                  title={refreshDone ? t("weather.updatedTooltip") : t("weather.refreshTooltip")}
+                  aria-label={t("weather.refreshTooltip")}
+                  style={{
+                    width: 21,
+                    height: 21,
+                    flexShrink: 0,
+                    background: refreshing
+                      ? "var(--accent-soft)"
+                      : refreshDone
+                      ? "rgba(52, 211, 153, 0.16)"
+                      : undefined,
+                    color: refreshing
+                      ? "var(--accent)"
+                      : refreshDone
+                      ? "#34d399"
+                      : undefined,
+                    transition: "background 160ms ease, color 160ms ease",
+                  }}
+                >
+                  {refreshDone && !refreshing ? (
+                    <Check size={11.5} color="#34d399" className="weather-check-pop" />
+                  ) : (
+                    <RefreshCw size={11} className={refreshing ? "spin-anim" : undefined} />
+                  )}
+                </button>
+              </div>
             </>
           )}
         </div>
@@ -571,7 +668,11 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                 transition: "color 180ms ease",
               }}
             >
-              {refreshDone ? t("weather.updated") : getWeatherLabel(weather.weatherCode, isDay, t)}
+              {locating
+                ? t("weather.detectingLocation")
+                : refreshDone
+                ? refreshDoneLabel || t("weather.updated")
+                : getWeatherLabel(weather.weatherCode, isDay, t)}
             </span>
           </div>
           <div

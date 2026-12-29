@@ -1310,6 +1310,7 @@ pub fn run() {
             commands::system_cmds::prepare_screenshot_capture,
             commands::system_cmds::get_weather_state,
             commands::system_cmds::refresh_weather,
+            commands::system_cmds::detect_weather_location,
             commands::system_cmds::set_weather_city,
             commands::system_cmds::mark_overlay_ready,
             commands::system_cmds::set_backdrop_active,

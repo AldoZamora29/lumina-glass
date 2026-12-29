@@ -63,6 +63,8 @@ struct GeoLocation {
     lon: f64,
     city: String,
     fetched_at_unix: u64,
+    #[serde(default)]
+    manual: bool,
 }
 
 #[repr(C)]
@@ -170,6 +172,7 @@ fn default_fallback_geo(bias_minutes: i32, now_unix: u64) -> GeoLocation {
             lon: -3.7038,
             city: "Madrid".to_string(),
             fetched_at_unix: now_unix,
+            manual: false,
         }
     } else {
         GeoLocation {
@@ -177,6 +180,7 @@ fn default_fallback_geo(bias_minutes: i32, now_unix: u64) -> GeoLocation {
             lon: -99.1332,
             city: "Ciudad de México".to_string(),
             fetched_at_unix: now_unix,
+            manual: false,
         }
     }
 }
@@ -283,7 +287,75 @@ fn parse_geocoding_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
         lon,
         city,
         fetched_at_unix: now_unix,
+        manual: true,
     })
+}
+
+fn parse_ipwho_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    if val.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let lat = parse_f64_value(val.get("latitude")?)?;
+    let lon = parse_f64_value(val.get("longitude")?)?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    let city = val
+        .get("city")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if city.is_empty() {
+        return None;
+    }
+    Some(GeoLocation {
+        lat,
+        lon,
+        city,
+        fetched_at_unix: now_unix,
+        manual: false,
+    })
+}
+
+fn parse_geojs_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    let lat = parse_f64_value(val.get("latitude")?)?;
+    let lon = parse_f64_value(val.get("longitude")?)?;
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    let city = val
+        .get("city")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if city.is_empty() {
+        return None;
+    }
+    Some(GeoLocation {
+        lat,
+        lon,
+        city,
+        fetched_at_unix: now_unix,
+        manual: false,
+    })
+}
+
+fn detect_ip_geolocation(now_unix: u64) -> Option<GeoLocation> {
+    if let Some(body) = winhttp_get_https("ipwho.is", "/") {
+        if let Some(geo) = parse_ipwho_response(&body, now_unix) {
+            return Some(geo);
+        }
+    }
+    if let Some(body) = winhttp_get_https("get.geojs.io", "/v1/ip/geo.json") {
+        if let Some(geo) = parse_geojs_response(&body, now_unix) {
+            return Some(geo);
+        }
+    }
+    None
 }
 
 fn parse_open_meteo_response(body: &str, city: &str, now_unix: u64) -> Option<WeatherStateDto> {
@@ -556,12 +628,27 @@ fn geocode_city(query: &str, now_unix: u64) -> Option<GeoLocation> {
 
 fn resolve_initial_geo(cache_path: &Path) -> GeoLocation {
     let now = unix_now_secs();
-    if let Some(cached) = load_cached_geo(cache_path) {
-        return cached;
+    let cached = load_cached_geo(cache_path);
+    if let Some(ref g) = cached {
+        if g.manual {
+            return g.clone();
+        }
+    }
+    if let Some(ip_geo) = detect_ip_geolocation(now) {
+        save_cached_geo(cache_path, &ip_geo);
+        return ip_geo;
+    }
+    if let Some(g) = cached {
+        return g;
     }
     let (tz_key, bias) = read_windows_timezone();
     let guess_city = map_windows_tz_to_city(&tz_key, bias);
-    let geo = geocode_city(&guess_city, now).unwrap_or_else(|| default_fallback_geo(bias, now));
+    let geo = geocode_city(&guess_city, now)
+        .map(|g| GeoLocation {
+            manual: false,
+            ..g
+        })
+        .unwrap_or_else(|| default_fallback_geo(bias, now));
     save_cached_geo(cache_path, &geo);
     geo
 }
@@ -642,11 +729,18 @@ impl WeatherController {
                         };
                         if need_geo {
                             if let Some(existing) = cached_geo.take() {
-                                // Keep user-selected/persisted coordinates; refresh only if file removed.
-                                let kept = load_cached_geo(&cache_path_bg).unwrap_or(existing);
+                                let persisted = load_cached_geo(&cache_path_bg).unwrap_or(existing);
+                                let refreshed = if persisted.manual {
+                                    persisted
+                                } else if let Some(ip_geo) = detect_ip_geolocation(now) {
+                                    save_cached_geo(&cache_path_bg, &ip_geo);
+                                    ip_geo
+                                } else {
+                                    persisted
+                                };
                                 cached_geo = Some(GeoLocation {
                                     fetched_at_unix: now,
-                                    ..kept
+                                    ..refreshed
                                 });
                             } else {
                                 cached_geo = Some(resolve_initial_geo(&cache_path_bg));
@@ -717,14 +811,55 @@ impl WeatherController {
     }
 
     pub fn refresh_now(&self) -> Result<WeatherStateDto, String> {
-        let geo = load_cached_geo(&self.cache_path)
-            .unwrap_or_else(|| resolve_initial_geo(&self.cache_path));
+        let now = unix_now_secs();
+        let cached = load_cached_geo(&self.cache_path);
+        let geo = match cached {
+            Some(g) if g.manual => g,
+            Some(g) => {
+                if let Some(ip_geo) = detect_ip_geolocation(now) {
+                    save_cached_geo(&self.cache_path, &ip_geo);
+                    ip_geo
+                } else {
+                    g
+                }
+            }
+            None => resolve_initial_geo(&self.cache_path),
+        };
         let next = fetch_weather_for_geo(&geo).ok_or_else(|| {
             "No se pudo actualizar el clima. Verifica tu conexión.".to_string()
         })?;
         {
             let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
             *guard = next.clone();
+        }
+        {
+            let (lock, cvar) = &*self.flags;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_geo = Some(geo);
+            cvar.notify_all();
+        }
+        let _ = self.app.emit("weather:changed", next.clone());
+        Ok(next)
+    }
+
+    pub fn detect_current_location(&self) -> Result<WeatherStateDto, String> {
+        let now = unix_now_secs();
+        let geo = detect_ip_geolocation(now).ok_or_else(|| {
+            "No se pudo detectar tu ubicación actual. Verifica tu conexión.".to_string()
+        })?;
+        save_cached_geo(&self.cache_path, &geo);
+        let next = fetch_weather_for_geo(&geo).ok_or_else(|| {
+            "No se pudo obtener el clima para tu ubicación actual.".to_string()
+        })?;
+        {
+            let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+            *guard = next.clone();
+        }
+        {
+            let (lock, cvar) = &*self.flags;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_geo = Some(geo);
+            cvar.notify_all();
         }
         let _ = self.app.emit("weather:changed", next.clone());
         Ok(next)
@@ -736,8 +871,9 @@ impl WeatherController {
             return Err("Ingresa el nombre de una ciudad.".to_string());
         }
         let now = unix_now_secs();
-        let geo = geocode_city(trimmed, now)
+        let mut geo = geocode_city(trimmed, now)
             .ok_or_else(|| format!("No se encontró la ciudad '{trimmed}'."))?;
+        geo.manual = true;
         save_cached_geo(&self.cache_path, &geo);
 
         let next = fetch_weather_for_geo(&geo)
@@ -882,5 +1018,32 @@ mod tests {
         );
         assert!(parse_open_meteo_response(r#"{"current":{}}"#, "X", 10).is_none());
         assert!(parse_open_meteo_response("not json", "X", 10).is_none());
+    }
+
+    #[test]
+    fn parses_ipwho_and_geojs_and_defaults_manual_false() {
+        let ipwho = r#"{"success":true,"city":"Monclova","region":"Coahuila","country":"Mexico","latitude":26.90687,"longitude":-101.42056}"#;
+        let g1 = parse_ipwho_response(ipwho, 100).expect("ipwho should parse");
+        assert_eq!(g1.city, "Monclova");
+        assert!((g1.lat - 26.90687).abs() < 1e-4);
+        assert!((g1.lon + 101.42056).abs() < 1e-4);
+        assert!(!g1.manual);
+        assert!(parse_ipwho_response(r#"{"success":false,"city":"X","latitude":1,"longitude":1}"#, 100).is_none());
+
+        let geojs_str = r#"{"city":"Monclova","latitude":"26.9345","longitude":"-101.3757"}"#;
+        let g2 = parse_geojs_response(geojs_str, 200).expect("geojs string coords should parse");
+        assert_eq!(g2.city, "Monclova");
+        assert!((g2.lat - 26.9345).abs() < 1e-4);
+        assert!((g2.lon + 101.3757).abs() < 1e-4);
+        assert!(!g2.manual);
+
+        let geojs_num = r#"{"city":"Monterrey","latitude":25.6866,"longitude":-100.3161}"#;
+        let g3 = parse_geojs_response(geojs_num, 200).expect("geojs numeric coords should parse");
+        assert_eq!(g3.city, "Monterrey");
+        assert!(!g3.manual);
+
+        let legacy_json = r#"{"lat":19.4326,"lon":-99.1332,"city":"Ciudad de México","fetched_at_unix":123}"#;
+        let legacy: GeoLocation = serde_json::from_str(legacy_json).expect("legacy geo should deserialize");
+        assert!(!legacy.manual);
     }
 }

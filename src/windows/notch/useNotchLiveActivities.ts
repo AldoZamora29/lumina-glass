@@ -7,6 +7,7 @@ export interface BluetoothLiveEventDto {
   category: string;
   connected: boolean;
   batteryPct: number | null;
+  caseBatteryPct?: number | null;
   isAudio: boolean;
 }
 
@@ -112,14 +113,26 @@ export function enqueueLiveActivity(
     return { active: incoming, queue };
   }
 
-  // Update visible Bluetooth pill in-place when delayed HFP battery percentage arrives.
+  // Update visible Bluetooth pill in-place when delayed HFP/case battery percentage arrives.
   if (
     active.kind === "bluetooth" &&
     incoming.kind === "bluetooth" &&
     active.payload.id === incoming.payload.id &&
     active.payload.connected === incoming.payload.connected
   ) {
-    return { active: { ...incoming, key: active.key }, queue };
+    return {
+      active: {
+        ...incoming,
+        key: active.key,
+        payload: {
+          ...incoming.payload,
+          batteryPct: incoming.payload.batteryPct ?? active.payload.batteryPct,
+          caseBatteryPct:
+            incoming.payload.caseBatteryPct ?? active.payload.caseBatteryPct ?? null,
+        },
+      },
+      queue,
+    };
   }
 
   const incomingPrio = getLiveActivityPriority(incoming.kind);

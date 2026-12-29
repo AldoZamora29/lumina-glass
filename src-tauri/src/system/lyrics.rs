@@ -1,17 +1,8 @@
+use crate::system::lyrics_providers::{fetch_lyrics_for_provider, LyricsProvider};
 use serde::Serialize;
-use std::ffi::c_void;
 use std::sync::Mutex;
-use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-};
 
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
-const MAX_CACHE_ENTRIES: usize = 25;
+const MAX_CACHE_ENTRIES: usize = 36;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +19,8 @@ pub struct SyncedLyricsDto {
     pub track_key: String,
     pub lines: Vec<LyricLineDto>,
     pub plain_text: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 impl SyncedLyricsDto {
@@ -38,6 +31,7 @@ impl SyncedLyricsDto {
             track_key,
             lines: Vec::new(),
             plain_text: None,
+            provider: None,
         }
     }
 }
@@ -139,215 +133,6 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
     lines
 }
 
-struct WinHttpHandle(*mut c_void);
-
-impl Drop for WinHttpHandle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = WinHttpCloseHandle(self.0);
-            }
-        }
-    }
-}
-
-fn winhttp_get_https(host: &str, path_and_query: &str) -> Option<String> {
-    unsafe {
-        let mut session_ptr = WinHttpOpen(
-            w!("LuminaGlass/1.0"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            0,
-        );
-        if session_ptr.is_null() {
-            session_ptr = WinHttpOpen(
-                w!("LuminaGlass/1.0"),
-                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                PCWSTR::null(),
-                PCWSTR::null(),
-                0,
-            );
-        }
-        if session_ptr.is_null() {
-            return None;
-        }
-        let _session = WinHttpHandle(session_ptr);
-
-        // 6s timeout across resolve/connect/send/receive
-        let _ = WinHttpSetTimeouts(session_ptr, 6000, 6000, 6000, 6000);
-
-        let h_host = HSTRING::from(host);
-        let connect_ptr = WinHttpConnect(session_ptr, &h_host, INTERNET_DEFAULT_HTTPS_PORT, 0);
-        if connect_ptr.is_null() {
-            return None;
-        }
-        let _connect = WinHttpHandle(connect_ptr);
-
-        let h_path = HSTRING::from(path_and_query);
-        let req_ptr = WinHttpOpenRequest(
-            connect_ptr,
-            w!("GET"),
-            &h_path,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
-        );
-        if req_ptr.is_null() {
-            return None;
-        }
-        let _req = WinHttpHandle(req_ptr);
-
-        if WinHttpSendRequest(req_ptr, None, None, 0, 0, 0).is_err() {
-            return None;
-        }
-        if WinHttpReceiveResponse(req_ptr, std::ptr::null_mut()).is_err() {
-            return None;
-        }
-
-        let mut status_code = 0u32;
-        let mut status_len = std::mem::size_of::<u32>() as u32;
-        let mut header_idx = 0u32;
-        if WinHttpQueryHeaders(
-            req_ptr,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status_code as *mut u32 as *mut c_void),
-            &mut status_len,
-            &mut header_idx,
-        )
-        .is_err()
-            || !(200..300).contains(&status_code)
-        {
-            return None;
-        }
-
-        let mut body = Vec::new();
-        loop {
-            let mut avail = 0u32;
-            if WinHttpQueryDataAvailable(req_ptr, &mut avail).is_err() || avail == 0 {
-                break;
-            }
-            let to_read = (avail as usize).min(MAX_RESPONSE_BYTES.saturating_sub(body.len()));
-            if to_read == 0 {
-                break;
-            }
-            let mut chunk = vec![0u8; to_read];
-            let mut read = 0u32;
-            if WinHttpReadData(
-                req_ptr,
-                chunk.as_mut_ptr() as *mut c_void,
-                to_read as u32,
-                &mut read,
-            )
-            .is_err()
-                || read == 0
-            {
-                break;
-            }
-            body.extend_from_slice(&chunk[..read as usize]);
-        }
-
-        if body.is_empty() {
-            None
-        } else {
-            String::from_utf8(body).ok()
-        }
-    }
-}
-
-fn parse_lrclib_entry(entry: &serde_json::Value, track_key: &str) -> Option<SyncedLyricsDto> {
-    let synced_raw = entry
-        .get("syncedLyrics")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let plain_raw = entry
-        .get("plainLyrics")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-
-    if let Some(lrc) = synced_raw {
-        let lines = parse_lrc(lrc);
-        if !lines.is_empty() {
-            return Some(SyncedLyricsDto {
-                found: true,
-                synced: true,
-                track_key: track_key.to_string(),
-                lines,
-                plain_text: plain_raw,
-            });
-        }
-    }
-
-    if let Some(plain) = plain_raw {
-        return Some(SyncedLyricsDto {
-            found: true,
-            synced: false,
-            track_key: track_key.to_string(),
-            lines: Vec::new(),
-            plain_text: Some(plain),
-        });
-    }
-
-    None
-}
-
-fn fetch_lrclib(
-    title: &str,
-    artist: &str,
-    album: &str,
-    duration_sec: f64,
-    track_key: &str,
-) -> SyncedLyricsDto {
-    let mut query = format!(
-        "/api/get?track_name={}&artist_name={}",
-        url_encode(title),
-        url_encode(artist)
-    );
-    if !album.is_empty() {
-        query.push_str(&format!("&album_name={}", url_encode(album)));
-    }
-    if duration_sec.is_finite() && duration_sec > 1.0 {
-        query.push_str(&format!("&duration={}", duration_sec.round() as u64));
-    }
-
-    if let Some(body) = winhttp_get_https("lrclib.net", &query) {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Some(parsed) = parse_lrclib_entry(&json, track_key) {
-                return parsed;
-            }
-        }
-    }
-
-    let search_q = format!("{artist} {title}").trim().to_string();
-    if !search_q.is_empty() {
-        let search_path = format!("/api/search?q={}", url_encode(&search_q));
-        if let Some(body) = winhttp_get_https("lrclib.net", &search_path) {
-            if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&body) {
-                // Prefer synced lyrics if any result has them.
-                for item in &items {
-                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
-                        if parsed.synced {
-                            return parsed;
-                        }
-                    }
-                }
-                for item in &items {
-                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
-                        return parsed;
-                    }
-                }
-            }
-        }
-    }
-
-    SyncedLyricsDto::not_found(track_key.to_string())
-}
-
 pub struct LyricsCache {
     entries: Mutex<Vec<(String, SyncedLyricsDto)>>,
 }
@@ -371,15 +156,18 @@ impl LyricsCache {
         artist: &str,
         album: &str,
         duration_sec: f64,
+        preferred_provider: Option<&str>,
     ) -> SyncedLyricsDto {
         let clean_title = title.trim();
         let clean_artist = artist.trim();
         let clean_album = album.trim();
+        let provider = LyricsProvider::from_str_opt(preferred_provider);
         let track_key = format!(
             "{}::{}",
             clean_artist.to_ascii_lowercase(),
             clean_title.to_ascii_lowercase()
         );
+        let cache_key = format!("{track_key}::{}", provider.as_str());
 
         if clean_title.is_empty() {
             return SyncedLyricsDto::not_found(track_key);
@@ -387,7 +175,7 @@ impl LyricsCache {
 
         {
             let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = guard.iter().position(|(k, _)| k == &track_key) {
+            if let Some(pos) = guard.iter().position(|(k, _)| k == &cache_key) {
                 let item = guard.remove(pos);
                 let result = item.1.clone();
                 guard.push(item);
@@ -395,15 +183,22 @@ impl LyricsCache {
             }
         }
 
-        let fetched = fetch_lrclib(clean_title, clean_artist, clean_album, duration_sec, &track_key);
+        let fetched = fetch_lyrics_for_provider(
+            clean_title,
+            clean_artist,
+            clean_album,
+            duration_sec,
+            &track_key,
+            provider,
+        );
 
         {
             let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|(k, _)| k != &track_key);
+            guard.retain(|(k, _)| k != &cache_key);
             if guard.len() >= MAX_CACHE_ENTRIES {
                 guard.remove(0);
             }
-            guard.push((track_key, fetched.clone()));
+            guard.push((cache_key, fetched.clone()));
         }
 
         fetched
