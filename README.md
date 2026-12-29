@@ -6,8 +6,6 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
-![Vista general de Lumina Glass v2.0.1](docs/media/overview.png)
-
 ---
 
 ## Descargar e instalar
