@@ -90,10 +90,32 @@ pub async fn mark_overlay_ready(
                 set_window_cloaked(&win, false);
             }
         }
-        // Keep side-hud cloaked until explicitly opened or OSD triggered.
-        "side-hud" if !snap.side_hud_open && !state.side_hud_osd_active.load(Ordering::Acquire) => {
+        // Keep side-hud cloaked until explicitly opened or OSD triggered; flush pending OSD/state when newly created.
+        "side-hud" => {
             if let Some(win) = app.get_webview_window("side-hud") {
-                set_window_cloaked(&win, true);
+                let osd_active = state.side_hud_osd_active.load(Ordering::Acquire);
+                if snap.side_hud_open || osd_active {
+                    set_window_cloaked(&win, false);
+                    let _ = win.set_ignore_cursor_events(!snap.side_hud_open);
+                    if let Ok(st) = state.audio.get_state() {
+                        let _ = app.emit("audio:changed", st);
+                    }
+                    if let Ok(bst) = state.brightness.get_state() {
+                        let _ = app.emit("brightness:changed", bst);
+                    }
+                    let pending_lang = state
+                        .pending_lang_osd
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    if let Some(osd) = pending_lang {
+                        let _ = win.emit("input-lang:osd", osd);
+                    } else {
+                        let _ = app.emit("side-hud:visibility", true);
+                    }
+                } else {
+                    set_window_cloaked(&win, true);
+                }
             }
         }
         "settings" => {
@@ -108,17 +130,10 @@ pub async fn mark_overlay_ready(
                 spawn_settings_glide_animation(win, app.clone(), orig);
             }
         }
-        "spotlight" => {
-            let is_active = state
-                .backdrop
-                .active_regions_snapshot()
-                .iter()
-                .any(|(id, _)| id == "spotlight");
-            if is_active {
-                if let Some(win) = app.get_webview_window("spotlight") {
-                    set_window_cloaked(&win, false);
-                    let _ = win.set_focus();
-                }
+        "spotlight" if crate::window_mgr::spotlight::is_spotlight_open() => {
+            if let Some(win) = app.get_webview_window("spotlight") {
+                set_window_cloaked(&win, false);
+                let _ = win.set_focus();
             }
         }
         "onboarding" => {
@@ -403,6 +418,11 @@ pub fn set_backdrop_roi(
 #[tauri::command]
 pub fn get_app_memory_stats() -> AppMemoryStats {
     collect_app_memory_stats()
+}
+
+#[tauri::command]
+pub fn get_system_ram_gb() -> f32 {
+    crate::system::metrics::read_total_system_ram_gb()
 }
 
 #[tauri::command]
@@ -842,23 +862,32 @@ pub fn toggle_side_hud_preview(app: tauri::AppHandle, state: State<AppState>) ->
     state
         .backdrop
         .set_region_active("side-hud", pinned || osd_active);
-    if let Some(hud) = app.get_webview_window("side-hud") {
-        if pinned {
-            set_window_cloaked(&hud, false);
-            let _ = hud.set_ignore_cursor_events(false);
-        } else {
-            let _ = hud.set_ignore_cursor_events(true);
-            if !osd_active {
-                set_window_cloaked(&hud, true);
+    if pinned {
+        let mon = get_primary_monitor_rect();
+        let scale = app
+            .get_webview_window("notch")
+            .or_else(|| app.get_webview_window("dock"))
+            .and_then(|w| w.scale_factor().ok())
+            .unwrap_or_else(crate::window_mgr::overlay::get_primary_monitor_scale);
+        if let Some((hud, panel_rect, newly_created)) =
+            crate::window_mgr::side_hud::ensure_side_hud_window(&app, &state.backdrop, mon, scale)
+        {
+            state.interaction.set_hud_panel_rect(panel_rect);
+            if !newly_created {
+                set_window_cloaked(&hud, false);
+                let _ = hud.set_ignore_cursor_events(false);
             }
         }
-    }
-    if pinned {
         if let Ok(st) = state.audio.get_state() {
             let _ = app.emit("audio:changed", st);
         }
         if let Ok(bst) = state.brightness.get_state() {
             let _ = app.emit("brightness:changed", bst);
+        }
+    } else if let Some(hud) = app.get_webview_window("side-hud") {
+        let _ = hud.set_ignore_cursor_events(true);
+        if !osd_active {
+            set_window_cloaked(&hud, true);
         }
     }
     let _ = app.emit("side-hud:visibility", pinned);

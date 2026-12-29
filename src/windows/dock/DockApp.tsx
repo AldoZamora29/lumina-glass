@@ -24,8 +24,8 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   extractDominantColor,
   loadSavedOptics,
   saveOptics,
@@ -2700,7 +2700,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         contextMenuRef.current !== null ||
         activeStackRef.current !== null ||
         stackCtxMenuRef.current !== null ||
-        smartHiddenRef.current
+        smartHiddenRef.current ||
+        settingsRef.current.performanceMode === "solid"
       ) {
         return;
       }
@@ -2850,19 +2851,22 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         if (previewPopover) hidePreviewImmediately();
       }}
     >
-      <LiquidGlassCanvas
-        windowId={dockWindowId}
-        active={settings.dockEnabled && !dockFullyHidden && (!isFullscreen || fsCanvasGrace)}
-        powerSaver={settings.powerSaverMode}
-        capsulesRef={capsulesRef}
-        dockBulgeRef={dockBulgeRef}
-        musicReactiveRef={musicReactiveRef}
-        musicBandsRef={musicBandsRef}
-        adaptiveTintRef={adaptiveTintRef}
-        opticsRef={opticsRef}
-        animatingRef={animatingRef}
-        requestRenderRef={requestRenderRef}
-      />
+      {settings.dockEnabled && (
+        <BackdropSurface
+          windowId={dockWindowId}
+          active={!dockFullyHidden && (!isFullscreen || fsCanvasGrace)}
+          performanceMode={settings.performanceMode}
+          powerSaver={settings.powerSaverMode}
+          capsulesRef={capsulesRef}
+          dockBulgeRef={dockBulgeRef}
+          musicReactiveRef={musicReactiveRef}
+          musicBandsRef={musicBandsRef}
+          adaptiveTintRef={adaptiveTintRef}
+          opticsRef={opticsRef}
+          animatingRef={animatingRef}
+          requestRenderRef={requestRenderRef}
+        />
+      )}
 
       {/* Persistent Pre-warmed GPU-Composited Launchpad Container (2 detached capsules) */}
       <div

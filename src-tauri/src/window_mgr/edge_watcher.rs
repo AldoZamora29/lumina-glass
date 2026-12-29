@@ -175,6 +175,13 @@ impl InteractionState {
         }
     }
 
+    pub fn set_hud_panel_rect(&self, rect: (i32, i32, i32, i32)) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hud_panel_rect = rect;
+    }
+
     pub fn set_side_hud_osd_active(&self, active: bool) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.side_hud_osd_active = active;
@@ -751,9 +758,23 @@ pub fn spawn_edge_watcher(
                             if super::overlay::is_app_shutting_down() {
                                 break;
                             }
-                            if let Some(hud) = app.get_webview_window("side-hud") {
-                                set_window_cloaked(&hud, false);
-                                let _ = hud.set_ignore_cursor_events(false);
+                            if let Some((hud, panel_rect, newly_created)) =
+                                super::side_hud::ensure_side_hud_window(
+                                    &app,
+                                    &store,
+                                    current_hud_mon,
+                                    scale,
+                                )
+                            {
+                                state
+                                    .inner
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .hud_panel_rect = panel_rect;
+                                if !newly_created {
+                                    set_window_cloaked(&hud, false);
+                                    let _ = hud.set_ignore_cursor_events(false);
+                                }
                             }
                             if let Ok(st) = audio.get_state() {
                                 let _ = app.emit("audio:changed", st);
@@ -825,9 +846,23 @@ pub fn spawn_edge_watcher(
                             if super::overlay::is_app_shutting_down() {
                                 break;
                             }
-                            if let Some(hud) = app.get_webview_window("side-hud") {
-                                set_window_cloaked(&hud, false);
-                                let _ = hud.set_ignore_cursor_events(false);
+                            if let Some((hud, panel_rect, newly_created)) =
+                                super::side_hud::ensure_side_hud_window(
+                                    &app,
+                                    &store,
+                                    current_hud_mon,
+                                    scale,
+                                )
+                            {
+                                state
+                                    .inner
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .hud_panel_rect = panel_rect;
+                                if !newly_created {
+                                    set_window_cloaked(&hud, false);
+                                    let _ = hud.set_ignore_cursor_events(false);
+                                }
                             }
                             if let Ok(st) = audio.get_state() {
                                 let _ = app.emit("audio:changed", st);

@@ -47,6 +47,11 @@ const ES = {
   "step3.previewBadge": "Vista previa en vivo",
   "step3.previewTitle": "Refracción real WebGL2",
   "step3.previewStats": "Blur {blur} · Refrac {refraction} · RGB {chromatic}",
+  "step3.lowRamHint":
+    "Tu equipo tiene {ram} GB de RAM. ¿Quieres activar un perfil ligero? Puedes cambiarlo cuando quieras.",
+  "step3.useEcoBtn": "Usar Eco",
+  "step3.useSolidBtn": "Usar Sólido",
+  "step3.keepFullBtn": "Mantener Completo",
 
   "step4.title": "¡Todo listo para usar!",
   "step4.desc":
@@ -123,6 +128,11 @@ const EN: Record<keyof typeof ES, string> = {
   "step3.previewBadge": "Live preview",
   "step3.previewTitle": "Real WebGL2 refraction",
   "step3.previewStats": "Blur {blur} · Refrac {refraction} · RGB {chromatic}",
+  "step3.lowRamHint":
+    "This PC has {ram} GB of RAM. Want to enable a lighter profile? You can change this anytime.",
+  "step3.useEcoBtn": "Use Eco",
+  "step3.useSolidBtn": "Use Solid",
+  "step3.keepFullBtn": "Keep Full",
 
   "step4.title": "All set to explore!",
   "step4.desc":

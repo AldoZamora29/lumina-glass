@@ -174,6 +174,8 @@ pub struct AppSettings {
     pub accent_color: String,
     pub dock_schema_version: u32,
     pub power_saver_mode: bool,
+    #[serde(default)]
+    pub performance_mode: String,
     pub music_reactive_glass: bool,
     pub glass_optics: Option<GlassOpticsDto>,
     pub dnd_enabled: bool,
@@ -245,6 +247,7 @@ impl Default for AppSettings {
             accent_color: "#38bdf8".to_string(),
             dock_schema_version: 3,
             power_saver_mode: false,
+            performance_mode: "full".to_string(),
             music_reactive_glass: true,
             glass_optics: None,
             dnd_enabled: false,
@@ -325,6 +328,14 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
     if !matches!(s.language.as_str(), "auto" | "es" | "en") {
         s.language = "auto".to_string();
     }
+    if !matches!(s.performance_mode.as_str(), "full" | "eco" | "solid") {
+        s.performance_mode = if s.power_saver_mode {
+            "eco".to_string()
+        } else {
+            "full".to_string()
+        };
+    }
+    s.power_saver_mode = s.performance_mode != "full";
     if !matches!(
         s.dock_visual_style.as_str(),
         "floating" | "notch" | "full-width"
@@ -582,6 +593,7 @@ mod tests {
             accent_color: "not-hex".to_string(),
             dock_schema_version: 3,
             power_saver_mode: false,
+            performance_mode: "full".to_string(),
             music_reactive_glass: true,
             glass_optics: Some(GlassOpticsDto {
                 blur: 9.0,
@@ -908,5 +920,33 @@ mod tests {
         assert!(exp_true.onboarding_completed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn performance_mode_preserves_backward_compat_with_power_saver() {
+        let legacy_eco: AppSettings =
+            serde_json::from_str(r#"{ "powerSaverMode": true }"#).unwrap();
+        let legacy_eco = sanitize_settings(legacy_eco);
+        assert_eq!(legacy_eco.performance_mode, "eco");
+        assert!(legacy_eco.power_saver_mode);
+
+        let legacy_full: AppSettings =
+            serde_json::from_str(r#"{ "powerSaverMode": false }"#).unwrap();
+        let legacy_full = sanitize_settings(legacy_full);
+        assert_eq!(legacy_full.performance_mode, "full");
+        assert!(!legacy_full.power_saver_mode);
+
+        let solid: AppSettings =
+            serde_json::from_str(r#"{ "performanceMode": "solid" }"#).unwrap();
+        let solid = sanitize_settings(solid);
+        assert_eq!(solid.performance_mode, "solid");
+        assert!(solid.power_saver_mode);
+
+        let bad: AppSettings =
+            serde_json::from_str(r#"{ "performanceMode": "invalid", "powerSaverMode": true }"#)
+                .unwrap();
+        let bad = sanitize_settings(bad);
+        assert_eq!(bad.performance_mode, "eco");
+        assert!(bad.power_saver_mode);
     }
 }

@@ -168,6 +168,11 @@ fn read_system_times() -> Option<(u64, u64, u64)> {
     }
 }
 
+pub fn read_total_system_ram_gb() -> f32 {
+    let (_, _, total) = read_ram_metrics();
+    (total * 10.0).round() / 10.0
+}
+
 fn read_ram_metrics() -> (f32, f32, f32) {
     unsafe {
         let mut mem = MEMORYSTATUSEX {

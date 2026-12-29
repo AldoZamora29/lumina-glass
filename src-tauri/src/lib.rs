@@ -15,7 +15,7 @@ use app_state::{
 };
 use commands::settings_win::open_settings_window_impl;
 use dock::taskbar::TaskbarGuard;
-use dock::win_key::{VolumeKeyAction, WinKeyEvent, WinKeyHook};
+use dock::win_key::{InputLangOsdEvent, VolumeKeyAction, WinKeyEvent, WinKeyHook};
 use dock::DockController;
 use glass::BackdropStore;
 use serde::Serialize;
@@ -47,6 +47,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Listener, Manager, RunEvent, WindowEvent};
 use window_mgr::appbar::{compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard};
 use window_mgr::edge_watcher::{spawn_edge_watcher, InteractionState};
+use window_mgr::ephemeral::EphemeralWindowReaper;
 use window_mgr::fullscreen::check_edges_occupied_on_primary;
 use window_mgr::overlay::{
     cloak_and_hide_all_windows, get_primary_monitor_rect, get_primary_work_area,
@@ -54,6 +55,7 @@ use window_mgr::overlay::{
     is_app_shutting_down, position_dock_window, position_initial_windows, reposition_all_overlays,
     set_window_allow_focus, set_window_cloaked, sync_secondary_dock_windows,
 };
+use window_mgr::side_hud::ensure_side_hud_window;
 use window_mgr::spotlight::spawn_spotlight_hotkey_listener;
 use window_mgr::widgets::WidgetManager;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
@@ -182,8 +184,15 @@ pub fn run() {
                 &cur_settings.dock_visual_style,
                 true,
             );
+            let is_eco_or_solid = cur_settings.performance_mode != "full";
+            let is_solid = cur_settings.performance_mode == "solid";
+            // Set solid_mode BEFORE spawning the DXGI thread so Solid mode boots with zero D3D11 init.
+            backdrop.set_solid_mode(is_solid);
             // Start DXGI capture early so the first glass frame is ready before overlays uncloak.
-            glass::dxgi_capture::spawn_capture_thread(Arc::clone(&backdrop));
+            glass::dxgi_capture::spawn_capture_thread(
+                Arc::clone(&backdrop),
+                app.handle().clone(),
+            );
 
             apply_capture_excluded_to_all_windows(app.handle(), &widgets, true);
             let interaction = InteractionState::new(mon, notch_rect, hud_rect, dock_rect);
@@ -211,7 +220,10 @@ pub fn run() {
             let dock_bottom_occupied = Arc::new(AtomicBool::new(initial_bottom_occupied));
             let side_hud_osd_active = Arc::new(AtomicBool::new(false));
             let music_reactive_enabled =
-                Arc::new(AtomicBool::new(cur_settings.music_reactive_glass));
+                Arc::new(AtomicBool::new(cur_settings.music_reactive_glass && !is_eco_or_solid));
+            let pending_lang_osd: Arc<Mutex<Option<InputLangOsdEvent>>> =
+                Arc::new(Mutex::new(None));
+            let ephemeral_reaper = EphemeralWindowReaper::start(app.handle().clone());
             let spotlight_enabled = Arc::new(AtomicBool::new(cur_settings.spotlight_enabled));
             let lyrics_cache = Arc::new(LyricsCache::new());
             let lan_drop = LanDropServer::new();
@@ -270,11 +282,22 @@ pub fn run() {
                     br_osd_active.store(true, Ordering::Release);
                     br_interaction.trigger_hud_osd(Duration::from_millis(2000));
                     br_backdrop.set_region_active("side-hud", true);
-                    if let Some(hud) = br_app.get_webview_window("side-hud") {
-                        let sliders_open = br_interaction.snapshot().side_hud_open;
-                        set_window_cloaked(&hud, false);
-                        if !sliders_open {
-                            let _ = hud.set_ignore_cursor_events(true);
+                    let br_mon = get_primary_monitor_rect();
+                    let br_scale = br_app
+                        .get_webview_window("notch")
+                        .or_else(|| br_app.get_webview_window("dock"))
+                        .and_then(|w| w.scale_factor().ok())
+                        .unwrap_or_else(window_mgr::overlay::get_primary_monitor_scale);
+                    if let Some((hud, panel_rect, newly_created)) =
+                        ensure_side_hud_window(&br_app, &br_backdrop, br_mon, br_scale)
+                    {
+                        br_interaction.set_hud_panel_rect(panel_rect);
+                        if !newly_created {
+                            let sliders_open = br_interaction.snapshot().side_hud_open;
+                            set_window_cloaked(&hud, false);
+                            if !sliders_open {
+                                let _ = hud.set_ignore_cursor_events(true);
+                            }
                         }
                     }
                     if let Ok(st) = br_audio.get_state() {
@@ -344,7 +367,7 @@ pub fn run() {
             })));
 
             apply_power_saver_mode(
-                cur_settings.power_saver_mode,
+                is_eco_or_solid,
                 &backdrop,
                 &brightness,
                 &metrics,
@@ -362,6 +385,7 @@ pub fn run() {
             let wk_audio = Arc::clone(&audio);
             let wk_brightness = Arc::clone(&brightness);
             let wk_osd_active = Arc::clone(&side_hud_osd_active);
+            let wk_pending_lang_osd = Arc::clone(&pending_lang_osd);
             let win_key_enabled = cur_settings.dock_enabled && cur_settings.dock_intercept_win_key;
             let win_key = WinKeyHook::start(
                 win_key_enabled,
@@ -383,13 +407,28 @@ pub fn run() {
                         wk_osd_active.store(true, Ordering::Release);
                         wk_interaction.set_side_hud_osd_active(true);
                         wk_backdrop.set_region_active("side-hud", true);
-                        if let Some(hud) = wk_app.get_webview_window("side-hud") {
-                            let sliders_open = wk_interaction.snapshot().side_hud_open;
-                            set_window_cloaked(&hud, false);
-                            if !sliders_open {
-                                let _ = hud.set_ignore_cursor_events(true);
+                        let wk_mon = get_primary_monitor_rect();
+                        let wk_scale = wk_app
+                            .get_webview_window("notch")
+                            .or_else(|| wk_app.get_webview_window("dock"))
+                            .and_then(|w| w.scale_factor().ok())
+                            .unwrap_or_else(window_mgr::overlay::get_primary_monitor_scale);
+                        if let Some((hud, panel_rect, newly_created)) =
+                            ensure_side_hud_window(&wk_app, &wk_backdrop, wk_mon, wk_scale)
+                        {
+                            wk_interaction.set_hud_panel_rect(panel_rect);
+                            if newly_created {
+                                *wk_pending_lang_osd
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(osd);
+                            } else {
+                                let sliders_open = wk_interaction.snapshot().side_hud_open;
+                                set_window_cloaked(&hud, false);
+                                if !sliders_open {
+                                    let _ = hud.set_ignore_cursor_events(true);
+                                }
+                                let _ = hud.emit("input-lang:osd", osd);
                             }
-                            let _ = hud.emit("input-lang:osd", osd);
                         }
                     }
                     WinKeyEvent::PrepareScreenshot { request_id: _ } => {
@@ -408,11 +447,22 @@ pub fn run() {
                             wk_osd_active.store(true, Ordering::Release);
                             wk_interaction.trigger_volume_osd(Duration::from_millis(2000));
                             wk_backdrop.set_region_active("side-hud", true);
-                            if let Some(hud) = wk_app.get_webview_window("side-hud") {
-                                let sliders_open = wk_interaction.snapshot().side_hud_open;
-                                set_window_cloaked(&hud, false);
-                                if !sliders_open {
-                                    let _ = hud.set_ignore_cursor_events(true);
+                            let wk_mon = get_primary_monitor_rect();
+                            let wk_scale = wk_app
+                                .get_webview_window("notch")
+                                .or_else(|| wk_app.get_webview_window("dock"))
+                                .and_then(|w| w.scale_factor().ok())
+                                .unwrap_or_else(window_mgr::overlay::get_primary_monitor_scale);
+                            if let Some((hud, panel_rect, newly_created)) =
+                                ensure_side_hud_window(&wk_app, &wk_backdrop, wk_mon, wk_scale)
+                            {
+                                wk_interaction.set_hud_panel_rect(panel_rect);
+                                if !newly_created {
+                                    let sliders_open = wk_interaction.snapshot().side_hud_open;
+                                    set_window_cloaked(&hud, false);
+                                    if !sliders_open {
+                                        let _ = hud.set_ignore_cursor_events(true);
+                                    }
                                 }
                             }
                             if let Ok(bst) = wk_brightness.get_state() {
@@ -503,6 +553,8 @@ pub fn run() {
                 updater: Arc::clone(&updater),
                 usb_devices: Arc::clone(&usb_devices),
                 virtual_desktops: Arc::clone(&virtual_desktops),
+                ephemeral_reaper: Arc::clone(&ephemeral_reaper),
+                pending_lang_osd: Arc::clone(&pending_lang_osd),
             });
 
             // Silent background update check 15s after startup (if enabled in settings).
@@ -956,6 +1008,7 @@ pub fn run() {
             let vdesktop_menu = Arc::clone(&virtual_desktops);
             let osd_active_menu = Arc::clone(&side_hud_osd_active);
             let ready_overlays_menu = Arc::clone(&ready_overlays);
+            let reaper_menu = Arc::clone(&ephemeral_reaper);
 
             let mut tray_builder = TrayIconBuilder::with_id("lumina-tray")
                 .tooltip("Lumina Glass")
@@ -1050,23 +1103,32 @@ pub fn run() {
                         let pinned = interaction_menu.toggle_side_hud_pinned();
                         let osd_active = osd_active_menu.load(Ordering::Acquire);
                         backdrop_menu.set_region_active("side-hud", pinned || osd_active);
-                        if let Some(hud) = app_handle.get_webview_window("side-hud") {
-                            if pinned {
-                                set_window_cloaked(&hud, false);
-                                let _ = hud.set_ignore_cursor_events(false);
-                            } else {
-                                let _ = hud.set_ignore_cursor_events(true);
-                                if !osd_active {
-                                    set_window_cloaked(&hud, true);
+                        if pinned {
+                            let mon = get_primary_monitor_rect();
+                            let scale = app_handle
+                                .get_webview_window("notch")
+                                .or_else(|| app_handle.get_webview_window("dock"))
+                                .and_then(|w| w.scale_factor().ok())
+                                .unwrap_or_else(window_mgr::overlay::get_primary_monitor_scale);
+                            if let Some((hud, panel_rect, newly_created)) =
+                                ensure_side_hud_window(app_handle, &backdrop_menu, mon, scale)
+                            {
+                                interaction_menu.set_hud_panel_rect(panel_rect);
+                                if !newly_created {
+                                    set_window_cloaked(&hud, false);
+                                    let _ = hud.set_ignore_cursor_events(false);
                                 }
                             }
-                        }
-                        if pinned {
                             if let Ok(st) = audio_menu.get_state() {
                                 let _ = app_handle.emit("audio:changed", st);
                             }
                             if let Ok(bst) = brightness_menu.get_state() {
                                 let _ = app_handle.emit("brightness:changed", bst);
+                            }
+                        } else if let Some(hud) = app_handle.get_webview_window("side-hud") {
+                            let _ = hud.set_ignore_cursor_events(true);
+                            if !osd_active {
+                                set_window_cloaked(&hud, true);
                             }
                         }
                         let _ = app_handle.emit("side-hud:visibility", pinned);
@@ -1152,6 +1214,7 @@ pub fn run() {
                         connectivity_menu.shutdown();
                         usb_menu.shutdown();
                         vdesktop_menu.shutdown();
+                        reaper_menu.shutdown();
                         win_key_menu.shutdown();
                         taskbar_menu.restore_now();
                         app_handle.exit(0);
@@ -1181,6 +1244,7 @@ pub fn run() {
             commands::system_cmds::set_backdrop_roi,
             commands::dock_cmds::clear_installed_apps_cache,
             commands::system_cmds::get_app_memory_stats,
+            commands::system_cmds::get_system_ram_gb,
             commands::system_cmds::trim_app_memory,
             commands::system_cmds::get_user_profile,
             commands::system_cmds::get_notch_top_occupied,
@@ -1332,6 +1396,7 @@ pub fn run() {
                 st.connectivity.shutdown();
                 st.usb_devices.shutdown();
                 st.virtual_desktops.shutdown();
+                st.ephemeral_reaper.shutdown();
                 st.win_key.shutdown();
                 st.taskbar.restore_now();
             }

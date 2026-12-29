@@ -74,6 +74,7 @@ pub struct BackdropStore {
     reload_requested: AtomicBool,
     fullscreen_paused: AtomicBool,
     capture_paused: AtomicBool,
+    solid_mode: AtomicBool,
     power_saver: AtomicBool,
     backend_label: RwLock<String>,
     adapter_name: RwLock<String>,
@@ -90,6 +91,7 @@ impl BackdropStore {
             reload_requested: AtomicBool::new(false),
             fullscreen_paused: AtomicBool::new(false),
             capture_paused: AtomicBool::new(false),
+            solid_mode: AtomicBool::new(false),
             power_saver: AtomicBool::new(false),
             backend_label: RwLock::new("Initializing".to_string()),
             adapter_name: RwLock::new("Detecting...".to_string()),
@@ -108,7 +110,9 @@ impl BackdropStore {
     pub fn wait_for_wake(&self, timeout: Duration) {
         let guard = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
         let seen = *guard;
-        if self.reload_requested.load(Ordering::SeqCst) || !self.active_regions_snapshot().is_empty()
+        if self.reload_requested.load(Ordering::SeqCst)
+            || (!self.solid_mode.load(Ordering::Relaxed)
+                && !self.active_regions_snapshot().is_empty())
         {
             return;
         }
@@ -202,6 +206,7 @@ impl BackdropStore {
     pub fn active_regions_snapshot(&self) -> Vec<(String, CaptureRegion)> {
         if self.fullscreen_paused.load(Ordering::Relaxed)
             || self.capture_paused.load(Ordering::Relaxed)
+            || self.solid_mode.load(Ordering::Relaxed)
         {
             return Vec::new();
         }
@@ -221,8 +226,15 @@ impl BackdropStore {
         }
     }
 
+    pub fn clear_frames(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.frames.clear();
+    }
+
     /// Writes the 36-byte LE header directly into `&mut payload[0..FRAME_HEADER_LEN]`
     /// with zero secondary allocation or pixel copy.
+    /// Returns `(seq, recycled_prev_buffer)` so the capture thread can reuse the previous
+    /// heap allocation whenever no IPC reader still holds an `Arc` clone.
     pub fn publish_frame_in_place(
         &self,
         window_id: &str,
@@ -231,11 +243,11 @@ impl BackdropStore {
         avg_luma: f32,
         roi_norm: [f32; 4],
         mut payload: Vec<u8>,
-    ) {
+    ) -> (u64, Option<Vec<u8>>) {
         let expected_len = FRAME_HEADER_LEN + (width as usize * height as usize * 4);
         debug_assert!(payload.len() >= expected_len);
         if payload.len() < FRAME_HEADER_LEN {
-            return;
+            return (0, Some(payload));
         }
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let next_seq = self.seq_counter.fetch_add(1, Ordering::Relaxed) + 1;
@@ -249,13 +261,15 @@ impl BackdropStore {
         payload[28..32].copy_from_slice(&roi_norm[2].to_le_bytes());
         payload[32..36].copy_from_slice(&roi_norm[3].to_le_bytes());
 
-        guard.frames.insert(
+        let prev = guard.frames.insert(
             window_id.to_string(),
             BackdropFrame {
                 seq: next_seq,
                 payload: Arc::new(payload),
             },
         );
+        let recycled = prev.and_then(|old| Arc::try_unwrap(old.payload).ok());
+        (next_seq, recycled)
     }
 
     pub fn get_frame_if_newer(&self, window_id: &str, last_seq: u64) -> Option<Arc<Vec<u8>>> {
@@ -295,6 +309,23 @@ impl BackdropStore {
 
     pub fn is_capture_paused(&self) -> bool {
         self.capture_paused.load(Ordering::Relaxed)
+    }
+
+    pub fn set_solid_mode(&self, enabled: bool) {
+        let prev = self.solid_mode.swap(enabled, Ordering::SeqCst);
+        if enabled {
+            self.clear_frames();
+            self.set_backend_info("Disabled (Solid Mode)", "None (0% GPU)", 0, 0);
+            self.notify_wake();
+        } else if prev {
+            self.reload_requested.store(true, Ordering::SeqCst);
+            self.mark_all_active_dirty();
+            self.notify_wake();
+        }
+    }
+
+    pub fn is_solid_mode(&self) -> bool {
+        self.solid_mode.load(Ordering::Relaxed)
     }
 
     pub fn set_power_saver(&self, enabled: bool) {
@@ -412,6 +443,27 @@ pub fn clamp_region_to_monitor(
     Some((left, top, right - left, bottom - top))
 }
 
+/// Checks whether a monitor-local dirty/move rect `(left, top, right, bottom)` overlaps a
+/// monitor-local clamped region `(left, top, width, height)`.
+pub fn rect_intersects_region(rect: (i32, i32, i32, i32), region: (u32, u32, u32, u32)) -> bool {
+    let (rl, rt, rr, rb) = rect;
+    if rr <= rl || rb <= rt || region.2 == 0 || region.3 == 0 {
+        return false;
+    }
+    let gl = region.0 as i32;
+    let gt = region.1 as i32;
+    let gr = gl.saturating_add(region.2 as i32);
+    let gb = gt.saturating_add(region.3 as i32);
+    rl < gr && rr > gl && rt < gb && rb > gt
+}
+
+pub fn region_intersects_any_rect(
+    region: (u32, u32, u32, u32),
+    rects: &[(i32, i32, i32, i32)],
+) -> bool {
+    rects.iter().any(|&r| rect_intersects_region(r, region))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,7 +571,9 @@ mod tests {
         let mut payload = vec![0u8; FRAME_HEADER_LEN + 4];
         payload[FRAME_HEADER_LEN..].copy_from_slice(&[10, 20, 30, 255]);
         let roi_norm = [0.25, 0.5, 0.5, 0.25];
-        store.publish_frame_in_place("dock", 1, 1, 0.42, roi_norm, payload);
+        let (seq, recycled) = store.publish_frame_in_place("dock", 1, 1, 0.42, roi_norm, payload);
+        assert_eq!(seq, 1);
+        assert!(recycled.is_none());
 
         let frame = store
             .get_frame_if_newer("dock", 0)
@@ -556,10 +610,32 @@ mod tests {
 
         store.set_region_active("dock", true);
         let p2 = vec![0u8; FRAME_HEADER_LEN + 4];
-        store.publish_frame_in_place("dock", 1, 1, 0.3, [0.0, 0.0, 1.0, 1.0], p2);
+        let (seq2_pub, recycled2) = store.publish_frame_in_place("dock", 1, 1, 0.3, [0.0, 0.0, 1.0, 1.0], p2);
+        assert!(recycled2.is_none(), "f1 is still held so buffer must not recycle");
         let f2 = store.get_frame_if_newer("dock", seq1).expect("second frame must be newer");
         let seq2 = u64::from_le_bytes(f2[0..8].try_into().unwrap());
+        assert_eq!(seq2, seq2_pub);
         assert!(seq2 > seq1, "expected seq2 ({seq2}) > seq1 ({seq1})");
+
+        drop(f1);
+        drop(f2);
+        let p3 = vec![0u8; FRAME_HEADER_LEN + 4];
+        let (_seq3, recycled3) = store.publish_frame_in_place("dock", 1, 1, 0.4, [0.0, 0.0, 1.0, 1.0], p3);
+        assert!(recycled3.is_some(), "unreferenced previous buffer should be recycled");
+    }
+
+    #[test]
+    fn rect_intersection_checks_overlap_and_adjacent_edges() {
+        let region = (100, 200, 300, 100); // [100..400, 200..300]
+        assert!(rect_intersects_region((50, 180, 120, 220), region));
+        assert!(rect_intersects_region((150, 210, 200, 250), region));
+        assert!(!rect_intersects_region((0, 0, 100, 300), region)); // touching edge only
+        assert!(!rect_intersects_region((400, 200, 600, 300), region));
+        assert!(!region_intersects_any_rect(region, &[]));
+        assert!(region_intersects_any_rect(
+            region,
+            &[(0, 0, 50, 50), (399, 299, 410, 310)]
+        ));
     }
 
     #[test]
@@ -570,5 +646,25 @@ mod tests {
         assert!(store.is_capture_paused());
         store.set_capture_mode(false);
         assert!(!store.is_capture_paused());
+    }
+
+    #[test]
+    fn solid_mode_clears_frames_and_requests_reload_on_exit() {
+        let store = BackdropStore::new();
+        store.set_region("notch", 0, 0, 100, 100, true);
+        let p = vec![0u8; FRAME_HEADER_LEN + 4];
+        store.publish_frame_in_place("notch", 1, 1, 0.3, [0.0, 0.0, 1.0, 1.0], p);
+        assert!(store.get_frame_if_newer("notch", 0).is_some());
+
+        store.set_solid_mode(true);
+        assert!(store.is_solid_mode());
+        assert!(store.get_frame_if_newer("notch", 0).is_none());
+        assert!(store.active_regions_snapshot().is_empty());
+        assert_eq!(store.diagnostics().backend, "Disabled (Solid Mode)");
+
+        store.set_solid_mode(false);
+        assert!(!store.is_solid_mode());
+        assert!(store.take_reload_requested());
+        assert_eq!(store.active_regions_snapshot().len(), 1);
     }
 }

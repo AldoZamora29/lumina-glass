@@ -13,11 +13,16 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react";
-import { useMemo, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { DEFAULT_OPTICS, type GlassOptics } from "../../../engine/LiquidGlassCanvas";
 import { createTranslator, type AppLanguage, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
-import { DEFAULT_APP_SETTINGS, type AppSettings } from "../../../shared/settings";
+import {
+  DEFAULT_APP_SETTINGS,
+  resolvePerformanceMode,
+  type AppSettings,
+  type PerformanceMode,
+} from "../../../shared/settings";
 import type { AudioStateDto } from "../../dock/DockApp";
 import { DiagItem, SectionHeader, SettingToggle } from "../components";
 import type {
@@ -115,6 +120,58 @@ export function SystemSection({
   flashStatus,
 }: SystemSectionProps) {
   const t = useMemo(() => createTranslator(SETTINGS_I18N, lang), [lang]);
+  const [systemRamGb, setSystemRamGb] = useState<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    void invoke<number>("get_system_ram_gb")
+      .then((gb) => {
+        if (active && Number.isFinite(gb) && gb > 0) setSystemRamGb(gb);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const currentPerfMode = resolvePerformanceMode(settings);
+  const perfOptions: Array<{
+    value: PerformanceMode;
+    title: string;
+    desc: string;
+  }> = [
+    {
+      value: "full",
+      title: t("system.perfFullTitle"),
+      desc: t("system.perfFullDesc"),
+    },
+    {
+      value: "eco",
+      title: t("system.perfEcoTitle"),
+      desc: t("system.perfEcoDesc"),
+    },
+    {
+      value: "solid",
+      title: t("system.perfSolidTitle"),
+      desc: t("system.perfSolidDesc"),
+    },
+  ];
+
+  const handleSelectPerfMode = (mode: PerformanceMode) => {
+    const next: AppSettings = {
+      ...settingsRef.current,
+      performanceMode: mode,
+      powerSaverMode: mode !== "full",
+    };
+    commitSettings(next, true);
+    if (diagRefreshTimerRef.current !== null) {
+      window.clearTimeout(diagRefreshTimerRef.current);
+    }
+    diagRefreshTimerRef.current = window.setTimeout(() => {
+      diagRefreshTimerRef.current = null;
+      refreshSystemProbe();
+    }, 250);
+  };
 
   const langOptions: Array<{ value: AppLanguage; label: string }> = [
     { value: "auto", label: t("system.langAuto") },
@@ -185,12 +242,94 @@ export function SystemSection({
             </div>
           </div>
 
-          <SettingToggle
-            label={t("system.powerSaverLabel")}
-            desc={t("system.powerSaverDesc")}
-            checked={settings.powerSaverMode}
-            onChange={(v) => setField("powerSaverMode", v)}
-          />
+          {/* Performance Profile 3-way Selector */}
+          <div
+            className="settings-toggle-row"
+            style={{
+              width: "100%",
+              flexDirection: "column",
+              alignItems: "stretch",
+              gap: 10,
+              borderRadius: 10,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
+                {t("system.perfModeLabel")}
+              </div>
+              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
+                {t("system.perfModeDesc")}
+              </div>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label={t("system.perfModeLabel")}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                gap: 8,
+              }}
+            >
+              {perfOptions.map((opt) => {
+                const active = currentPerfMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    className={`shelf-seg-btn ${active ? "active" : ""}`}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "flex-start",
+                      textAlign: "left",
+                      padding: "9px 10px",
+                      gap: 3,
+                      borderRadius: 10,
+                      borderColor: active ? "var(--accent-border)" : "rgba(255,255,255,0.09)",
+                      background: active ? "var(--accent-soft)" : "rgba(255,255,255,0.04)",
+                    }}
+                    onClick={() => handleSelectPerfMode(opt.value)}
+                  >
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 650,
+                        color: active ? "#fff" : "rgba(255,255,255,0.9)",
+                      }}
+                    >
+                      {opt.title}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        lineHeight: 1.3,
+                        color: active ? "rgba(255,255,255,0.78)" : "rgba(255,255,255,0.52)",
+                        whiteSpace: "normal",
+                      }}
+                    >
+                      {opt.desc}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {systemRamGb > 0 && systemRamGb <= 8.5 && currentPerfMode === "full" && (
+              <div
+                style={{
+                  fontSize: 10.5,
+                  color: "#fde68a",
+                  background: "rgba(250, 204, 21, 0.08)",
+                  border: "1px solid rgba(250, 204, 21, 0.25)",
+                  borderRadius: 8,
+                  padding: "6px 9px",
+                }}
+              >
+                {t("system.perfLowRamHint", { ram: Math.round(systemRamGb) })}
+              </div>
+            )}
+          </div>
           <SettingToggle
             label={t("system.hideFullscreenLabel")}
             desc={t("system.hideFullscreenDesc")}
@@ -611,7 +750,14 @@ export function SystemSection({
         </div>
 
         <div className="settings-diag-grid">
-          <DiagItem label={t("system.diagBackend")} value={diag?.backend ?? t("system.diagLoading")} />
+          <DiagItem
+            label={t("system.diagBackend")}
+            value={
+              currentPerfMode === "solid"
+                ? t("system.diagSolidBackend")
+                : (diag?.backend ?? t("system.diagLoading"))
+            }
+          />
           <DiagItem label={t("system.diagGpu")} value={diag?.adapterName ?? "—"} />
           <DiagItem
             label={t("system.diagRes")}

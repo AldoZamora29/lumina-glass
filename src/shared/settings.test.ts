@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { applyAccentColor, DEFAULT_APP_SETTINGS } from "./settings";
+import { applyAccentColor, DEFAULT_APP_SETTINGS, resolvePerformanceMode } from "./settings";
 
 const originalDocument = globalThis.document;
 
@@ -43,5 +43,23 @@ describe("AppSettings defaults & accent color", () => {
 
     applyAccentColor("invalid-color");
     expect(props["--accent"]).toBe(DEFAULT_APP_SETTINGS.accentColor);
+  });
+
+  it("resolves performanceMode with backward compatibility for powerSaverMode", () => {
+    expect(resolvePerformanceMode({ performanceMode: "solid", powerSaverMode: true })).toBe("solid");
+    expect(resolvePerformanceMode({ performanceMode: "eco", powerSaverMode: true })).toBe("eco");
+    expect(resolvePerformanceMode({ performanceMode: "full", powerSaverMode: false })).toBe("full");
+    expect(
+      resolvePerformanceMode({
+        performanceMode: undefined as unknown as "full",
+        powerSaverMode: true,
+      })
+    ).toBe("eco");
+    expect(
+      resolvePerformanceMode({
+        performanceMode: "unknown" as "full",
+        powerSaverMode: false,
+      })
+    ).toBe("full");
   });
 });

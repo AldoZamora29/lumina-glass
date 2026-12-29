@@ -27,8 +27,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   applyOpticsFromSettings,
   loadSavedOptics,
   type GlassCapsule,
@@ -41,7 +41,13 @@ import {
   useResolvedLanguage,
 } from "../../shared/i18n";
 import { APPS_I18N } from "../../shared/i18n/apps";
-import { applyAccentColor, type AppLanguage, type AppSettings } from "../../shared/settings";
+import {
+  applyAccentColor,
+  resolvePerformanceMode,
+  type AppLanguage,
+  type AppSettings,
+  type PerformanceMode,
+} from "../../shared/settings";
 import {
   DEFAULT_TIMER_STATE,
   POMODORO_PRESETS,
@@ -248,6 +254,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [clock24h, setClock24h] = useState(false);
   const [powerSaverMode, setPowerSaverMode] = useState(false);
+  const [performanceMode, setPerformanceMode] = useState<PerformanceMode>("full");
   const [languagePref, setLanguagePref] = useState<AppLanguage>("auto");
   const lang = useResolvedLanguage(languagePref);
   const t = createTranslator(APPS_I18N, lang);
@@ -393,6 +400,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
       applyAccentColor(ev.payload.accentColor);
       setClock24h(Boolean(ev.payload.dockClock24h));
       setPowerSaverMode(Boolean(ev.payload.powerSaverMode));
+      setPerformanceMode(resolvePerformanceMode(ev.payload));
       if (ev.payload.language) setLanguagePref(ev.payload.language);
       if (ev.payload.glassOptics) {
         opticsRef.current = applyOpticsFromSettings(ev.payload.glassOptics);
@@ -410,6 +418,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           applyAccentColor(s.accentColor);
           setClock24h(Boolean(s.dockClock24h));
           setPowerSaverMode(Boolean(s.powerSaverMode));
+          setPerformanceMode(resolvePerformanceMode(s));
           if (s.language) setLanguagePref(s.language);
           opticsRef.current = applyOpticsFromSettings(s.glassOptics);
           requestRenderRef.current?.();
@@ -674,11 +683,12 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
         overflow: "hidden",
       }}
     >
-      <LiquidGlassCanvas
+      <BackdropSurface
         windowId={widgetId}
         active={isGlass && !isFullscreen}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}
+        performanceMode={performanceMode}
         powerSaver={powerSaverMode}
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}

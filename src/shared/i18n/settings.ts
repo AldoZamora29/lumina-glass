@@ -324,6 +324,18 @@ const ES = {
   "system.powerSaverLabel": "Modo Ahorro de Recursos (RAM / Batería)",
   "system.powerSaverDesc":
     "Reduce DXGI a 20 FPS con mayor compresión, blur ligero de 2 pases a ¼ de resolución, sondeo reducido y libera caché del Launchpad al cerrarlo.",
+  "system.perfModeLabel": "Perfil de rendimiento",
+  "system.perfModeDesc":
+    "Elige el equilibrio ideal entre calidad visual Liquid Glass y consumo de GPU, CPU y RAM.",
+  "system.perfFullTitle": "Completo",
+  "system.perfFullDesc": "Liquid Glass al 100% con blur completo y ondas musicales.",
+  "system.perfEcoTitle": "Eco",
+  "system.perfEcoDesc": "Liquid Glass real a 15 FPS, DPR 1× en canvas y menor CPU.",
+  "system.perfSolidTitle": "Sólido",
+  "system.perfSolidDesc": "Ultra-ligero: apaga WebGL2 y DXGI, descarga ventanas ocultas.",
+  "system.perfLowRamHint":
+    "Detectamos {ram} GB de RAM en este equipo. Para mayor fluidez, recomendamos el perfil Eco o Sólido.",
+  "system.diagSolidBackend": "Desactivado (Modo Sólido · 0% GPU)",
   "system.hideFullscreenLabel": "Ocultar en juegos y pantalla completa",
   "system.hideFullscreenDesc":
     "Pausa la captura DXGI, el dock y el hook de Windows cuando hay apps fullscreen",
@@ -705,6 +717,18 @@ const EN: Record<keyof typeof ES, string> = {
   "system.powerSaverLabel": "Resource Saver Mode (RAM / Battery)",
   "system.powerSaverDesc":
     "Throttles DXGI to 20 FPS with higher compression, lightweight 2-pass ¼-res blur, reduced polling, and frees Launchpad cache on close.",
+  "system.perfModeLabel": "Performance profile",
+  "system.perfModeDesc":
+    "Choose the best balance between full Liquid Glass visuals and GPU, CPU, and RAM usage.",
+  "system.perfFullTitle": "Full",
+  "system.perfFullDesc": "100% Liquid Glass with full blur and music-reactive waves.",
+  "system.perfEcoTitle": "Eco",
+  "system.perfEcoDesc": "Real Liquid Glass at 15 FPS, 1× canvas DPR, and lower CPU.",
+  "system.perfSolidTitle": "Solid",
+  "system.perfSolidDesc": "Ultra-light: shuts down WebGL2 and DXGI, unloads idle windows.",
+  "system.perfLowRamHint":
+    "Detected {ram} GB of RAM on this PC. For smoother performance, we recommend Eco or Solid.",
+  "system.diagSolidBackend": "Disabled (Solid Mode · 0% GPU)",
   "system.hideFullscreenLabel": "Hide in games and fullscreen",
   "system.hideFullscreenDesc":
     "Pauses DXGI capture, the dock, and the Windows hook during fullscreen apps",

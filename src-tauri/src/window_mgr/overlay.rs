@@ -439,7 +439,7 @@ fn store_primary_monitor_scale(scale: f64) {
     }
 }
 
-fn get_primary_monitor_scale() -> f64 {
+pub fn get_primary_monitor_scale() -> f64 {
     let cached = PRIMARY_MONITOR_SCALE_MILLI.load(Ordering::Acquire);
     if cached > 0 {
         return (cached as f64 / 1000.0).clamp(0.75, 4.0);
@@ -1204,26 +1204,30 @@ pub fn position_initial_windows(
         store.set_region("notch", x, y, phys_w as u32, phys_h as u32, true);
     }
 
-    let mut hud_rect = (mon.x + mon.w - 156, mon.y + (mon.h - 310) / 2, 156, 310);
+    let scale = app
+        .get_webview_window("notch")
+        .or_else(|| app.get_webview_window("dock"))
+        .and_then(|w| w.scale_factor().ok())
+        .unwrap_or_else(get_primary_monitor_scale);
+    let ((hud_x, hud_y, hud_w, hud_h), mut hud_rect) =
+        crate::window_mgr::side_hud::compute_side_hud_bounds(mon, scale);
     if let Some(hud) = app.get_webview_window("side-hud") {
         set_window_cloaked(&hud, true);
         configure_overlay_window(&hud, capture_excluded);
         let _ = hud.set_ignore_cursor_events(true);
-        let scale = hud.scale_factor().unwrap_or(1.0);
-        let phys_w = (228.0 * scale).round() as i32;
-        let phys_h = (310.0 * scale).round() as i32;
-        let x = mon.x + mon.w - phys_w;
-        let y = mon.y + (mon.h - phys_h) / 2;
-        move_and_resize_if_changed(&hud, x, y, phys_w, phys_h);
+        let hscale = hud.scale_factor().unwrap_or(scale);
+        let ((hx, hy, hw, hh), hrect) =
+            crate::window_mgr::side_hud::compute_side_hud_bounds(mon, hscale);
+        move_and_resize_if_changed(&hud, hx, hy, hw, hh);
         if keep_cloaked_until_ready {
             let _ = hud.show();
             set_window_cloaked(&hud, true);
         }
-        // Keep slider hover hit rect anchored to the rightmost 156px logical strip.
-        let panel_w = (156.0 * scale).round() as i32;
-        let panel_x = mon.x + mon.w - panel_w;
-        hud_rect = (panel_x, y, panel_w, phys_h);
-        store.set_region("side-hud", x, y, phys_w as u32, phys_h as u32, false);
+        hud_rect = hrect;
+        store.set_region("side-hud", hx, hy, hw as u32, hh as u32, false);
+    } else {
+        // Keep lazy side-hud bounds known to BackdropStore without allocating a WebView2 yet.
+        store.set_region("side-hud", hud_x, hud_y, hud_w as u32, hud_h as u32, false);
     }
 
     (mon, notch_rect, hud_rect)
@@ -1626,7 +1630,12 @@ mod tests {
         let windows = parsed["app"]["windows"]
             .as_array()
             .expect("app.windows must be an array");
-        assert!(windows.len() >= 3, "expected at least 3 static windows");
+        // Static always-resident windows (`notch` + `dock`); `side-hud` is created lazily in `window_mgr::side_hud`.
+        assert!(windows.len() >= 2, "expected at least 2 static windows");
+        assert!(
+            !windows.iter().any(|w| w["label"].as_str() == Some("side-hud")),
+            "side-hud should be created lazily, not statically in tauri.conf.json"
+        );
         for win in windows {
             let label = win["label"].as_str().unwrap_or("<unnamed>");
             let args = win["additionalBrowserArgs"].as_str();

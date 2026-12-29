@@ -1,6 +1,7 @@
 import type { GlassOptics } from "../engine/LiquidGlassCanvas";
 
 export type AppLanguage = "auto" | "es" | "en";
+export type PerformanceMode = "full" | "eco" | "solid";
 
 export interface DockStackConfig {
   id: string;
@@ -18,6 +19,7 @@ export interface AppSettings {
   edgeTriggerMarginPx: number;
   hideInFullscreen: boolean;
   powerSaverMode: boolean;
+  performanceMode: PerformanceMode;
   notchEnabled: boolean;
   notchAutoExpand: boolean;
   notchCollapseDelayMs: number;
@@ -86,6 +88,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   edgeTriggerMarginPx: 3,
   hideInFullscreen: true,
   powerSaverMode: false,
+  performanceMode: "full",
   notchEnabled: true,
   notchAutoExpand: true,
   notchCollapseDelayMs: 220,
@@ -143,6 +146,15 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   onboardingCompleted: true,
   dockStacks: [],
 };
+
+export function resolvePerformanceMode(
+  s: Pick<AppSettings, "performanceMode" | "powerSaverMode">
+): PerformanceMode {
+  if (s.performanceMode === "solid" || s.performanceMode === "eco" || s.performanceMode === "full") {
+    return s.performanceMode;
+  }
+  return s.powerSaverMode ? "eco" : "full";
+}
 
 export function applyAccentColor(hex: string): void {
   const valid = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : DEFAULT_APP_SETTINGS.accentColor;

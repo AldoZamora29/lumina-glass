@@ -3,8 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { Languages } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   applyOpticsFromSettings,
   loadSavedOptics,
   type GlassCapsule,
@@ -285,8 +285,32 @@ export function SideHudApp() {
     };
     window.addEventListener("keydown", onKeyDown);
 
+    // Ensure all event listeners are attached before telling Rust the lazy side-hud is ready,
+    // so pending `side-hud:visibility` / `input-lang:osd` events are never missed.
+    let readyRafId = 0;
+    void Promise.allSettled([
+      unlistenVis,
+      unlistenLangOsd,
+      unlistenAudio,
+      unlistenBright,
+      unlistenOptics,
+      unlistenSettings,
+      unlistenFullscreen,
+    ]).then(() => {
+      if (cancelled) return;
+      readyRafId = requestAnimationFrame(() => {
+        if (cancelled) return;
+        readyRafId = requestAnimationFrame(() => {
+          readyRafId = 0;
+          if (cancelled) return;
+          void invoke("mark_overlay_ready", { windowId: "side-hud" }).catch(() => {});
+        });
+      });
+    });
+
     return () => {
       cancelled = true;
+      if (readyRafId !== 0) cancelAnimationFrame(readyRafId);
       void unlistenVis.then((f) => f()).catch(() => {});
       void unlistenLangOsd.then((f) => f()).catch(() => {});
       void unlistenAudio.then((f) => f()).catch(() => {});
@@ -513,11 +537,12 @@ export function SideHudApp() {
 
   return (
     <div style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}>
-      <LiquidGlassCanvas
+      <BackdropSurface
         windowId="side-hud"
         active={(visible || osdVisible) && !isFullscreen}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}
+        performanceMode={settings.performanceMode}
         powerSaver={settings.powerSaverMode}
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}

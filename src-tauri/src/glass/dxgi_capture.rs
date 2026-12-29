@@ -1,11 +1,12 @@
 use super::{
-    clamp_region_to_monitor, compute_effective_capture_rect, BackdropStore, CaptureRegion,
-    DxgiProbeResult, FRAME_HEADER_LEN,
+    clamp_region_to_monitor, compute_effective_capture_rect, region_intersects_any_rect,
+    BackdropStore, CaptureRegion, DxgiProbeResult, FRAME_HEADER_LEN,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
@@ -19,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAIT_TIMEOUT,
-    DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -41,7 +42,11 @@ struct DxgiPipeline {
     mon_h: u32,
     adapter_name: String,
     staging_cache: HashMap<String, (u32, u32, ID3D11Texture2D)>,
+    recycled_bufs: HashMap<String, Vec<u8>>,
+    dirty_rects_buf: Vec<RECT>,
+    move_rects_buf: Vec<DXGI_OUTDUPL_MOVE_RECT>,
     has_initial_frame: bool,
+    desktop_tex_stale: bool,
 }
 
 fn utf16_to_string(slice: &[u16]) -> String {
@@ -149,7 +154,11 @@ fn init_dxgi_primary() -> windows::core::Result<DxgiPipeline> {
             mon_h,
             adapter_name,
             staging_cache: HashMap::new(),
+            recycled_bufs: HashMap::new(),
+            dirty_rects_buf: Vec::new(),
+            move_rects_buf: Vec::new(),
             has_initial_frame: false,
+            desktop_tex_stale: false,
         })
     }
 }
@@ -245,8 +254,15 @@ impl DxgiPipeline {
             let step = compute_downsample_step(w, h, power_saver);
             let out_w = (w as usize / step).max(1) as u32;
             let out_h = (h as usize / step).max(1) as u32;
+            let needed = FRAME_HEADER_LEN + (out_w * out_h * 4) as usize;
 
-            let mut out = vec![0u8; FRAME_HEADER_LEN + (out_w * out_h * 4) as usize];
+            let mut out = match self.recycled_bufs.remove(window_id) {
+                Some(mut recycled) => {
+                    recycled.resize(needed, 0);
+                    recycled
+                }
+                None => vec![0u8; needed],
+            };
             let mut luma_sum = 0.0f64;
             let mut luma_count = 0u64;
 
@@ -479,8 +495,63 @@ pub fn probe_dxgi_once() -> Result<DxgiProbeResult, String> {
     })
 }
 
+/// Collects monitor-local dirty and move destination rects from the currently acquired DXGI frame.
+/// Returns `None` if metadata is unavailable or querying fails (caller should treat whole frame as dirty).
+fn collect_dxgi_updated_rects(
+    pipe: &mut DxgiPipeline,
+    total_metadata_bytes: u32,
+) -> Option<Vec<(i32, i32, i32, i32)>> {
+    if total_metadata_bytes == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+
+    let max_moves = (total_metadata_bytes as usize)
+        .div_ceil(std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>().max(1));
+    pipe.move_rects_buf
+        .resize(max_moves.max(1), DXGI_OUTDUPL_MOVE_RECT::default());
+    let mut move_bytes_req = 0u32;
+    let move_res = unsafe {
+        pipe.duplication.GetFrameMoveRects(
+            (pipe.move_rects_buf.len() * std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32,
+            pipe.move_rects_buf.as_mut_ptr(),
+            &mut move_bytes_req,
+        )
+    };
+    if move_res.is_err() {
+        return None;
+    }
+    let move_count =
+        (move_bytes_req as usize) / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>().max(1);
+    for mv in &pipe.move_rects_buf[..move_count.min(pipe.move_rects_buf.len())] {
+        let dr = mv.DestinationRect;
+        out.push((dr.left, dr.top, dr.right, dr.bottom));
+    }
+
+    let max_dirty = (total_metadata_bytes as usize).div_ceil(std::mem::size_of::<RECT>().max(1));
+    pipe.dirty_rects_buf
+        .resize(max_dirty.max(1), RECT::default());
+    let mut dirty_bytes_req = 0u32;
+    let dirty_res = unsafe {
+        pipe.duplication.GetFrameDirtyRects(
+            (pipe.dirty_rects_buf.len() * std::mem::size_of::<RECT>()) as u32,
+            pipe.dirty_rects_buf.as_mut_ptr(),
+            &mut dirty_bytes_req,
+        )
+    };
+    if dirty_res.is_err() {
+        return None;
+    }
+    let dirty_count = (dirty_bytes_req as usize) / std::mem::size_of::<RECT>().max(1);
+    for r in &pipe.dirty_rects_buf[..dirty_count.min(pipe.dirty_rects_buf.len())] {
+        out.push((r.left, r.top, r.right, r.bottom));
+    }
+
+    Some(out)
+}
+
 /// Spawns the shared background capture thread feeding all active Liquid Glass windows.
-pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
+pub fn spawn_capture_thread(store: Arc<BackdropStore>, app: AppHandle) {
     thread::Builder::new()
         .name("dxgi-liquid-glass".to_string())
         .spawn(move || {
@@ -489,12 +560,28 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
             let mut last_desktop_publish = Instant::now() - Duration::from_secs(1);
             let mut last_secondary_publish = Instant::now() - Duration::from_secs(1);
             let mut desktop_dirty_pending = false;
+            let mut pending_all_windows = false;
+            let mut pending_touched_windows: HashSet<String> = HashSet::new();
             let mut empty_since: Option<Instant> = None;
 
             loop {
+                if store.is_solid_mode() {
+                    if pipeline.is_some() {
+                        pipeline = None;
+                    }
+                    store.clear_frames();
+                    desktop_dirty_pending = false;
+                    pending_all_windows = false;
+                    pending_touched_windows.clear();
+                    store.wait_for_wake(Duration::from_secs(2));
+                    continue;
+                }
+
                 if store.take_reload_requested() {
                     pipeline = None;
                     desktop_dirty_pending = false;
+                    pending_all_windows = false;
+                    pending_touched_windows.clear();
                     last_init_attempt = Instant::now() - Duration::from_secs(10);
                 }
 
@@ -504,9 +591,12 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                     if started.elapsed() >= Duration::from_secs(5) {
                         if let Some(pipe) = pipeline.as_mut() {
                             pipe.staging_cache.clear();
+                            pipe.recycled_bufs.clear();
                         }
                     }
                     desktop_dirty_pending = false;
+                    pending_all_windows = false;
+                    pending_touched_windows.clear();
                     store.wait_for_wake(Duration::from_millis(250));
                     continue;
                 }
@@ -514,7 +604,7 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
 
                 let power_saver = store.is_power_saver();
                 let min_interval = if power_saver {
-                    Duration::from_millis(50)
+                    Duration::from_millis(66)
                 } else {
                     Duration::from_millis(33)
                 };
@@ -523,6 +613,11 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                     last_init_attempt = Instant::now();
                     match init_dxgi_primary() {
                         Ok(pipe) => {
+                            if store.is_solid_mode() {
+                                drop(pipe);
+                                store.clear_frames();
+                                continue;
+                            }
                             store.set_backend_info(
                                 "DXGI Desktop Duplication",
                                 &pipe.adapter_name,
@@ -533,6 +628,9 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                             pipeline = Some(pipe);
                         }
                         Err(_) => {
+                            if store.is_solid_mode() {
+                                continue;
+                            }
                             let mon_w = unsafe { GetSystemMetrics(SM_CXSCREEN).max(1) as u32 };
                             let mon_h = unsafe { GetSystemMetrics(SM_CYSCREEN).max(1) as u32 };
                             store.set_backend_info(
@@ -548,12 +646,25 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                 if let Some(pipe) = pipeline.as_mut() {
                     pipe.staging_cache
                         .retain(|id, _| active_regions.iter().any(|(aid, _)| aid == id));
+                    pipe.recycled_bufs
+                        .retain(|id, _| active_regions.iter().any(|(aid, _)| aid == id));
+
+                    let has_dirty_region = active_regions.iter().any(|(_, r)| r.dirty);
+                    let acquire_timeout_ms =
+                        if !pipe.has_initial_frame || desktop_dirty_pending || has_dirty_region {
+                            16
+                        } else {
+                            180
+                        };
 
                     let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
                     let mut resource = None;
                     let acquire_res = unsafe {
-                        pipe.duplication
-                            .AcquireNextFrame(16, &mut frame_info, &mut resource)
+                        pipe.duplication.AcquireNextFrame(
+                            acquire_timeout_ms,
+                            &mut frame_info,
+                            &mut resource,
+                        )
                     };
 
                     let mut captured_new_desktop = false;
@@ -567,12 +678,70 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                             if has_desktop_update {
                                 if let Some(res_obj) = resource {
                                     if let Ok(acquired_tex) = res_obj.cast::<ID3D11Texture2D>() {
-                                        unsafe {
-                                            pipe.context
-                                                .CopyResource(&pipe.desktop_tex, &acquired_tex);
+                                        if !pipe.has_initial_frame {
+                                            unsafe {
+                                                pipe.context
+                                                    .CopyResource(&pipe.desktop_tex, &acquired_tex);
+                                            }
+                                            pipe.has_initial_frame = true;
+                                            pipe.desktop_tex_stale = false;
+                                            pending_all_windows = true;
+                                            captured_new_desktop = true;
+                                        } else {
+                                            let updated_rects = collect_dxgi_updated_rects(
+                                                pipe,
+                                                frame_info.TotalMetadataBufferSize,
+                                            );
+                                            match updated_rects {
+                                                None => {
+                                                    unsafe {
+                                                        pipe.context.CopyResource(
+                                                            &pipe.desktop_tex,
+                                                            &acquired_tex,
+                                                        );
+                                                    }
+                                                    pipe.desktop_tex_stale = false;
+                                                    pending_all_windows = true;
+                                                    captured_new_desktop = true;
+                                                }
+                                                Some(rects) => {
+                                                    let mut any_touched = false;
+                                                    for (window_id, region) in &active_regions {
+                                                        let (eff_region, _) =
+                                                            compute_effective_capture_rect(*region);
+                                                        if let Some(clamped) =
+                                                            clamp_region_to_monitor(
+                                                                eff_region,
+                                                                pipe.mon_x,
+                                                                pipe.mon_y,
+                                                                pipe.mon_w,
+                                                                pipe.mon_h,
+                                                            )
+                                                        {
+                                                            if region_intersects_any_rect(
+                                                                clamped, &rects,
+                                                            ) {
+                                                                any_touched = true;
+                                                                pending_touched_windows
+                                                                    .insert(window_id.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                    if any_touched {
+                                                        unsafe {
+                                                            pipe.context.CopyResource(
+                                                                &pipe.desktop_tex,
+                                                                &acquired_tex,
+                                                            );
+                                                        }
+                                                        pipe.desktop_tex_stale = false;
+                                                        captured_new_desktop = true;
+                                                    } else {
+                                                        pipe.desktop_tex_stale = true;
+                                                    }
+                                                }
+                                            }
                                         }
-                                        captured_new_desktop = true;
-                                        pipe.has_initial_frame = true;
                                     }
                                 }
                             } else if !pipe.has_initial_frame {
@@ -605,6 +774,8 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                     if should_drop_pipeline {
                         pipeline = None;
                         desktop_dirty_pending = false;
+                        pending_all_windows = false;
+                        pending_touched_windows.clear();
                         thread::sleep(Duration::from_millis(250));
                         continue;
                     }
@@ -615,10 +786,13 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                                 if let Some((w, h, luma, roi_norm, payload)) =
                                     gdi_capture_region(*region, power_saver)
                                 {
-                                    store.publish_frame_in_place(
+                                    let (seq, _) = store.publish_frame_in_place(
                                         window_id, w, h, luma, roi_norm, payload,
                                     );
                                     store.clear_dirty(window_id);
+                                    if seq > 0 {
+                                        let _ = app.emit_to(window_id, "backdrop:ready", seq);
+                                    }
                                 }
                             }
                         }
@@ -651,23 +825,53 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                                     if let Some((w, h, luma, roi_norm, payload)) =
                                         gdi_capture_region(*region, power_saver)
                                     {
-                                        store.publish_frame_in_place(
+                                        let (seq, _) = store.publish_frame_in_place(
                                             window_id, w, h, luma, roi_norm, payload,
                                         );
                                         store.clear_dirty(window_id);
+                                        if seq > 0 {
+                                            let _ = app.emit_to(window_id, "backdrop:ready", seq);
+                                        }
                                         published_any_secondary = true;
                                     }
                                 }
                                 continue;
                             }
 
-                            if should_publish_desktop || region.dirty {
+                            let touched_this_window = should_publish_desktop
+                                && (pending_all_windows
+                                    || pending_touched_windows.contains(window_id));
+
+                            if region.dirty && pipe.desktop_tex_stale && !touched_this_window {
+                                // Avoid serving stale desktop_tex when a window just moved/expanded
+                                // after off-region dirty frames were skipped.
+                                if let Some((w, h, luma, roi_norm, payload)) =
+                                    gdi_capture_region(*region, power_saver)
+                                {
+                                    let (seq, _) = store.publish_frame_in_place(
+                                        window_id, w, h, luma, roi_norm, payload,
+                                    );
+                                    store.clear_dirty(window_id);
+                                    if seq > 0 {
+                                        let _ = app.emit_to(window_id, "backdrop:ready", seq);
+                                    }
+                                }
+                                continue;
+                            }
+
+                            if touched_this_window || region.dirty {
                                 match pipe.crop_region_to_bgra(window_id, *region, power_saver) {
                                     Ok(Some((w, h, luma, roi_norm, payload))) => {
-                                        store.publish_frame_in_place(
+                                        let (seq, recycled) = store.publish_frame_in_place(
                                             window_id, w, h, luma, roi_norm, payload,
                                         );
+                                        if let Some(buf) = recycled {
+                                            pipe.recycled_bufs.insert(window_id.clone(), buf);
+                                        }
                                         store.clear_dirty(window_id);
+                                        if seq > 0 {
+                                            let _ = app.emit_to(window_id, "backdrop:ready", seq);
+                                        }
                                         if should_publish_desktop {
                                             published_any_desktop = true;
                                         }
@@ -686,10 +890,9 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                     }
                     if should_publish_desktop && (published_any_desktop || pipeline.is_some()) {
                         desktop_dirty_pending = false;
+                        pending_all_windows = false;
+                        pending_touched_windows.clear();
                         last_desktop_publish = Instant::now();
-                    }
-                    if !should_publish_desktop && !published_any_secondary {
-                        thread::sleep(Duration::from_millis(12));
                     }
                 } else {
                     // Fallback GDI BitBlt path
@@ -697,8 +900,13 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                         if let Some((w, h, luma, roi_norm, payload)) =
                             gdi_capture_region(*region, power_saver)
                         {
-                            store.publish_frame_in_place(window_id, w, h, luma, roi_norm, payload);
+                            let (seq, _) = store.publish_frame_in_place(
+                                window_id, w, h, luma, roi_norm, payload,
+                            );
                             store.clear_dirty(window_id);
+                            if seq > 0 {
+                                let _ = app.emit_to(window_id, "backdrop:ready", seq);
+                            }
                         }
                     }
                     thread::sleep(min_interval);

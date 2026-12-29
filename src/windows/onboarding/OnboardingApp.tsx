@@ -10,9 +10,9 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
   DEFAULT_OPTICS,
-  LiquidGlassCanvas,
   OPTICS_PRESETS,
   type GlassCapsule,
   type GlassOptics,
@@ -29,7 +29,9 @@ import {
 import {
   applyAccentColor,
   DEFAULT_APP_SETTINGS,
+  resolvePerformanceMode,
   type AppSettings,
+  type PerformanceMode,
 } from "../../shared/settings";
 import { ACCENT_SWATCHES } from "../settings/types";
 import "./onboarding.css";
@@ -62,6 +64,7 @@ export function OnboardingApp() {
   const [settings, setSettings] = useState<AppSettings>({ ...DEFAULT_APP_SETTINGS });
   const [optics, setOptics] = useState<GlassOptics>({ ...DEFAULT_OPTICS });
   const [finishing, setFinishing] = useState(false);
+  const [systemRamGb, setSystemRamGb] = useState<number>(0);
 
   const settingsRef = useRef<AppSettings>(settings);
   const capsulesRef = useRef<GlassCapsule[]>([
@@ -109,6 +112,12 @@ export function OnboardingApp() {
       })
       .catch(() => {});
 
+    void invoke<number>("get_system_ram_gb")
+      .then((gb) => {
+        if (!cancelled && Number.isFinite(gb) && gb > 0) setSystemRamGb(gb);
+      })
+      .catch(() => {});
+
     const unSettings = listen<AppSettings>("settings:changed", (ev) => {
       if (cancelled || !ev.payload) return;
       setSettings(ev.payload);
@@ -153,6 +162,16 @@ export function OnboardingApp() {
     [persistUpdate]
   );
 
+  const handleSelectPerfMode = useCallback(
+    (mode: PerformanceMode) => {
+      persistUpdate({
+        performanceMode: mode,
+        powerSaverMode: mode !== "full",
+      });
+    },
+    [persistUpdate]
+  );
+
   const handleComplete = useCallback(() => {
     if (finishing) return;
     setFinishing(true);
@@ -183,9 +202,10 @@ export function OnboardingApp() {
 
   return (
     <div className="onboarding-root">
-      <LiquidGlassCanvas
+      <BackdropSurface
         windowId="onboarding"
         active={true}
+        performanceMode={settings.performanceMode}
         powerSaver={settings.powerSaverMode}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}
@@ -464,6 +484,62 @@ export function OnboardingApp() {
                   <Sparkles size={20} />
                 </div>
               </div>
+
+              {systemRamGb > 0 && systemRamGb <= 8.5 && (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    padding: "9px 12px",
+                    borderRadius: 12,
+                    background: "rgba(250, 204, 21, 0.08)",
+                    border: "1px solid rgba(250, 204, 21, 0.28)",
+                    fontSize: 11,
+                    color: "#fde68a",
+                  }}
+                >
+                  <span style={{ flex: "1 1 240px", lineHeight: 1.35 }}>
+                    {t("step3.lowRamHint", { ram: Math.round(systemRamGb) })}
+                  </span>
+                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                    {(
+                      [
+                        { mode: "eco", label: "step3.useEcoBtn" },
+                        { mode: "solid", label: "step3.useSolidBtn" },
+                        { mode: "full", label: "step3.keepFullBtn" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = resolvePerformanceMode(settings) === opt.mode;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          onClick={() => handleSelectPerfMode(opt.mode)}
+                          style={{
+                            padding: "4px 9px",
+                            borderRadius: 8,
+                            border: active
+                              ? "1px solid var(--accent-border)"
+                              : "1px solid rgba(255,255,255,0.16)",
+                            background: active
+                              ? "var(--accent-soft)"
+                              : "rgba(255,255,255,0.06)",
+                            color: active ? "#fff" : "rgba(255,255,255,0.84)",
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {t(opt.label)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </>
           )}
 

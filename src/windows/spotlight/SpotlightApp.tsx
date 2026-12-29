@@ -26,8 +26,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   OPTICS_PRESETS,
   applyOpticsFromSettings,
   loadSavedOptics,
@@ -877,11 +877,12 @@ export function SpotlightApp() {
         userSelect: "none",
       }}
     >
-      <LiquidGlassCanvas
+      <BackdropSurface
         windowId="spotlight"
         active={open}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}
+        performanceMode={settings.performanceMode}
         powerSaver={settings.powerSaverMode}
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}

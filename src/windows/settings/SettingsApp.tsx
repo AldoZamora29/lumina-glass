@@ -22,8 +22,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   OPTICS_PRESETS,
   loadSavedOptics,
   saveOptics,
@@ -742,9 +742,10 @@ export function SettingsApp({
         borderRadius: isMaximized ? 0 : 10,
       }}
     >
-      <LiquidGlassCanvas
+      <BackdropSurface
         windowId="settings"
         active={true}
+        performanceMode={settings.performanceMode}
         powerSaver={settings.powerSaverMode}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}

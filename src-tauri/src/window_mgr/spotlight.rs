@@ -35,6 +35,10 @@ const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "appdata", "$recy
 static PREV_SPOTLIGHT_FG: AtomicIsize = AtomicIsize::new(0);
 static SPOTLIGHT_OPEN: AtomicBool = AtomicBool::new(false);
 
+pub fn is_spotlight_open() -> bool {
+    SPOTLIGHT_OPEN.load(Ordering::Acquire)
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SpotlightFileHit {

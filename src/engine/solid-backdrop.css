@@ -1,0 +1,44 @@
+.solid-backdrop-layer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+/* Matte Obsidian Solid aesthetic — ZERO WebGL2, ZERO backdrop-filter blur. */
+.solid-backdrop-capsule {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  background: linear-gradient(
+    180deg,
+    rgba(22, 24, 31, 0.96) 0%,
+    rgba(13, 15, 20, 0.98) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 12px 30px rgba(0, 0, 0, 0.42);
+  transform-origin: top left;
+  opacity: 0;
+  visibility: hidden;
+  will-change: auto;
+}
+
+.solid-backdrop-capsule.top-flush {
+  border-top: none;
+  box-shadow:
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 26px rgba(0, 0, 0, 0.42);
+}
+
+.solid-backdrop-capsule.bottom-flush {
+  border-bottom: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 -8px 26px rgba(0, 0, 0, 0.42);
+}

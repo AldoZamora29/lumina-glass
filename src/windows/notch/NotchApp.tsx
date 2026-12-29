@@ -11,8 +11,8 @@ import {
   type CSSProperties,
 } from "react";
 import { type BluetoothMenuStateDto } from "../../components/ConnectivitySubmenu";
+import { BackdropSurface } from "../../engine/BackdropSurface";
 import {
-  LiquidGlassCanvas,
   applyOpticsFromSettings,
   extractDominantColor,
   loadSavedOptics,
@@ -1966,19 +1966,22 @@ export function NotchApp() {
       onMouseLeave={handleMouseLeave}
       style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}
     >
-      <LiquidGlassCanvas
-        windowId="notch"
-        active={settings.notchEnabled && fullscreenCanvasActive}
-        capsulesRef={capsulesRef}
-        musicReactiveRef={musicReactiveRef}
-        musicBandsRef={musicBandsRef}
-        adaptiveTintRef={adaptiveTintRef}
-        opticsRef={opticsRef}
-        onTelemetry={setTelemetry}
-        powerSaver={settings.powerSaverMode}
-        animatingRef={animatingRef}
-        requestRenderRef={requestRenderRef}
-      />
+      {settings.notchEnabled && (
+        <BackdropSurface
+          windowId="notch"
+          active={fullscreenCanvasActive}
+          capsulesRef={capsulesRef}
+          musicReactiveRef={musicReactiveRef}
+          musicBandsRef={musicBandsRef}
+          adaptiveTintRef={adaptiveTintRef}
+          opticsRef={opticsRef}
+          onTelemetry={setTelemetry}
+          performanceMode={settings.performanceMode}
+          powerSaver={settings.powerSaverMode}
+          animatingRef={animatingRef}
+          requestRenderRef={requestRenderRef}
+        />
+      )}
 
       <NotchCompactView
         lang={lang}

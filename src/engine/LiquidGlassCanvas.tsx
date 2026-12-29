@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, type MutableRefObject } from "react";
+import type { PerformanceMode } from "../shared/settings";
+import { computeCapsulesScissorRect } from "./scissor";
 import { FULLSCREEN_VERT, KAWASE_FRAG, LIQUID_GLASS_FRAG } from "./shaders";
 
 export interface GlassCapsule {
@@ -217,6 +220,7 @@ export interface LiquidGlassCanvasProps {
   adaptiveTintRef?: MutableRefObject<[number, number, number, number]>;
   onTelemetry?: (t: FrameTelemetry) => void;
   powerSaver?: boolean;
+  performanceMode?: PerformanceMode;
   animatingRef?: MutableRefObject<boolean>;
   requestRenderRef?: MutableRefObject<(() => void) | null>;
 }
@@ -393,6 +397,7 @@ export function LiquidGlassCanvas({
   adaptiveTintRef,
   onTelemetry,
   powerSaver = false,
+  performanceMode = "full",
   animatingRef,
   requestRenderRef,
 }: LiquidGlassCanvasProps) {
@@ -417,8 +422,10 @@ export function LiquidGlassCanvas({
   adaptiveTintPropRef.current = adaptiveTintRef;
   const telemetryRef = useRef(onTelemetry);
   telemetryRef.current = onTelemetry;
-  const powerSaverRef = useRef(Boolean(powerSaver));
-  powerSaverRef.current = Boolean(powerSaver);
+  const powerSaverRef = useRef(Boolean(powerSaver) || performanceMode === "eco");
+  powerSaverRef.current = Boolean(powerSaver) || performanceMode === "eco";
+  const perfModeRef = useRef<PerformanceMode>(performanceMode);
+  perfModeRef.current = performanceMode;
   const animatingPropRef = useRef<MutableRefObject<boolean> | undefined>(animatingRef);
   animatingPropRef.current = animatingRef;
   const wakeLoopRef = useRef<(() => void) | null>(null);
@@ -430,7 +437,7 @@ export function LiquidGlassCanvas({
 
   useEffect(() => {
     powerSaverChangedRef.current?.();
-  }, [powerSaver]);
+  }, [powerSaver, performanceMode]);
 
   useEffect(() => {
     if (!requestRenderRef) return;
@@ -804,16 +811,17 @@ export function LiquidGlassCanvas({
 
     const schedulePoll = () => {
       if (disposed || contextLost || !res || pollTimerId !== 0 || rafId !== 0) return;
-      if (!activeRef.current) return;
-      const delay = powerSaverRef.current ? 85 : 45;
+      if (!activeRef.current || hasFrame) return;
+      // Cold-start fallback only: once the first frame arrives, updates are strictly push-driven
+      // via `backdrop:ready` (0 IPC calls/sec when idle).
       pollTimerId = window.setTimeout(() => {
         pollTimerId = 0;
-        if (disposed || contextLost || !res || !activeRef.current) return;
+        if (disposed || contextLost || !res || !activeRef.current || hasFrame) return;
         fetchFrameIfIdle();
-        if (rafId === 0) {
+        if (rafId === 0 && !hasFrame) {
           schedulePoll();
         }
-      }, delay);
+      }, 1500);
     };
 
     const fetchFrameIfIdle = () => {
@@ -923,7 +931,8 @@ export function LiquidGlassCanvas({
       }
       cancelReleaseVramTimer();
 
-      const dpr = window.devicePixelRatio || 1;
+      const rawDpr = window.devicePixelRatio || 1;
+      const dpr = perfModeRef.current === "eco" ? Math.min(rawDpr, 1.0) : rawDpr;
       const cssW = window.innerWidth;
       const cssH = window.innerHeight;
       const physW = Math.max(1, Math.round(cssW * dpr));
@@ -987,6 +996,7 @@ export function LiquidGlassCanvas({
         }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.disable(gl.SCISSOR_TEST);
         gl.viewport(0, 0, physW, physH);
         gl.clearColor(0, 0, 0, 0);
         gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1069,7 +1079,27 @@ export function LiquidGlassCanvas({
           const [tr, tg, tb] = hexToRgb01(optics.tintHex ?? DEFAULT_OPTICS.tintHex);
           gl.uniform3f(res.gTintColor, tr, tg, tb);
 
+          const scissor = computeCapsulesScissorRect(
+            caps,
+            count,
+            physW,
+            physH,
+            dpr,
+            b,
+            m,
+            optics.smoothK
+          );
+          const useScissor =
+            scissor !== null &&
+            (scissor.x > 0 || scissor.y > 0 || scissor.w < physW || scissor.h < physH);
+          if (useScissor && scissor) {
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(scissor.x, scissor.y, scissor.w, scissor.h);
+          }
           gl.drawArrays(gl.TRIANGLES, 0, 3);
+          if (useScissor) {
+            gl.disable(gl.SCISSOR_TEST);
+          }
 
           if (hasFrame && !overlayReadyMarked) {
             overlayReadyMarked = true;
@@ -1086,7 +1116,7 @@ export function LiquidGlassCanvas({
       if (isAnimating || needsDraw) {
         cancelPollTimer();
         scheduleNext();
-      } else if (activeRef.current) {
+      } else if (activeRef.current && !hasFrame) {
         schedulePoll();
       }
     };
@@ -1158,6 +1188,14 @@ export function LiquidGlassCanvas({
     canvas.addEventListener("webglcontextrestored", onContextRestored);
     window.addEventListener("resize", onResize);
 
+    const unlistenBackdropReady = listen<number>("backdrop:ready", (ev) => {
+      if (disposed || contextLost || !res || !activeRef.current) return;
+      const incomingSeq = typeof ev.payload === "number" ? ev.payload : 0;
+      if (incomingSeq <= lastSeq && hasFrame) return;
+      needsFetchImmediate = true;
+      fetchFrameIfIdle();
+    });
+
     if (res && !contextLost && (activeRef.current || capsulesRef.current.length > 0)) {
       scheduleNext();
     }
@@ -1186,9 +1224,12 @@ export function LiquidGlassCanvas({
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       window.removeEventListener("resize", onResize);
+      void unlistenBackdropReady.then((f) => f()).catch(() => {});
       if (!gl.isContextLost()) {
         disposeResources(res);
       }
+      canvas.width = 0;
+      canvas.height = 0;
       res = null;
     };
   }, [windowId, capsulesRef, opticsRef]);

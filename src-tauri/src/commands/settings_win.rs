@@ -131,7 +131,9 @@ pub(crate) fn apply_app_settings_update(
         hide_spotlight_window(app, &state.backdrop);
     }
     let game_mode_paused = saved.auto_game_mode_enabled && state.interaction.is_fullscreen();
-    let reactive_on = saved.music_reactive_glass && !game_mode_paused;
+    let is_eco_or_solid = saved.performance_mode != "full";
+    let is_solid = saved.performance_mode == "solid";
+    let reactive_on = saved.music_reactive_glass && !game_mode_paused && !is_eco_or_solid;
     state
         .music_reactive_enabled
         .store(reactive_on, Ordering::Release);
@@ -143,8 +145,9 @@ pub(crate) fn apply_app_settings_update(
         saved.notch_handle_notifications,
         saved.notch_suppress_windows_toasts,
     );
+    state.backdrop.set_solid_mode(is_solid);
     apply_power_saver_mode(
-        saved.power_saver_mode,
+        is_eco_or_solid,
         &state.backdrop,
         &state.brightness,
         &state.metrics,

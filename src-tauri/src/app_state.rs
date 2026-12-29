@@ -1,5 +1,5 @@
 use crate::dock::taskbar::TaskbarGuard;
-use crate::dock::win_key::WinKeyHook;
+use crate::dock::win_key::{InputLangOsdEvent, WinKeyHook};
 use crate::dock::{DockController, PinnedApp};
 use crate::glass::BackdropStore;
 use crate::system::audio::{AudioController, AudioReactiveSample};
@@ -25,6 +25,7 @@ use crate::window_mgr::appbar::{
     compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard,
 };
 use crate::window_mgr::edge_watcher::InteractionState;
+use crate::window_mgr::ephemeral::EphemeralWindowReaper;
 use crate::window_mgr::overlay::{
     cloak_and_hide_all_windows, get_primary_monitor_rect, set_window_capture_excluded,
 };
@@ -222,6 +223,8 @@ pub struct AppState {
     pub updater: Arc<UpdateManager>,
     pub usb_devices: Arc<UsbDevicesController>,
     pub virtual_desktops: Arc<VirtualDesktopController>,
+    pub ephemeral_reaper: Arc<EphemeralWindowReaper>,
+    pub pending_lang_osd: Arc<Mutex<Option<InputLangOsdEvent>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,6 +363,7 @@ pub(crate) fn perform_graceful_shutdown(app: &tauri::AppHandle, state: &AppState
     state.connectivity.shutdown();
     state.usb_devices.shutdown();
     state.virtual_desktops.shutdown();
+    state.ephemeral_reaper.shutdown();
     state.win_key.shutdown();
     state.taskbar.force_restore_now();
 }
