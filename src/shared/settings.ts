@@ -43,6 +43,7 @@ export interface AppSettings {
   animationSpeed: number;
   accentColor: string;
   mediaArtBgOpacity: number;
+  musicReactiveGlass: boolean;
   glassOptics?: GlassOptics | null;
   dockSchemaVersion?: number;
 }
@@ -90,6 +91,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   animationSpeed: 1.0,
   accentColor: "#38bdf8",
   mediaArtBgOpacity: 0.25,
+  musicReactiveGlass: true,
   glassOptics: null,
 };
 

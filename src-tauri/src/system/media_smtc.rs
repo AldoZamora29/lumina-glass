@@ -535,6 +535,33 @@ impl Drop for SessionSubscription {
     }
 }
 
+pub(crate) fn is_ignored_smtc_source(raw_aumid: &str) -> bool {
+    let lower = raw_aumid.to_ascii_lowercase();
+    [
+        "screensketch",
+        "screenclippinghost",
+        "shellexperiencehost",
+        "immersivecontrolpanel",
+        "lockapp",
+        "searchhost",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+pub(crate) fn should_hold_prev_during_track_switch(prev: &MediaState, next: &MediaState) -> bool {
+    let prev_valid = prev.has_session && (prev.is_playing || !prev.title.trim().is_empty());
+    let next_empty = !next.has_session || (!next.is_playing && next.title.trim().is_empty());
+    prev_valid && next_empty
+}
+
+fn session_aumid(session: &GlobalSystemMediaTransportControlsSession) -> String {
+    session
+        .SourceAppUserModelId()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default()
+}
+
 fn session_is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bool {
     session
         .GetPlaybackInfo()
@@ -546,7 +573,10 @@ fn session_is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bo
 fn pick_best_session(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
-    let current = manager.GetCurrentSession().ok();
+    let current = manager
+        .GetCurrentSession()
+        .ok()
+        .filter(|s| !is_ignored_smtc_source(&session_aumid(s)));
     if let Some(ref cur) = current {
         if session_is_playing(cur) {
             return current;
@@ -557,7 +587,7 @@ fn pick_best_session(
         let count = sessions.Size().unwrap_or(0);
         for i in 0..count {
             if let Ok(s) = sessions.GetAt(i) {
-                if session_is_playing(&s) {
+                if !is_ignored_smtc_source(&session_aumid(&s)) && session_is_playing(&s) {
                     return Some(s);
                 }
             }
@@ -567,7 +597,9 @@ fn pick_best_session(
         }
         for i in 0..count {
             if let Ok(s) = sessions.GetAt(i) {
-                return Some(s);
+                if !is_ignored_smtc_source(&session_aumid(&s)) {
+                    return Some(s);
+                }
             }
         }
     }
@@ -628,10 +660,10 @@ fn read_session_state_from_session(
     seek_hold: &mut Option<OptimisticSeekHold>,
     force_thumb_refresh: bool,
 ) -> MediaState {
-    let raw_aumid = session
-        .SourceAppUserModelId()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
+    let raw_aumid = session_aumid(session);
+    if is_ignored_smtc_source(&raw_aumid) {
+        return MediaState::default();
+    }
     let source_app = pretty_source_app(&raw_aumid);
 
     let props_opt = session
@@ -669,6 +701,10 @@ fn read_session_state_from_session(
         }
         Err(_) => (false, 1.0, false),
     };
+
+    if !is_playing && title.trim().is_empty() && artist.trim().is_empty() {
+        return MediaState::default();
+    }
 
     let (raw_anchor_pos, duration_sec, last_updated_ticks) = match session.GetTimelineProperties() {
         Ok(tl) => {
@@ -813,6 +849,7 @@ impl MediaController {
                 let mut thumb_cache: Option<ThumbCache> = None;
                 let mut synth_anchor: Option<SyntheticAnchor> = None;
                 let mut seek_hold: Option<OptimisticSeekHold> = None;
+                let mut track_switch_hold_until: Option<Instant> = None;
                 let mut prev_state = MediaState::default();
 
                 let ensure_manager = |mgr_sub: &mut Option<ManagerSubscription>| {
@@ -835,6 +872,7 @@ impl MediaController {
                         &mut thumb_cache,
                         &mut synth_anchor,
                         &mut seek_hold,
+                        &mut track_switch_hold_until,
                         &latest_worker,
                         &mut prev_state,
                         on_change.as_deref(),
@@ -868,6 +906,7 @@ impl MediaController {
                                                     &mut thumb_cache,
                                                     &mut synth_anchor,
                                                     &mut seek_hold,
+                                                    &mut track_switch_hold_until,
                                                     &latest_worker,
                                                     &mut prev_state,
                                                     on_change.as_deref(),
@@ -883,6 +922,7 @@ impl MediaController {
                                             &mut thumb_cache,
                                             &mut synth_anchor,
                                             &mut seek_hold,
+                                            &mut track_switch_hold_until,
                                             &latest_worker,
                                             &mut prev_state,
                                             on_change.as_deref(),
@@ -899,6 +939,7 @@ impl MediaController {
                                         &mut thumb_cache,
                                         &mut synth_anchor,
                                         &mut seek_hold,
+                                        &mut track_switch_hold_until,
                                         &latest_worker,
                                         &mut prev_state,
                                         on_change.as_deref(),
@@ -916,6 +957,7 @@ impl MediaController {
                                     &mut thumb_cache,
                                     &mut synth_anchor,
                                     &mut seek_hold,
+                                    &mut track_switch_hold_until,
                                     &latest_worker,
                                     &mut prev_state,
                                     on_change.as_deref(),
@@ -945,6 +987,7 @@ impl MediaController {
         thumb_cache: &mut Option<ThumbCache>,
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
+        track_switch_hold_until: &mut Option<Instant>,
         latest_worker: &RwLock<MediaState>,
         prev_state: &mut MediaState,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
@@ -964,6 +1007,7 @@ impl MediaController {
                     thumb_cache,
                     synth_anchor,
                     seek_hold,
+                    track_switch_hold_until,
                     latest_worker,
                     prev_state,
                     on_change,
@@ -973,6 +1017,12 @@ impl MediaController {
             }
             MediaCmd::Next(reply) => {
                 *seek_hold = None;
+                if prev_state.has_session
+                    && (prev_state.is_playing || !prev_state.title.trim().is_empty())
+                {
+                    *track_switch_hold_until =
+                        Some(Instant::now() + Duration::from_millis(1100));
+                }
                 let res = Self::exec_on_session(mgr_opt, |s| {
                     let _ = s.TrySkipNextAsync()?.get()?;
                     Ok(())
@@ -985,6 +1035,7 @@ impl MediaController {
                     thumb_cache,
                     synth_anchor,
                     seek_hold,
+                    track_switch_hold_until,
                     latest_worker,
                     prev_state,
                     on_change,
@@ -994,6 +1045,12 @@ impl MediaController {
             }
             MediaCmd::Prev(reply) => {
                 *seek_hold = None;
+                if prev_state.has_session
+                    && (prev_state.is_playing || !prev_state.title.trim().is_empty())
+                {
+                    *track_switch_hold_until =
+                        Some(Instant::now() + Duration::from_millis(1100));
+                }
                 let res = Self::exec_on_session(mgr_opt, |s| {
                     let _ = s.TrySkipPreviousAsync()?.get()?;
                     Ok(())
@@ -1006,6 +1063,7 @@ impl MediaController {
                     thumb_cache,
                     synth_anchor,
                     seek_hold,
+                    track_switch_hold_until,
                     latest_worker,
                     prev_state,
                     on_change,
@@ -1046,6 +1104,7 @@ impl MediaController {
                     thumb_cache,
                     synth_anchor,
                     seek_hold,
+                    track_switch_hold_until,
                     latest_worker,
                     prev_state,
                     on_change,
@@ -1079,6 +1138,7 @@ impl MediaController {
         thumb_cache: &mut Option<ThumbCache>,
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
+        track_switch_hold_until: &mut Option<Instant>,
         latest: &RwLock<MediaState>,
         prev_state: &mut MediaState,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
@@ -1092,6 +1152,7 @@ impl MediaController {
                 thumb_cache,
                 synth_anchor,
                 seek_hold,
+                track_switch_hold_until,
                 latest,
                 prev_state,
                 on_change,
@@ -1109,19 +1170,17 @@ impl MediaController {
         thumb_cache: &mut Option<ThumbCache>,
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
+        track_switch_hold_until: &mut Option<Instant>,
         latest: &RwLock<MediaState>,
         prev_state: &mut MediaState,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
         force_thumb_refresh: bool,
     ) -> MediaState {
         let best = pick_best_session(manager);
-        let st = match best {
+        let raw_st = match best {
             Some(session) => {
                 let raw_ptr = session.as_raw() as usize;
-                let aumid = session
-                    .SourceAppUserModelId()
-                    .map(|s| s.to_string_lossy())
-                    .unwrap_or_default();
+                let aumid = session_aumid(&session);
                 let needs_resub = match sess_sub.as_ref() {
                     Some(sub) => sub.raw_ptr != raw_ptr || sub.aumid != aumid,
                     None => true,
@@ -1139,11 +1198,31 @@ impl MediaController {
             }
             None => {
                 *sess_sub = None;
+                MediaState::default()
+            }
+        };
+
+        let now = Instant::now();
+        let st = if should_hold_prev_during_track_switch(prev_state, &raw_st) {
+            let until = *track_switch_hold_until
+                .get_or_insert_with(|| now + Duration::from_millis(1100));
+            if now < until {
+                prev_state.clone()
+            } else {
+                *track_switch_hold_until = None;
                 *thumb_cache = None;
                 *synth_anchor = None;
                 *seek_hold = None;
-                MediaState::default()
+                raw_st
             }
+        } else {
+            *track_switch_hold_until = None;
+            if !raw_st.has_session {
+                *thumb_cache = None;
+                *synth_anchor = None;
+                *seek_hold = None;
+            }
+            raw_st
         };
 
         if states_meaningfully_different(&st, prev_state) {
@@ -1407,5 +1486,56 @@ mod tests {
         let data_url = normalize_thumbnail_bytes(&png_bytes, "image/png").unwrap();
         assert!(data_url.starts_with("data:image/jpeg;base64,"));
         assert!(data_url.len() < 16_000);
+    }
+
+    #[test]
+    fn ignored_smtc_sources_filter_system_utilities_only() {
+        assert!(is_ignored_smtc_source("Microsoft.ScreenSketch_8wekyb3d8bbwe!App"));
+        assert!(is_ignored_smtc_source("Microsoft.ScreenSketch"));
+        assert!(is_ignored_smtc_source("Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy!App"));
+        assert!(is_ignored_smtc_source("screenclippinghost.exe"));
+        assert!(is_ignored_smtc_source("LockApp.exe"));
+        assert!(is_ignored_smtc_source("SearchHost.exe"));
+        assert!(is_ignored_smtc_source("ImmersiveControlPanel"));
+
+        assert!(!is_ignored_smtc_source("Spotify.exe"));
+        assert!(!is_ignored_smtc_source("msedge.exe"));
+        assert!(!is_ignored_smtc_source("Google.Chrome"));
+        assert!(!is_ignored_smtc_source("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"));
+    }
+
+    #[test]
+    fn track_switch_hold_retains_prev_on_transient_empty_only() {
+        let playing = MediaState {
+            has_session: true,
+            title: "Track One".to_string(),
+            is_playing: true,
+            ..Default::default()
+        };
+        let paused_titled = MediaState {
+            has_session: true,
+            title: "Track One".to_string(),
+            is_playing: false,
+            ..Default::default()
+        };
+        let empty_blip = MediaState::default();
+        let blank_paused = MediaState {
+            has_session: true,
+            title: "   ".to_string(),
+            is_playing: false,
+            ..Default::default()
+        };
+        let next_track = MediaState {
+            has_session: true,
+            title: "Track Two".to_string(),
+            is_playing: true,
+            ..Default::default()
+        };
+
+        assert!(should_hold_prev_during_track_switch(&playing, &empty_blip));
+        assert!(should_hold_prev_during_track_switch(&playing, &blank_paused));
+        assert!(should_hold_prev_during_track_switch(&paused_titled, &empty_blip));
+        assert!(!should_hold_prev_during_track_switch(&playing, &next_track));
+        assert!(!should_hold_prev_during_track_switch(&empty_blip, &empty_blip));
     }
 }

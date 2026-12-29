@@ -28,7 +28,16 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   DEFAULT_OPTICS,
   LiquidGlassCanvas,
@@ -59,26 +68,35 @@ function parseOrigin(origin?: string | null): SettingsOrigin {
 
 function getOriginCapsule(origin: SettingsOrigin, w: number, h: number): GlassCapsule {
   if (origin === "notch") {
-    return { x: (w - 280) / 2, y: 0, w: 280, h: 64, radius: 24 };
+    return { x: (w - 190) / 2, y: 6, w: 190, h: 42, radius: 22 };
   }
   if (origin === "dock") {
-    return { x: (w - 360) / 2, y: h - 72, w: 360, h: 72, radius: 26 };
+    return { x: (w - 220) / 2, y: h - 52, w: 220, h: 46, radius: 22 };
   }
-  return { x: w * 0.08, y: h * 0.08, w: w * 0.84, h: h * 0.84, radius: 14 };
+  return { x: (w - 260) / 2, y: (h - 180) / 2, w: 260, h: 180, radius: 28 };
 }
 
-function applyShellEmergeStyle(el: HTMLDivElement | null, origin: SettingsOrigin, p: number) {
+function applyShellEmergeStyle(
+  el: HTMLDivElement | null,
+  origin: SettingsOrigin,
+  pW: number,
+  pY: number,
+  contentAlpha: number
+) {
   if (!el) return;
-  const clamped = Math.max(0, Math.min(1, p));
-  const scaleX = 0.86 + 0.14 * clamped;
-  const scaleY = origin === "center" ? 0.94 + 0.06 * clamped : 0.76 + 0.24 * clamped;
+  const cW = Math.max(0, Math.min(1, pW));
+  const cY = Math.max(0, Math.min(1, pY));
+  const overW = pW > 1 ? Math.min(0.015, (pW - 1) * 0.65) : 0;
+  const overY = pY > 1 ? Math.min(0.015, (pY - 1) * 0.65) : 0;
+  const scaleX = (origin === "center" ? 0.84 + 0.16 * cW : 0.74 + 0.26 * cW) + overW;
+  const scaleY = (origin === "center" ? 0.88 + 0.12 * cY : 0.66 + 0.34 * cY) + overY;
   const translateY =
-    origin === "notch" ? (1 - clamped) * -18 : origin === "dock" ? (1 - clamped) * 18 : 0;
+    origin === "notch" ? (1 - cY) * -20 : origin === "dock" ? (1 - cY) * 20 : 0;
   el.style.transformOrigin =
     origin === "notch" ? "50% 0%" : origin === "dock" ? "50% 100%" : "50% 50%";
   el.style.willChange = "transform, opacity";
   el.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`;
-  el.style.opacity = Math.min(1, clamped * 1.25).toFixed(3);
+  el.style.opacity = Math.max(0, Math.min(1, contentAlpha)).toFixed(3);
 }
 
 interface BrightnessProbe {
@@ -195,9 +213,11 @@ export function SettingsApp({
   const originRef = useRef<SettingsOrigin>(parsedInitialOrigin);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const emergeRef = useRef({
-    p: startsFromEdge ? 0 : 1,
-    v: 0,
-    target: 1,
+    pW: startsFromEdge ? 0 : 1,
+    vW: 0,
+    pY: startsFromEdge ? 0 : 1,
+    vY: 0,
+    contentAlpha: startsFromEdge ? 0 : 1,
     active: false,
   });
   const emergeRafRef = useRef<number>(0);
@@ -250,8 +270,14 @@ export function SettingsApp({
   }, []);
 
   useLayoutEffect(() => {
-    if (emergeRef.current.p < 1 && !emergeRef.current.active) {
-      applyShellEmergeStyle(shellRef.current, originRef.current, emergeRef.current.p);
+    if (Math.min(emergeRef.current.pW, emergeRef.current.pY) < 1 && !emergeRef.current.active) {
+      applyShellEmergeStyle(
+        shellRef.current,
+        originRef.current,
+        emergeRef.current.pW,
+        emergeRef.current.pY,
+        emergeRef.current.contentAlpha
+      );
     }
   }, []);
 
@@ -269,45 +295,103 @@ export function SettingsApp({
     }
 
     const origin = originRef.current;
-    emergeRef.current = { p: startP, v: 0, target: 1, active: true };
+    const clampedStart = Math.max(0, Math.min(1, startP));
+    const kickV = clampedStart < 1;
+    const initialAlpha =
+      clampedStart >= 1
+        ? 1
+        : clampedStart > 0.34
+        ? Math.min(1, (clampedStart - 0.34) / 0.45)
+        : 0;
+    emergeRef.current = {
+      pW: clampedStart,
+      vW: kickV ? 1.8 : 0,
+      pY: clampedStart,
+      vY: kickV ? 3.6 : 0,
+      contentAlpha: initialAlpha,
+      active: true,
+    };
     animatingRef.current = true;
 
-    const applyFrame = (pVal: number) => {
+    const applyFrame = (pW: number, pY: number, contentAlpha: number) => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const targetR = isMaximizedRef.current ? 0 : 10;
       const from = getOriginCapsule(origin, w, h);
-      const t = Math.max(0, Math.min(1, pVal));
+      const tW = Math.max(0, Math.min(1, pW));
+      const tY = Math.max(0, Math.min(1, pY));
+      const rawX = from.x + (0 - from.x) * tW;
+      const rawW = from.w + (w - from.w) * tW;
+      const rawY = from.y + (0 - from.y) * tY;
+      const rawH = from.h + (h - from.h) * tY;
+      const capX = Math.max(0, Math.min(w, rawX));
+      const capY = Math.max(0, Math.min(h, rawY));
+      const capW = Math.max(0, Math.min(w - capX, rawW));
+      const capH = Math.max(0, Math.min(h - capY, rawH));
+      const tR = Math.min(tW, tY);
       capsulesRef.current = [
         {
-          x: from.x + (0 - from.x) * t,
-          y: from.y + (0 - from.y) * t,
-          w: from.w + (w - from.w) * t,
-          h: from.h + (h - from.h) * t,
-          radius: from.radius + (targetR - from.radius) * t,
+          x: capX,
+          y: capY,
+          w: capW,
+          h: capH,
+          radius: from.radius + (targetR - from.radius) * tR,
         },
       ];
-      applyShellEmergeStyle(shellRef.current, origin, pVal);
+      applyShellEmergeStyle(shellRef.current, origin, pW, pY, contentAlpha);
       requestRenderRef.current?.();
     };
 
-    applyFrame(startP);
+    applyFrame(clampedStart, clampedStart, initialAlpha);
 
     let lastMs = performance.now();
-    const stiffness = 300;
-    const damping = 32;
+    const yStiff = 360;
+    const yDamp = 20;
+    const wStiff = 310;
+    const wDamp = 19;
 
     const step = (nowMs: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
 
-      const cur = emergeRef.current;
-      const force = (cur.target - cur.p) * stiffness;
-      const nextV = (cur.v + force * dt) * Math.max(0, 1 - damping * dt);
-      const nextP = cur.p + nextV * dt;
+      const subSteps = Math.max(1, Math.ceil(dt / 0.004));
+      const hStep = dt / subSteps;
+      const yDampFactor = Math.exp(-yDamp * hStep);
+      const wDampFactor = Math.exp(-wDamp * hStep);
 
-      if (Math.abs(cur.target - nextP) < 0.002 && Math.abs(nextV) < 0.02) {
-        emergeRef.current = { p: 1, v: 0, target: 1, active: false };
+      const cur = emergeRef.current;
+      for (let i = 0; i < subSteps; i++) {
+        cur.vY = (cur.vY + (1 - cur.pY) * yStiff * hStep) * yDampFactor;
+        cur.pY += cur.vY * hStep;
+        cur.vW = (cur.vW + (1 - cur.pW) * wStiff * hStep) * wDampFactor;
+        cur.pW += cur.vW * hStep;
+      }
+
+      const minP = Math.min(cur.pW, cur.pY);
+      if (minP > 0.34) {
+        const targetAlpha = Math.min(1, (minP - 0.34) / 0.45);
+        const nextAlpha =
+          cur.contentAlpha + (targetAlpha - cur.contentAlpha) * Math.min(1, dt * 16);
+        cur.contentAlpha = targetAlpha >= 0.999 && nextAlpha > 0.99 ? 1 : Math.min(1, nextAlpha);
+      } else {
+        cur.contentAlpha = 0;
+      }
+
+      if (
+        Math.abs(1 - cur.pW) < 0.002 &&
+        Math.abs(1 - cur.pY) < 0.002 &&
+        Math.abs(cur.vW) < 0.02 &&
+        Math.abs(cur.vY) < 0.02 &&
+        cur.contentAlpha >= 0.999
+      ) {
+        emergeRef.current = {
+          pW: 1,
+          vW: 0,
+          pY: 1,
+          vY: 0,
+          contentAlpha: 1,
+          active: false,
+        };
         capsulesRef.current = [
           {
             x: 0,
@@ -328,9 +412,7 @@ export function SettingsApp({
         return;
       }
 
-      cur.p = nextP;
-      cur.v = nextV;
-      applyFrame(nextP);
+      applyFrame(cur.pW, cur.pY, cur.contentAlpha);
       emergeRafRef.current = requestAnimationFrame(step);
     };
 
@@ -345,7 +427,7 @@ export function SettingsApp({
         .then((maxed) => {
           setIsMaximized(maxed);
           isMaximizedRef.current = maxed;
-          if (emergeRef.current.p >= 1 && !emergeRef.current.active) {
+          if (emergeRef.current.pW >= 1 && emergeRef.current.pY >= 1 && !emergeRef.current.active) {
             capsulesRef.current = [
               {
                 x: 0,
@@ -363,7 +445,7 @@ export function SettingsApp({
           requestRenderRef.current?.();
         })
         .catch(() => {
-          if (emergeRef.current.p >= 1 && !emergeRef.current.active) {
+          if (emergeRef.current.pW >= 1 && emergeRef.current.pY >= 1 && !emergeRef.current.active) {
             capsulesRef.current = [
               {
                 x: 0,
@@ -384,11 +466,12 @@ export function SettingsApp({
     syncGlassBounds();
     window.addEventListener("resize", syncGlassBounds);
 
-    if (emergeRef.current.p < 1) {
+    if (Math.min(emergeRef.current.pW, emergeRef.current.pY) < 1) {
       emergeFallbackTimerRef.current = window.setTimeout(() => {
         emergeFallbackTimerRef.current = null;
-        if (!emergeRef.current.active && emergeRef.current.p < 1) {
-          startEmergeSpring(emergeRef.current.p, originRef.current);
+        const curMin = Math.min(emergeRef.current.pW, emergeRef.current.pY);
+        if (!emergeRef.current.active && curMin < 1) {
+          startEmergeSpring(curMin, originRef.current);
         }
       }, 3000);
     }
@@ -399,11 +482,8 @@ export function SettingsApp({
         rawOrigin === "notch" || rawOrigin === "dock" || rawOrigin === "center"
           ? rawOrigin
           : originRef.current;
-      const startP = emergeRef.current.active
-        ? emergeRef.current.p
-        : emergeRef.current.p >= 0.95
-        ? 0.78
-        : 0;
+      const curMin = Math.min(emergeRef.current.pW, emergeRef.current.pY);
+      const startP = emergeRef.current.active ? curMin : curMin >= 0.95 ? 0.78 : 0;
       startEmergeSpring(startP, nextOrigin);
     });
 
@@ -671,8 +751,7 @@ export function SettingsApp({
           position: "relative",
           zIndex: 1,
           borderRadius: isMaximized ? 0 : 10,
-          background:
-            "radial-gradient(circle at 12% 10%, var(--accent-soft), transparent 42%), radial-gradient(circle at 88% 85%, rgba(168, 85, 247, 0.12), transparent 45%), rgba(13, 16, 24, 0.38)",
+          background: "transparent",
         }}
       >
       {/* Custom Draggable Title Bar */}
@@ -681,8 +760,8 @@ export function SettingsApp({
           <span
             className="settings-brand-dot"
             style={{
-              background: settings.accentColor,
-              boxShadow: `0 0 12px ${settings.accentColor}`,
+              background: "rgba(255, 255, 255, 0.85)",
+              boxShadow: "0 0 10px rgba(255, 255, 255, 0.45)",
               pointerEvents: "none",
             }}
           />
@@ -853,6 +932,7 @@ export function SettingsApp({
                           ...settingsRef.current,
                           accentColor: DEFAULT_APP_SETTINGS.accentColor,
                           mediaArtBgOpacity: DEFAULT_APP_SETTINGS.mediaArtBgOpacity,
+                          musicReactiveGlass: DEFAULT_APP_SETTINGS.musicReactiveGlass,
                           glassOptics: resetOptics,
                         },
                         true
@@ -1025,6 +1105,14 @@ export function SettingsApp({
                     digits={0}
                     suffix="%"
                     onChange={(v) => setField("mediaArtBgOpacity", Math.round(v) / 100)}
+                  />
+                </div>
+                <div className="settings-toggle-list" style={{ marginTop: 12 }}>
+                  <SettingToggle
+                    label="Liquid Glass reactivo a la música"
+                    desc="Deforma orgánicamente el cristal líquido del Dock y del Notch al ritmo del audio del sistema."
+                    checked={settings.musicReactiveGlass}
+                    onChange={(v) => setField("musicReactiveGlass", v)}
                   />
                 </div>
               </div>
@@ -2255,6 +2343,7 @@ function SettingSlider({
   disabled?: boolean;
   onChange: (v: number) => void;
 }) {
+  const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
   return (
     <label
       style={{
@@ -2282,6 +2371,7 @@ function SettingSlider({
         step={step}
         value={value}
         disabled={disabled}
+        style={{ "--range-pct": `${pct}%` } as CSSProperties}
         onChange={(e) => onChange(parseFloat(e.target.value))}
       />
       {hint && <span style={{ fontSize: 10, color: "rgba(255,255,255,0.48)" }}>{hint}</span>}

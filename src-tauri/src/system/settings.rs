@@ -110,6 +110,7 @@ pub struct AppSettings {
     pub dock_schema_version: u32,
     pub capture_mode: bool,
     pub power_saver_mode: bool,
+    pub music_reactive_glass: bool,
     pub glass_optics: Option<GlassOpticsDto>,
 }
 
@@ -159,6 +160,7 @@ impl Default for AppSettings {
             dock_schema_version: 3,
             capture_mode: false,
             power_saver_mode: false,
+            music_reactive_glass: true,
             glass_optics: None,
         }
     }
@@ -423,6 +425,7 @@ mod tests {
             dock_schema_version: 3,
             capture_mode: false,
             power_saver_mode: false,
+            music_reactive_glass: true,
             glass_optics: Some(GlassOpticsDto {
                 blur: 9.0,
                 refraction: -1.0,
@@ -605,5 +608,23 @@ mod tests {
             ..Default::default()
         });
         assert!((nan.media_art_bg_opacity - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn music_reactive_glass_defaults_true_and_roundtrips_false() {
+        let defaults = AppSettings::default();
+        assert!(defaults.music_reactive_glass);
+
+        let from_empty: AppSettings =
+            serde_json::from_str("{}").expect("empty JSON should deserialize with defaults");
+        assert!(from_empty.music_reactive_glass);
+
+        let disabled = AppSettings {
+            music_reactive_glass: false,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&disabled).expect("serialize settings");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert!(!parsed.music_reactive_glass);
     }
 }

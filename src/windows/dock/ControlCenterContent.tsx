@@ -666,28 +666,47 @@ export function ControlCenterContent({
               )}
             </div>
             <div style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  fontSize: 12,
-                  fontWeight: 650,
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {media.hasSession ? media.title || media.sourceApp : "Sin reproducción"}
-              </div>
-              <div
-                style={{
-                  fontSize: 10.5,
-                  color: "rgba(255,255,255,0.65)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {media.hasSession ? media.artist || media.sourceApp : "Música"}
-              </div>
+              {(() => {
+                const cleanSource =
+                  media.sourceApp && !/screensketch/i.test(media.sourceApp) ? media.sourceApp : "";
+                const hasRealMedia =
+                  media.hasSession &&
+                  (Boolean(media.title.trim()) ||
+                    Boolean(media.artist.trim()) ||
+                    (media.isPlaying && Boolean(cleanSource)));
+                const displayTitle = hasRealMedia
+                  ? media.title.trim() || cleanSource || "Reproduciendo"
+                  : "Sin reproducción";
+                const displayArtist = hasRealMedia
+                  ? media.artist.trim() || (media.title.trim() ? cleanSource : "")
+                  : "Música";
+                return (
+                  <>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 650,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {displayTitle}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10.5,
+                        color: "rgba(255,255,255,0.65)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {displayArtist}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
           </div>
 
@@ -1196,10 +1215,11 @@ export function ControlCenterContent({
           VOLUMEN POR APP
         </div>
         <div
-          className="glass-scroll"
+          className="glass-scroll-hidden"
           style={{
             flex: 1,
             minHeight: 0,
+            overflowX: "hidden",
             display: "flex",
             flexDirection: "column",
             gap: 6,
@@ -1226,8 +1246,9 @@ export function ControlCenterContent({
                     display: "flex",
                     alignItems: "center",
                     gap: 8,
-                    padding: "2px 4px",
-                    margin: "0 -4px",
+                    padding: "2px 2px",
+                    width: "100%",
+                    minWidth: 0,
                     borderRadius: 8,
                     background: isRowHovered ? "rgba(255, 255, 255, 0.065)" : "transparent",
                     transition: "background 140ms ease",
@@ -1249,50 +1270,51 @@ export function ControlCenterContent({
                   >
                     {sess.name}
                   </span>
-                  <input
-                    type="range"
-                    className="cc-app-slider"
-                    min={0}
-                    max={100}
-                    value={sess.muted ? 0 : pct}
-                    aria-label={`Volumen de ${sess.name}`}
-                    title={`Volumen de ${sess.name}: ${sess.muted ? 0 : pct}%`}
-                    style={{
-                      background: `linear-gradient(to right, rgba(255,255,255,0.94) ${
-                        sess.muted ? 0 : pct
-                      }%, rgba(255,255,255,0.16) ${sess.muted ? 0 : pct}%)`,
-                    }}
-                    onPointerDown={() => {
-                      draggingSessionPidRef.current = sess.id;
-                      setDraggingAppId(sess.id);
-                    }}
-                    onPointerUp={() => {
-                      draggingSessionPidRef.current = null;
-                      setDraggingAppId(null);
-                      if (Object.keys(appVolPendingRef.current).length > 0) {
-                        flushAppVolumeQueue();
-                      }
-                    }}
-                    onPointerCancel={() => {
-                      draggingSessionPidRef.current = null;
-                      setDraggingAppId(null);
-                    }}
-                    onBlur={() => {
-                      if (draggingSessionPidRef.current === sess.id) {
+                  <div className="cc-app-slider-wrap">
+                    <div
+                      className={`cc-app-slider-fill${isDraggingApp ? " is-dragging" : ""}`}
+                      style={{ width: `${sess.muted ? 0 : pct}%` }}
+                    />
+                    <input
+                      type="range"
+                      className="cc-app-slider-overlay"
+                      min={0}
+                      max={100}
+                      value={sess.muted ? 0 : pct}
+                      aria-label={`Volumen de ${sess.name}`}
+                      title={`Volumen de ${sess.name}: ${sess.muted ? 0 : pct}%`}
+                      onPointerDown={() => {
+                        draggingSessionPidRef.current = sess.id;
+                        setDraggingAppId(sess.id);
+                      }}
+                      onPointerUp={() => {
                         draggingSessionPidRef.current = null;
                         setDraggingAppId(null);
-                      }
-                    }}
-                    onChange={(e) => {
-                      const val = Number(e.target.value) / 100;
-                      setAppSessions((prev) =>
-                        prev.map((x) =>
-                          x.id === sess.id ? { ...x, volume: val, muted: false } : x
-                        )
-                      );
-                      scheduleAppVolume(sess.id, val);
-                    }}
-                  />
+                        if (Object.keys(appVolPendingRef.current).length > 0) {
+                          flushAppVolumeQueue();
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        draggingSessionPidRef.current = null;
+                        setDraggingAppId(null);
+                      }}
+                      onBlur={() => {
+                        if (draggingSessionPidRef.current === sess.id) {
+                          draggingSessionPidRef.current = null;
+                          setDraggingAppId(null);
+                        }
+                      }}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) / 100;
+                        setAppSessions((prev) =>
+                          prev.map((x) =>
+                            x.id === sess.id ? { ...x, volume: val, muted: false } : x
+                          )
+                        );
+                        scheduleAppVolume(sess.id, val);
+                      }}
+                    />
+                  </div>
                   <button
                     type="button"
                     className="shelf-icon-btn"

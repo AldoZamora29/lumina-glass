@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::S_OK;
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     eConsole, eRender, AudioSessionStateActive, AudioSessionStateExpired, EDataFlow, ERole,
     IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, IMMNotificationClient,
@@ -24,6 +24,79 @@ use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 pub struct AudioState {
     pub volume: f32,
     pub muted: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioReactiveSample {
+    pub level: f32,
+    pub beat: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl AudioReactiveSample {
+    pub const ZERO: Self = Self {
+        level: 0.0,
+        beat: 0.0,
+        left: 0.0,
+        right: 0.0,
+    };
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AudioBeatTracker {
+    level: f32,
+    avg_energy: f32,
+    beat: f32,
+    left: f32,
+    right: f32,
+}
+
+impl AudioBeatTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn update(&mut self, peak: f32, left: f32, right: f32, dt_sec: f32) -> AudioReactiveSample {
+        let p = clamp_volume(peak);
+        let l = clamp_volume(left);
+        let r = clamp_volume(right);
+        let dt = if dt_sec.is_finite() {
+            dt_sec.clamp(0.001, 0.25)
+        } else {
+            1.0 / 35.0
+        };
+        let frames = dt * 35.0;
+
+        let lvl_coeff = if p > self.level { 0.55_f32 } else { 0.16_f32 };
+        let lvl_alpha = 1.0 - (1.0 - lvl_coeff).powf(frames);
+        self.level = (self.level + (p - self.level) * lvl_alpha).clamp(0.0, 1.0);
+
+        let avg_alpha = 1.0 - (1.0 - 0.08_f32).powf(frames);
+        self.avg_energy = (self.avg_energy + (p - self.avg_energy) * avg_alpha).clamp(0.0, 1.0);
+
+        let flux = (p - self.avg_energy * 1.10).max(0.0);
+        let raw_beat = (flux * 3.8).clamp(0.0, 1.0);
+        let beat_decay = 0.72_f32.powf(frames);
+        self.beat = (self.beat * beat_decay).max(raw_beat).clamp(0.0, 1.0);
+
+        let l_coeff = if l > self.left { 0.58_f32 } else { 0.20_f32 };
+        let r_coeff = if r > self.right { 0.58_f32 } else { 0.20_f32 };
+        self.left = (self.left + (l - self.left) * (1.0 - (1.0 - l_coeff).powf(frames))).clamp(0.0, 1.0);
+        self.right = (self.right + (r - self.right) * (1.0 - (1.0 - r_coeff).powf(frames))).clamp(0.0, 1.0);
+
+        AudioReactiveSample {
+            level: self.level,
+            beat: self.beat,
+            left: self.left,
+            right: self.right,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -679,6 +752,10 @@ impl AudioController {
         self.endpoint_dirty.store(true, Ordering::Release);
     }
 
+    pub fn endpoint_dirty_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.endpoint_dirty)
+    }
+
     pub fn get_app_sessions(&self) -> Result<Vec<AppAudioSessionDto>, String> {
         let (reply_tx, reply_rx) = mpsc::channel();
         self.tx
@@ -803,6 +880,108 @@ where
     Ok(state)
 }
 
+unsafe fn acquire_audio_meter(
+    enumerator_opt: &mut Option<IMMDeviceEnumerator>,
+) -> windows::core::Result<IAudioMeterInformation> {
+    if enumerator_opt.is_none() {
+        *enumerator_opt = Some(create_device_enumerator()?);
+    }
+    let enumerator = enumerator_opt.as_ref().unwrap();
+    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+    let meter: IAudioMeterInformation = device.Activate(CLSCTX_ALL, None)?;
+    Ok(meter)
+}
+
+unsafe fn read_audio_meter_peaks(meter: &IAudioMeterInformation) -> windows::core::Result<(f32, f32, f32)> {
+    let peak = clamp_volume(meter.GetPeakValue()?);
+    let ch_count = meter.GetMeteringChannelCount().unwrap_or(1);
+    if ch_count >= 2 {
+        let mut peaks = [0.0_f32; 2];
+        if meter.GetChannelsPeakValues(&mut peaks).is_ok() {
+            return Ok((peak, clamp_volume(peaks[0]), clamp_volume(peaks[1])));
+        }
+    }
+    Ok((peak, peak, peak))
+}
+
+/// Dedicated low-CPU WASAPI real-time audio meter thread (`"lumina-audio-reactive"`).
+/// Lazily activates `IAudioMeterInformation` only while `enabled` is true, gates silence at
+/// 140ms intervals, and streams ~35 Hz samples during active playback.
+pub fn spawn_audio_reactive_worker(
+    enabled: Arc<AtomicBool>,
+    endpoint_dirty: Arc<AtomicBool>,
+    on_sample: impl Fn(AudioReactiveSample) + Send + 'static,
+) {
+    let _ = thread::Builder::new()
+        .name("lumina-audio-reactive".to_string())
+        .spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+
+            let mut enumerator_opt: Option<IMMDeviceEnumerator> = None;
+            let mut meter_opt: Option<IAudioMeterInformation> = None;
+            let mut tracker = AudioBeatTracker::new();
+            let mut last_tick = Instant::now();
+            let mut was_active = false;
+
+            while !crate::window_mgr::overlay::is_app_shutting_down() {
+                if !enabled.load(Ordering::Acquire) {
+                    if meter_opt.is_some() {
+                        meter_opt = None;
+                    }
+                    if was_active {
+                        was_active = false;
+                        tracker.reset();
+                        on_sample(AudioReactiveSample::ZERO);
+                    }
+                    thread::sleep(Duration::from_millis(250));
+                    last_tick = Instant::now();
+                    continue;
+                }
+
+                if endpoint_dirty.swap(false, Ordering::AcqRel) || meter_opt.is_none() {
+                    meter_opt = acquire_audio_meter(&mut enumerator_opt).ok();
+                }
+
+                let mut read_result = None;
+                if let Some(ref meter) = meter_opt {
+                    match read_audio_meter_peaks(meter) {
+                        Ok(peaks) => read_result = Some(peaks),
+                        Err(_) => {
+                            meter_opt = acquire_audio_meter(&mut enumerator_opt).ok();
+                            if let Some(ref fresh_meter) = meter_opt {
+                                read_result = read_audio_meter_peaks(fresh_meter).ok();
+                            }
+                        }
+                    }
+                }
+
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f32();
+                last_tick = now;
+
+                let (peak, left, right) = read_result.unwrap_or((0.0, 0.0, 0.0));
+                let sample = tracker.update(peak, left, right, dt);
+
+                if peak < 0.004 && sample.level < 0.004 && sample.beat < 0.004 {
+                    if was_active {
+                        was_active = false;
+                        tracker.reset();
+                        on_sample(AudioReactiveSample::ZERO);
+                    }
+                    thread::sleep(Duration::from_millis(140));
+                } else {
+                    was_active = true;
+                    on_sample(sample);
+                    thread::sleep(Duration::from_millis(28));
+                }
+            }
+
+            drop(meter_opt);
+            drop(enumerator_opt);
+            CoUninitialize();
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,5 +1063,35 @@ mod tests {
         assert!(!should_verify_device_id(false, 1999, 2000));
         assert!(should_verify_device_id(false, 2000, 2000));
         assert!(should_verify_device_id(false, 0, 0));
+    }
+
+    #[test]
+    fn audio_beat_tracker_handles_silence_spike_and_sustained_tone() {
+        let mut tracker = AudioBeatTracker::new();
+        for _ in 0..10 {
+            let s = tracker.update(0.0, 0.0, 0.0, 1.0 / 35.0);
+            assert_eq!(s, AudioReactiveSample::ZERO);
+        }
+
+        let spike = tracker.update(0.8, 0.85, 0.75, 1.0 / 35.0);
+        assert!(spike.level > 0.3, "spike should raise level: {}", spike.level);
+        assert!(spike.beat > 0.5, "sudden spike should raise beat: {}", spike.beat);
+        assert!(spike.left > spike.right);
+
+        // Sustained constant tone settles avg_energy and lets beat decay down smoothly
+        let mut last = spike;
+        for _ in 0..80 {
+            last = tracker.update(0.5, 0.5, 0.5, 1.0 / 35.0);
+        }
+        assert!(
+            (last.level - 0.5).abs() < 0.05,
+            "sustained level should track steady input: {}",
+            last.level
+        );
+        assert!(
+            last.beat < 0.05,
+            "sustained constant tone should settle beat down: {}",
+            last.beat
+        );
     }
 }

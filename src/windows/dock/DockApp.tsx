@@ -184,6 +184,9 @@ export function DockApp() {
   const opticsRef = useRef<GlassOptics>({ ...baseOpticsRef.current });
   const capsulesRef = useRef<GlassCapsule[]>([]);
   const dockBulgeRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicTargetRef = useRef({ level: 0, beat: 0 });
+  const musicPhaseRef = useRef(0);
   const animatingRef = useRef(true);
   const requestRenderRef = useRef<(() => void) | null>(null);
   const wakeDockLoopRef = useRef<() => void>(() => {});
@@ -658,6 +661,18 @@ export function DockApp() {
       saveOptics(ev.payload);
       wakeDockLoopRef.current();
     });
+    const unlistenAudioReactive = listen<{
+      level: number;
+      beat: number;
+      left: number;
+      right: number;
+    }>("audio:reactive", (ev) => {
+      if (cancelled || !ev.payload) return;
+      if (!settingsRef.current.musicReactiveGlass) return;
+      musicTargetRef.current.level = Math.max(0, Math.min(1, ev.payload.level || 0));
+      musicTargetRef.current.beat = Math.max(0, Math.min(1, ev.payload.beat || 0));
+      wakeDockLoopRef.current();
+    });
     const unlistenReposition = listen("dock:reposition", () => {
       setWinSize({ w: window.innerWidth, h: window.innerHeight });
       syncHitRectsToRustRef.current(currentPillWRef.current);
@@ -793,6 +808,7 @@ export function DockApp() {
       void unlistenCursorLeft.then((f) => f());
       void unlistenFullscreen.then((f) => f());
       void unlistenOptics.then((f) => f());
+      void unlistenAudioReactive.then((f) => f());
       void unlistenReposition.then((f) => f());
       void unlistenDrop.then((f) => f());
     };
@@ -1939,8 +1955,42 @@ export function DockApp() {
         capsulesRef.current = caps;
       }
 
+      const m = musicReactiveRef.current;
+      const mt = musicTargetRef.current;
+      const musicActive = Boolean(settingsRef.current.musicReactiveGlass) && shown && !isFsHidden;
+      const targetMusicStrength = musicActive ? 1.0 : 0.0;
+      const levelLerp = Math.min(1, dt * (mt.level > m[0] ? 18 : 7));
+      const beatLerp = Math.min(1, dt * (mt.beat > m[1] ? 24 : 9));
+      const strLerp = Math.min(1, dt * 8);
+      m[0] += ((musicActive ? mt.level : 0) - m[0]) * levelLerp;
+      m[1] += ((musicActive ? mt.beat : 0) - m[1]) * beatLerp;
+      m[3] += (targetMusicStrength - m[3]) * strLerp;
+      if (m[3] <= 0.002) {
+        m[3] = 0;
+        if (!musicActive) {
+          m[0] = 0;
+          m[1] = 0;
+        }
+      }
+      if (m[3] > 0.002 && (m[0] > 0.003 || m[1] > 0.003)) {
+        musicPhaseRef.current =
+          (musicPhaseRef.current + dt * (2.2 + m[0] * 4.5 + m[1] * 5.0)) % (Math.PI * 200);
+        m[2] = musicPhaseRef.current;
+      } else if (m[0] <= 0.003 && m[1] <= 0.003) {
+        m[0] = 0;
+        m[1] = 0;
+      }
+      const musicSettled =
+        Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
+        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
+
       const fullySettled =
-        mx === null && allScalesSettled && bulgeSettled && capSettled && morphSettled;
+        mx === null &&
+        allScalesSettled &&
+        bulgeSettled &&
+        capSettled &&
+        morphSettled &&
+        musicSettled;
       if (fullySettled) {
         if (
           settingsRef.current.dockEnabled &&
@@ -2026,6 +2076,14 @@ export function DockApp() {
     sendNormalDockRoi,
     setDockBackdropActive,
   ]);
+
+  useEffect(() => {
+    if (!settings.musicReactiveGlass) {
+      musicTargetRef.current.level = 0;
+      musicTargetRef.current.beat = 0;
+    }
+    wakeDockLoopRef.current();
+  }, [settings.musicReactiveGlass]);
 
   useEffect(() => {
     wakeDockLoopRef.current();
@@ -2139,6 +2197,7 @@ export function DockApp() {
         powerSaver={settings.powerSaverMode}
         capsulesRef={capsulesRef}
         dockBulgeRef={dockBulgeRef}
+        musicReactiveRef={musicReactiveRef}
         opticsRef={opticsRef}
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}

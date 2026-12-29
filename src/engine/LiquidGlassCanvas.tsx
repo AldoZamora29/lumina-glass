@@ -212,6 +212,7 @@ export interface LiquidGlassCanvasProps {
   capsulesRef: MutableRefObject<GlassCapsule[]>;
   opticsRef: MutableRefObject<GlassOptics>;
   dockBulgeRef?: MutableRefObject<[number, number, number, number]>;
+  musicReactiveRef?: MutableRefObject<[number, number, number, number]>;
   onTelemetry?: (t: FrameTelemetry) => void;
   powerSaver?: boolean;
   animatingRef?: MutableRefObject<boolean>;
@@ -224,7 +225,8 @@ const VRAM_RELEASE_GRACE_MS = 3000;
 function computeCapsuleFingerprint(
   caps: GlassCapsule[],
   count: number,
-  bulge?: [number, number, number, number]
+  bulge?: [number, number, number, number],
+  music?: [number, number, number, number]
 ): string {
   let fp = count === 0 ? "0" : String(count);
   for (let i = 0; i < count; i++) {
@@ -233,6 +235,9 @@ function computeCapsuleFingerprint(
   }
   if (bulge && (bulge[2] > 0.05 || bulge[1] > 0.05)) {
     fp += `|B:${Math.round(bulge[0] * 10)},${Math.round(bulge[1] * 10)},${Math.round(bulge[2] * 10)},${Math.round(bulge[3] * 10)}`;
+  }
+  if (music && music[3] > 0.001 && (music[0] > 0.002 || music[1] > 0.002)) {
+    fp += `|M:${Math.round(music[0] * 100)},${Math.round(music[1] * 100)},${Math.round(music[2] * 50)},${Math.round(music[3] * 100)}`;
   }
   return fp;
 }
@@ -276,6 +281,7 @@ export function LiquidGlassCanvas({
   capsulesRef,
   opticsRef,
   dockBulgeRef,
+  musicReactiveRef,
   onTelemetry,
   powerSaver = false,
   animatingRef,
@@ -288,6 +294,10 @@ export function LiquidGlassCanvas({
     dockBulgeRef
   );
   dockBulgePropRef.current = dockBulgeRef;
+  const musicReactivePropRef = useRef<MutableRefObject<[number, number, number, number]> | undefined>(
+    musicReactiveRef
+  );
+  musicReactivePropRef.current = musicReactiveRef;
   const telemetryRef = useRef(onTelemetry);
   telemetryRef.current = onTelemetry;
   const powerSaverRef = useRef(Boolean(powerSaver));
@@ -352,6 +362,7 @@ export function LiquidGlassCanvas({
       gTopFillets: WebGLUniformLocation | null;
       gBottomFillets: WebGLUniformLocation | null;
       gDockBulge: WebGLUniformLocation | null;
+      gMusicReactive: WebGLUniformLocation | null;
       gRectCount: WebGLUniformLocation | null;
       gSmoothK: WebGLUniformLocation | null;
       gBlur: WebGLUniformLocation | null;
@@ -427,6 +438,7 @@ export function LiquidGlassCanvas({
           gTopFillets: gl.getUniformLocation(glassProg, "uTopFillets"),
           gBottomFillets: gl.getUniformLocation(glassProg, "uBottomFillets"),
           gDockBulge: gl.getUniformLocation(glassProg, "uDockBulge"),
+          gMusicReactive: gl.getUniformLocation(glassProg, "uMusicReactive"),
           gRectCount: gl.getUniformLocation(glassProg, "uRectCount"),
           gSmoothK: gl.getUniformLocation(glassProg, "uSmoothK"),
           gBlur: gl.getUniformLocation(glassProg, "uBlur"),
@@ -808,7 +820,8 @@ export function LiquidGlassCanvas({
       const optics = opticsRef.current;
       const isAnimating = animatingPropRef.current?.current === true;
       const bulge = dockBulgePropRef.current?.current;
-      const capsFp = computeCapsuleFingerprint(caps, count, bulge);
+      const music = musicReactivePropRef.current?.current;
+      const capsFp = computeCapsuleFingerprint(caps, count, bulge, music);
       const opticsFp = computeOpticsFingerprint(optics);
 
       if (capsFp !== lastCapsFingerprint) {
@@ -889,6 +902,14 @@ export function LiquidGlassCanvas({
             b ? b[1] : 0,
             b ? b[2] : 0,
             b ? b[3] : 0
+          );
+          const m = musicReactivePropRef.current?.current;
+          gl.uniform4f(
+            res.gMusicReactive,
+            m ? m[0] : 0,
+            m ? m[1] : 0,
+            m ? m[2] : 0,
+            m ? m[3] : 0
           );
           gl.uniform1i(res.gRectCount, count);
           gl.uniform1f(res.gSmoothK, optics.smoothK);

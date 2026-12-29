@@ -85,9 +85,39 @@ function HorizontalGlassSlider({
   const draggingRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const [isPulsing, setIsPulsing] = useState(false);
+  const prevValRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
 
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
+
+  useEffect(() => {
+    if (prevValRef.current === null) {
+      prevValRef.current = clamped;
+      return;
+    }
+    if (prevValRef.current === clamped) return;
+    prevValRef.current = clamped;
+    if (isDragging) return;
+    setIsPulsing(true);
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current);
+    }
+    pulseTimerRef.current = window.setTimeout(() => {
+      pulseTimerRef.current = null;
+      setIsPulsing(false);
+    }, 340);
+  }, [clamped, isDragging]);
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = null;
+      }
+    };
+  }, []);
   const iconOnWhite = fillPct >= 14;
   const textOnWhite = fillPct >= 82;
   const renderedIcon =
@@ -218,15 +248,14 @@ function HorizontalGlassSlider({
     >
       {/* Crisp white left-to-right liquid pill fill */}
       <div
+        className={`slider-fill-liquid slider-fill-horizontal${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
         style={{
           position: "absolute",
           top: 0,
           left: 0,
           bottom: 0,
           width: `${fillPct}%`,
-          background: "rgba(255, 255, 255, 0.94)",
           borderRadius: fillPct > 94 ? 13 : "13px 4px 4px 13px",
-          transition: isDragging ? "none" : "width 95ms cubic-bezier(0.22, 1, 0.36, 1)",
           zIndex: 1,
           pointerEvents: "none",
         }}
@@ -448,7 +477,20 @@ export function NotchControlTab({
   const [nextBtnPulse, setNextBtnPulse] = useState(0);
   const showTimeline = mediaHovered || seekDragPct !== null || Boolean(seekHint);
   const artBgOpacity = Math.max(0, Math.min(0.85, mediaArtBgOpacity ?? 0.25));
-  const isMediaPlaying = media.hasSession && media.isPlaying;
+  const cleanSource =
+    media.sourceApp && !/screensketch/i.test(media.sourceApp) ? media.sourceApp : "";
+  const hasRealMedia =
+    media.hasSession &&
+    (Boolean(media.title.trim()) ||
+      Boolean(media.artist.trim()) ||
+      (media.isPlaying && Boolean(cleanSource)));
+  const displayTitle = hasRealMedia
+    ? media.title.trim() || cleanSource || "Reproduciendo"
+    : "Sin reproducción";
+  const displayArtist = hasRealMedia
+    ? media.artist.trim() || (media.title.trim() ? cleanSource : "")
+    : "Música";
+  const isMediaPlaying = hasRealMedia && media.isPlaying;
   const latestVolumeRef = useRef(50);
   const latestBrightRef = useRef(70);
   const lastAudioSendRef = useRef(0);
@@ -1212,7 +1254,7 @@ export function NotchControlTab({
                   transition: "font-size 220ms ease",
                 }}
               >
-                {media.hasSession ? media.title || media.sourceApp : "Sin reproducción"}
+                {displayTitle}
               </div>
               <div
                 style={{
@@ -1234,9 +1276,9 @@ export function NotchControlTab({
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {media.hasSession ? media.artist || media.sourceApp : "Música"}
+                  {displayArtist}
                 </span>
-                {media.hasSession && (
+                {hasRealMedia && (
                   <div
                     className={`eq-bars ${media.isPlaying ? "" : "paused"}`}
                     style={{ height: 10, flexShrink: 0 }}

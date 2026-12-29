@@ -192,6 +192,7 @@ async function invokeWithRetry<T>(cmd: string, isCancelled: () => boolean): Prom
 
 export function NotchApp() {
   const [expanded, setExpanded] = useState(false);
+  const [renderedExpanded, setRenderedExpanded] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [smartHidden, setSmartHidden] = useState(false);
   const [topOccupied, setTopOccupied] = useState(false);
@@ -257,14 +258,24 @@ export function NotchApp() {
 
   // Media SMTC state
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
+  const [musicLiveHold, setMusicLiveHold] = useState(false);
+  const lastLiveMediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
+  const musicHoldTimerRef = useRef<number | null>(null);
   const [livePosition, setLivePosition] = useState(0);
   const [seekHint, setSeekHint] = useState<string | null>(null);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
   const mediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
   mediaRef.current = media;
+  const rawShowMusicLive =
+    settings.notchShowMedia &&
+    media.hasSession &&
+    !/screensketch/i.test(media.sourceApp) &&
+    (media.isPlaying || Boolean(media.title.trim()));
+  const showMusicLive = rawShowMusicLive || (settings.notchShowMedia && musicLiveHold);
+  const compactMedia = rawShowMusicLive ? media : lastLiveMediaRef.current;
   const validThumb =
-    media.thumbnailDataUrl && brokenThumbUrl !== media.thumbnailDataUrl
-      ? media.thumbnailDataUrl
+    compactMedia.thumbnailDataUrl && brokenThumbUrl !== compactMedia.thumbnailDataUrl
+      ? compactMedia.thumbnailDataUrl
       : null;
   const trackKey = media.hasSession
     ? `${media.sourceApp.trim().toLowerCase()}\u0000${media.title.trim()}\u0000${media.artist.trim()}`
@@ -311,8 +322,6 @@ export function NotchApp() {
   const pomoFinished = timer.finished;
 
   const isMacNotch = settings.notchVisualStyle === "notch";
-  const showMusicLive =
-    settings.notchShowMedia && media.hasSession && (media.isPlaying || Boolean(media.title));
   const showPomoLive = pomoFinished || pomoRunning || pomoRemainingSec !== pomoTotalSec;
   const showWeatherChip = weather.available;
   const showBatteryChip = sysStatus.hasBattery;
@@ -347,6 +356,8 @@ export function NotchApp() {
 
   const expandedRef = useRef(false);
   expandedRef.current = expanded;
+  const renderedExpandedRef = useRef(false);
+  renderedExpandedRef.current = renderedExpanded;
   const isHoveredRef = useRef(false);
   isHoveredRef.current = isHovered;
   const smartHiddenRef = useRef(false);
@@ -372,6 +383,9 @@ export function NotchApp() {
   ]);
   const opticsRef = useRef<GlassOptics>(optics);
   opticsRef.current = optics;
+  const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicTargetRef = useRef({ level: 0, beat: 0 });
+  const musicPhaseRef = useRef(0);
   const animatingRef = useRef(true);
   const requestRenderRef = useRef<(() => void) | null>(null);
   const wakeSpringRef = useRef<(() => void) | null>(null);
@@ -393,7 +407,17 @@ export function NotchApp() {
     op: 1,
   });
   const velRef = useRef({ w: 0, h: 0, r: 0, y: 0, f: 0, op: 0 });
-  const cardRef = useRef<HTMLDivElement | null>(null);
+  const expandMorphRef = useRef({
+    pW: 0,
+    vW: 0,
+    pY: 0,
+    vY: 0,
+    contentAlpha: 0,
+    phase: "closed" as "closed" | "opening" | "closing",
+  });
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const compactPillRef = useRef<HTMLDivElement | null>(null);
+  const expandedShellRef = useRef<HTMLDivElement | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
   const smartHideTimerRef = useRef<number | null>(null);
   const prevMediaWakeRef = useRef<{
@@ -460,6 +484,8 @@ export function NotchApp() {
       setActiveTab(settingsRef.current.notchDefaultTab);
     }
     expandedRef.current = true;
+    renderedExpandedRef.current = true;
+    setRenderedExpanded(true);
     setExpanded(true);
   }, [clearCollapseTimer]);
 
@@ -506,6 +532,54 @@ export function NotchApp() {
       // Ignore
     }
   }, []);
+
+  // Hold compact music pill width steady across brief gaps between tracks (zero contraction)
+  useEffect(() => {
+    if (rawShowMusicLive) {
+      if (musicHoldTimerRef.current !== null) {
+        window.clearTimeout(musicHoldTimerRef.current);
+        musicHoldTimerRef.current = null;
+      }
+      lastLiveMediaRef.current = media;
+      if (!musicLiveHold) {
+        setMusicLiveHold(true);
+      }
+      return;
+    }
+    if (!settings.notchShowMedia) {
+      if (musicHoldTimerRef.current !== null) {
+        window.clearTimeout(musicHoldTimerRef.current);
+        musicHoldTimerRef.current = null;
+      }
+      if (musicLiveHold) {
+        setMusicLiveHold(false);
+      }
+      return;
+    }
+    if (musicLiveHold && musicHoldTimerRef.current === null) {
+      musicHoldTimerRef.current = window.setTimeout(() => {
+        musicHoldTimerRef.current = null;
+        setMusicLiveHold(false);
+      }, 1600);
+    }
+  }, [rawShowMusicLive, media, musicLiveHold, settings.notchShowMedia]);
+
+  // Keep renderedExpanded mounted immediately on open (including drag-drop opens)
+  useEffect(() => {
+    if (expanded) {
+      renderedExpandedRef.current = true;
+      setRenderedExpanded(true);
+    }
+  }, [expanded]);
+
+  // Relax music-reactive glass cleanly when disabled
+  useEffect(() => {
+    if (!settings.musicReactiveGlass) {
+      musicTargetRef.current.level = 0;
+      musicTargetRef.current.beat = 0;
+      wakeSpringRef.current?.();
+    }
+  }, [settings.musicReactiveGlass]);
 
   // 1-second clock tick (also updates relative timestamps in Notifications view)
   useEffect(() => {
@@ -696,6 +770,18 @@ export function NotchApp() {
       setOptics(ev.payload);
       requestRenderRef.current?.();
     });
+    const unlistenAudioReactive = listen<{
+      level: number;
+      beat: number;
+      left: number;
+      right: number;
+    }>("audio:reactive", (ev) => {
+      if (cancelled || !ev.payload) return;
+      if (!settingsRef.current.musicReactiveGlass) return;
+      musicTargetRef.current.level = Math.max(0, Math.min(1, ev.payload.level || 0));
+      musicTargetRef.current.beat = Math.max(0, Math.min(1, ev.payload.beat || 0));
+      wakeSpringRef.current?.();
+    });
     const unlistenFullscreen = listen<boolean>("overlay:fullscreen", (ev) => {
       setIsFullscreen(Boolean(ev.payload));
     });
@@ -870,6 +956,7 @@ export function NotchApp() {
       unlistenMetrics,
       unlistenClip,
       unlistenOptics,
+      unlistenAudioReactive,
       unlistenFullscreen,
       unlistenWeather,
       unlistenSysStatus,
@@ -918,6 +1005,10 @@ export function NotchApp() {
       if (thumbFadeTimerRef.current !== null) {
         window.clearTimeout(thumbFadeTimerRef.current);
         thumbFadeTimerRef.current = null;
+      }
+      if (musicHoldTimerRef.current !== null) {
+        window.clearTimeout(musicHoldTimerRef.current);
+        musicHoldTimerRef.current = null;
       }
     };
   }, [
@@ -1039,11 +1130,6 @@ export function NotchApp() {
           eqBurstTimerRef.current = null;
           setEqBurst(false);
         }, 450);
-
-        if (!expandedRef.current && !smartHiddenRef.current) {
-          velRef.current.w += 95;
-          wakeSpringRef.current?.();
-        }
       }
     }
 
@@ -1108,7 +1194,7 @@ export function NotchApp() {
 
   // Wheel scroll switches tabs when Notch is expanded (respecting sliders and scrollable lists)
   useEffect(() => {
-    const el = cardRef.current;
+    const el = outerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       if (!expandedRef.current) return;
@@ -1153,7 +1239,7 @@ export function NotchApp() {
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
 
-  // 60-120fps spring morph syncing WebGL2 SDF capsule and DOM container in exact same rAF.
+  // 60-120fps Launchpad-style elastic spring morph syncing WebGL2 SDF capsule and GPU-composited DOM shells.
   // Automatically pauses rAF when settled and updates dynamic backdrop ROI.
   useEffect(() => {
     let rafId = 0;
@@ -1164,84 +1250,80 @@ export function NotchApp() {
       rafId = 0;
       if (disposed) return;
 
-      const dt = Math.min(0.032, (nowMs - last) / 1000);
+      const dt = Math.min(0.032, Math.max(0.001, (nowMs - last) / 1000));
       last = nowMs;
 
       const macMode = isMacNotchRef.current;
       const fsHidden = isFullscreenRef.current;
-      const baseTarget = expandedRef.current
-        ? macMode
-          ? MAC_EXPANDED
-          : ISLAND_EXPANDED
-        : smartHiddenRef.current
+      const isExpandedTarget = expandedRef.current;
+      const compactTarget = smartHiddenRef.current
         ? macMode
           ? MAC_SMART_PEEK
           : ISLAND_SMART_PEEK
         : compactDimsRef.current;
+      const expBase = macMode ? MAC_EXPANDED : ISLAND_EXPANDED;
       const cur = morphRef.current;
       const vel = velRef.current;
-      const target = fsHidden
+      const em = expandMorphRef.current;
+
+      const cTarget = fsHidden
         ? {
-            w: baseTarget.w,
-            h: baseTarget.h,
-            r: baseTarget.r,
+            w: compactTarget.w,
+            h: compactTarget.h,
+            r: compactTarget.r,
             y: -cur.h - 18,
-            f: baseTarget.f,
+            f: compactTarget.f,
             op: 0,
           }
         : {
-            ...baseTarget,
+            ...compactTarget,
             op: 1,
           };
 
       const speed = Math.max(0.6, Math.min(1.6, settingsRef.current.animationSpeed || 1));
-      const stiffness = 340 * speed;
-      const damping = 28 * Math.sqrt(speed);
-      const dampFactor = Math.exp(-damping * dt);
+      const dampScale = Math.sqrt(speed);
+      const subSteps = Math.max(1, Math.ceil(dt / 0.004));
+      const hStep = dt / subSteps;
 
-      vel.w = (vel.w + (target.w - cur.w) * stiffness * dt) * dampFactor;
-      vel.h = (vel.h + (target.h - cur.h) * stiffness * dt) * dampFactor;
-      vel.r = (vel.r + (target.r - cur.r) * stiffness * dt) * dampFactor;
-      vel.y = (vel.y + (target.y - cur.y) * stiffness * dt) * dampFactor;
-      vel.f = (vel.f + (target.f - cur.f) * stiffness * dt) * dampFactor;
-      vel.op = (vel.op + (target.op - cur.op) * stiffness * dt) * dampFactor;
+      const cStiff = 340 * speed;
+      const cDamp = 28 * dampScale;
+      const cDampFactor = Math.exp(-cDamp * hStep);
+      for (let s = 0; s < subSteps; s++) {
+        vel.w = (vel.w + (cTarget.w - cur.w) * cStiff * hStep) * cDampFactor;
+        vel.h = (vel.h + (cTarget.h - cur.h) * cStiff * hStep) * cDampFactor;
+        vel.r = (vel.r + (cTarget.r - cur.r) * cStiff * hStep) * cDampFactor;
+        vel.y = (vel.y + (cTarget.y - cur.y) * cStiff * hStep) * cDampFactor;
+        vel.f = (vel.f + (cTarget.f - cur.f) * cStiff * hStep) * cDampFactor;
+        vel.op = (vel.op + (cTarget.op - cur.op) * cStiff * hStep) * cDampFactor;
 
-      cur.w += vel.w * dt;
-      cur.h += vel.h * dt;
-      cur.r += vel.r * dt;
-      cur.y += vel.y * dt;
-      cur.f += vel.f * dt;
-      cur.op = Math.max(0, Math.min(1, cur.op + vel.op * dt));
+        cur.w += vel.w * hStep;
+        cur.h += vel.h * hStep;
+        cur.r += vel.r * hStep;
+        cur.y += vel.y * hStep;
+        cur.f += vel.f * hStep;
+        cur.op = Math.max(0, Math.min(1, cur.op + vel.op * hStep));
+      }
 
-      const toastTarget =
-        !expandedRef.current && notifToastRef.current !== null && !fsHidden ? 1 : 0;
-      const tm = toastMorphRef.current;
-      const tStiff = 380 * speed;
-      const tDamp = 28 * Math.sqrt(speed);
-      const tFade = Math.exp(-tDamp * dt);
-      tm.v = (tm.v + (toastTarget - tm.p) * tStiff * dt) * tFade;
-      tm.p = Math.max(0, tm.p + tm.v * dt);
-
-      const mainSettled =
-        Math.abs(target.w - cur.w) < 0.08 &&
-        Math.abs(target.h - cur.h) < 0.08 &&
-        Math.abs(target.r - cur.r) < 0.08 &&
-        Math.abs(target.y - cur.y) < 0.08 &&
-        Math.abs(target.f - cur.f) < 0.08 &&
-        Math.abs(target.op - cur.op) < 0.008 &&
+      const compactSettled =
+        Math.abs(cTarget.w - cur.w) < 0.08 &&
+        Math.abs(cTarget.h - cur.h) < 0.08 &&
+        Math.abs(cTarget.r - cur.r) < 0.08 &&
+        Math.abs(cTarget.y - cur.y) < 0.08 &&
+        Math.abs(cTarget.f - cur.f) < 0.08 &&
+        Math.abs(cTarget.op - cur.op) < 0.008 &&
         Math.abs(vel.w) < 0.1 &&
         Math.abs(vel.h) < 0.1 &&
         Math.abs(vel.r) < 0.1 &&
         Math.abs(vel.y) < 0.1 &&
         Math.abs(vel.f) < 0.1;
 
-      if (mainSettled) {
-        cur.w = target.w;
-        cur.h = target.h;
-        cur.r = target.r;
-        cur.y = target.y;
-        cur.f = target.f;
-        cur.op = target.op;
+      if (compactSettled) {
+        cur.w = cTarget.w;
+        cur.h = cTarget.h;
+        cur.r = cTarget.r;
+        cur.y = cTarget.y;
+        cur.f = cTarget.f;
+        cur.op = cTarget.op;
         vel.w = 0;
         vel.h = 0;
         vel.r = 0;
@@ -1249,6 +1331,89 @@ export function NotchApp() {
         vel.f = 0;
         vel.op = 0;
       }
+
+      // Elastic expand / rapid closing melt state machine (matches Dock Launchpad feel)
+      if (isExpandedTarget) {
+        if (em.phase !== "opening") {
+          const wasClosed = em.phase === "closed";
+          em.phase = "opening";
+          if (wasClosed) {
+            em.pW = 0;
+            em.pY = 0;
+            em.vY = 3.4;
+            em.vW = 1.6;
+            em.contentAlpha = 0;
+          }
+        }
+        const yStiff = 385 * speed;
+        const yDamp = 20.5 * dampScale;
+        const wStiff = 315 * speed;
+        const wDamp = 19 * dampScale;
+        const yFade = Math.exp(-yDamp * hStep);
+        const wFade = Math.exp(-wDamp * hStep);
+        for (let s = 0; s < subSteps; s++) {
+          em.vY = (em.vY + (1.0 - em.pY) * yStiff * hStep) * yFade;
+          em.pY = Math.max(0, em.pY + em.vY * hStep);
+
+          em.vW = (em.vW + (1.0 - em.pW) * wStiff * hStep) * wFade;
+          em.pW = Math.max(0, em.pW + em.vW * hStep);
+        }
+        if (Math.min(em.pW, em.pY) > 0.35) {
+          em.contentAlpha = Math.min(1, em.contentAlpha + dt * 9.5 * speed);
+        }
+      } else if (em.phase !== "closed") {
+        em.phase = "closing";
+        em.contentAlpha = Math.max(0, em.contentAlpha - dt * 14 * speed);
+        const wFade = Math.exp(-28 * dampScale * hStep);
+        const yFade = Math.exp(-25 * dampScale * hStep);
+        for (let s = 0; s < subSteps; s++) {
+          em.vW = (em.vW + (0.0 - em.pW) * 440 * speed * hStep) * wFade;
+          em.pW = Math.max(0, em.pW + em.vW * hStep);
+          em.vY = (em.vY + (0.0 - em.pY) * 320 * speed * hStep) * yFade;
+          em.pY = Math.max(0, em.pY + em.vY * hStep);
+        }
+        if (em.pW <= 0.02 && em.pY <= 0.02) {
+          em.pW = 0;
+          em.pY = 0;
+          em.vW = 0;
+          em.vY = 0;
+          em.contentAlpha = 0;
+          em.phase = "closed";
+          if (renderedExpandedRef.current) {
+            renderedExpandedRef.current = false;
+            setRenderedExpanded(false);
+          }
+        }
+      }
+
+      const expandSettled =
+        (em.phase === "closed" && !isExpandedTarget) ||
+        (em.phase === "opening" &&
+          isExpandedTarget &&
+          Math.abs(1.0 - em.pW) < 0.0015 &&
+          Math.abs(1.0 - em.pY) < 0.0015 &&
+          Math.abs(em.vW) < 0.015 &&
+          Math.abs(em.vY) < 0.015 &&
+          em.contentAlpha >= 0.999);
+
+      if (expandSettled && em.phase === "opening") {
+        em.pW = 1;
+        em.pY = 1;
+        em.vW = 0;
+        em.vY = 0;
+        em.contentAlpha = 1;
+      }
+
+      const toastTarget =
+        !isExpandedTarget && em.phase === "closed" && notifToastRef.current !== null && !fsHidden
+          ? 1
+          : 0;
+      const tm = toastMorphRef.current;
+      const tStiff = 380 * speed;
+      const tDamp = 28 * dampScale;
+      const tFade = Math.exp(-tDamp * dt);
+      tm.v = (tm.v + (toastTarget - tm.p) * tStiff * dt) * tFade;
+      tm.p = Math.max(0, tm.p + tm.v * dt);
 
       const toastSettled =
         Math.abs(toastTarget - tm.p) < 0.008 && Math.abs(tm.v) < 0.04;
@@ -1268,23 +1433,109 @@ export function NotchApp() {
         setRenderedToast(null);
       }
 
-      const settled = mainSettled && toastSettled;
+      // Music-reactive glass modulation (sleeps at 0% CPU when quiet or disabled)
+      const m = musicReactiveRef.current;
+      const mt = musicTargetRef.current;
+      const musicActive = Boolean(settingsRef.current.musicReactiveGlass) && !fsHidden;
+      const targetMusicStrength = musicActive ? 1.0 : 0.0;
+      const levelLerp = Math.min(1, dt * (mt.level > m[0] ? 18 : 7));
+      const beatLerp = Math.min(1, dt * (mt.beat > m[1] ? 24 : 9));
+      const strLerp = Math.min(1, dt * 8);
+      m[0] += ((musicActive ? mt.level : 0) - m[0]) * levelLerp;
+      m[1] += ((musicActive ? mt.beat : 0) - m[1]) * beatLerp;
+      m[3] += (targetMusicStrength - m[3]) * strLerp;
+      if (m[3] <= 0.002) {
+        m[3] = 0;
+        if (!musicActive) {
+          m[0] = 0;
+          m[1] = 0;
+        }
+      }
+      if (m[3] > 0.002 && (m[0] > 0.003 || m[1] > 0.003)) {
+        musicPhaseRef.current =
+          (musicPhaseRef.current + dt * (2.2 + m[0] * 4.5 + m[1] * 5.0)) % (Math.PI * 200);
+        m[2] = musicPhaseRef.current;
+      } else if (m[0] <= 0.003 && m[1] <= 0.003) {
+        m[0] = 0;
+        m[1] = 0;
+      }
+      const musicSettled =
+        Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
+        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
+
+      const settled = compactSettled && expandSettled && toastSettled && musicSettled;
       const tp = tm.p;
 
-      const x = (WIN_W - cur.w) / 2;
+      // Interpolate SDF capsule smoothly between compact pill and expanded 484×310 target
+      const fusion = Math.min(1, Math.max(0, Math.min(em.pW, em.pY)));
+      const expX = (WIN_W - expBase.w) / 2;
+      const expY = fsHidden ? -expBase.h - 18 : expBase.y;
+      const capW =
+        em.phase === "closed"
+          ? cur.w
+          : Math.max(24, cur.w + (expBase.w - cur.w) * em.pW);
+      const capH =
+        em.phase === "closed"
+          ? cur.h
+          : Math.max(24, cur.h + (expBase.h - cur.h) * em.pY);
+      const capR =
+        em.phase === "closed"
+          ? cur.r
+          : Math.max(4, cur.r + (expBase.r - cur.r) * fusion);
+      const capY =
+        em.phase === "closed"
+          ? cur.y
+          : cur.y + (expY - cur.y) * Math.min(1.04, Math.max(0, em.pY));
+      const capF =
+        em.phase === "closed"
+          ? cur.f
+          : Math.max(0, cur.f + (expBase.f - cur.f) * fusion);
+      const capX = (WIN_W - capW) / 2;
+      const compactX = (WIN_W - cur.w) / 2;
+
       const nextCapsules: GlassCapsule[] =
         fsHidden && cur.op < 0.02
           ? []
-          : [{ x, y: cur.y, w: cur.w, h: cur.h, radius: cur.r, topFillet: cur.f }];
+          : [{ x: capX, y: capY, w: capW, h: capH, radius: capR, topFillet: capF }];
 
-      if (cardRef.current) {
-        cardRef.current.style.width = `${cur.w.toFixed(1)}px`;
-        cardRef.current.style.height = `${cur.h.toFixed(1)}px`;
-        cardRef.current.style.borderRadius = macMode
-          ? `0px 0px ${cur.r.toFixed(1)}px ${cur.r.toFixed(1)}px`
-          : `${cur.r.toFixed(1)}px`;
-        cardRef.current.style.transform = `translate3d(${x.toFixed(1)}px, ${cur.y.toFixed(1)}px, 0)`;
-        cardRef.current.style.opacity = cur.op.toFixed(3);
+      // Compact pill DOM: GPU transform + opacity ONLY during expand/collapse (sync width only when closed)
+      if (compactPillRef.current) {
+        const compactFade = Math.max(0, Math.min(1, 1 - em.pY * 2.6));
+        const compactOp = cur.op * compactFade;
+        if (em.phase === "closed") {
+          compactPillRef.current.style.width = `${cur.w.toFixed(1)}px`;
+          compactPillRef.current.style.height = `${cur.h.toFixed(1)}px`;
+          compactPillRef.current.style.borderRadius = macMode
+            ? `0px 0px ${cur.r.toFixed(1)}px ${cur.r.toFixed(1)}px`
+            : `${cur.r.toFixed(1)}px`;
+        }
+        compactPillRef.current.style.transform = `translate3d(${compactX.toFixed(1)}px, ${cur.y.toFixed(1)}px, 0)`;
+        compactPillRef.current.style.opacity = compactOp.toFixed(3);
+        compactPillRef.current.style.pointerEvents =
+          em.phase === "closed" && compactOp > 0.2 ? "auto" : "none";
+      }
+
+      // Expanded shell DOM: fixed 484×310 layout, pure GPU transform+scale+opacity during morph
+      if (expandedShellRef.current) {
+        if (em.phase === "closed") {
+          expandedShellRef.current.style.visibility = "hidden";
+          expandedShellRef.current.style.opacity = "0";
+          expandedShellRef.current.style.pointerEvents = "none";
+          expandedShellRef.current.style.willChange = "auto";
+        } else if (expandSettled && em.phase === "opening" && !fsHidden) {
+          expandedShellRef.current.style.visibility = "visible";
+          expandedShellRef.current.style.willChange = "auto";
+          expandedShellRef.current.style.transform = `translate(${Math.round(expX)}px, ${Math.round(expY)}px)`;
+          expandedShellRef.current.style.opacity = "1";
+          expandedShellRef.current.style.pointerEvents = "auto";
+        } else {
+          expandedShellRef.current.style.visibility = "visible";
+          expandedShellRef.current.style.willChange = "transform, opacity";
+          expandedShellRef.current.style.transform = `translate3d(${capX.toFixed(1)}px, ${capY.toFixed(1)}px, 0) scale(${(capW / expBase.w).toFixed(4)}, ${(capH / expBase.h).toFixed(4)})`;
+          expandedShellRef.current.style.opacity = (cur.op * em.contentAlpha).toFixed(3);
+          expandedShellRef.current.style.pointerEvents =
+            isExpandedTarget && em.contentAlpha > 0.5 ? "auto" : "none";
+        }
       }
 
       const measuredToastH = toastCardRef.current?.offsetHeight || 0;
@@ -1297,7 +1548,8 @@ export function NotchApp() {
         tp > 0.015 &&
         renderedToastRef.current !== null &&
         !fsHidden &&
-        !expandedRef.current
+        !isExpandedTarget &&
+        em.phase === "closed"
       ) {
         const TOAST_W = 336;
         const TOAST_GAP = 8;
@@ -1322,7 +1574,7 @@ export function NotchApp() {
       if (settled) {
         animatingRef.current = false;
         requestRenderRef.current?.();
-        if (!expandedRef.current) {
+        if (!isExpandedTarget && em.phase === "closed") {
           const filPad = macMode ? Math.ceil(cur.f) : 0;
           const toastActive =
             notifToastRef.current !== null ||
@@ -1330,7 +1582,7 @@ export function NotchApp() {
             renderedToastRef.current !== null;
           if (smartHiddenRef.current && !toastActive) {
             sendBackdropRoi([
-              Math.round(Math.max(0, x - 24 - filPad)),
+              Math.round(Math.max(0, compactX - 24 - filPad)),
               0,
               Math.round(Math.min(WIN_W, cur.w + 48 + filPad * 2)),
               36,
@@ -1359,12 +1611,18 @@ export function NotchApp() {
       if (disposed) return;
       const toastActive =
         !expandedRef.current &&
+        expandMorphRef.current.phase === "closed" &&
         (notifToastRef.current !== null ||
           toastMorphRef.current.p > 0.015 ||
           renderedToastRef.current !== null);
-      if (expandedRef.current || !smartHiddenRef.current || toastActive) {
+      if (
+        expandedRef.current ||
+        expandMorphRef.current.phase !== "closed" ||
+        !smartHiddenRef.current ||
+        toastActive
+      ) {
         const cur = morphRef.current;
-        if (expandedRef.current) {
+        if (expandedRef.current || expandMorphRef.current.phase !== "closed") {
           sendBackdropRoi(null);
         } else {
           const t = compactDimsRef.current;
@@ -1427,21 +1685,15 @@ export function NotchApp() {
     sendBackdropRoi,
   ]);
 
-  // Measure active tab pill for smooth sliding indicator
+  // Measure active tab pill for smooth sliding indicator (offsetLeft/offsetWidth are transform-invariant)
   useLayoutEffect(() => {
     if (!expanded || showNotifications) {
       setTabIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
       return;
     }
-    const bar = tabBarRef.current;
     const btn = tabBtnRefs.current[activeTab];
-    if (!bar || !btn) return;
-    const barRect = bar.getBoundingClientRect();
-    const btnRect = btn.getBoundingClientRect();
-    if (barRect.width <= 0 || btnRect.width <= 0) return;
-    const left = btnRect.left - barRect.left;
-    const width = btnRect.width;
-    setTabIndicator({ left, width, ready: true });
+    if (!btn || btn.offsetWidth <= 0) return;
+    setTabIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
   }, [expanded, showNotifications, activeTab, settings.notchVisualStyle]);
 
   const showTemporarySeekHint = (msg: string) => {
@@ -1771,8 +2023,138 @@ export function NotchApp() {
 
   const notifCount = notifications.items.length;
 
+  const compactHeaderInner = (
+    <>
+      {/* Left: Music live activity or Weather */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-start",
+          gap: 6,
+          minWidth: 0,
+          overflow: "hidden",
+        }}
+      >
+        {showMusicLive ? (
+          <>
+            <div
+              style={{
+                position: "relative",
+                width: 20,
+                height: 20,
+                borderRadius: 5,
+                overflow: "hidden",
+                background: validThumb || prevThumb ? "transparent" : "rgba(255,255,255,0.12)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+              }}
+            >
+              {prevThumb && (
+                <img
+                  src={prevThumb}
+                  alt=""
+                  draggable={false}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                  }}
+                />
+              )}
+              {validThumb ? (
+                <img
+                  key={validThumb}
+                  src={validThumb}
+                  alt=""
+                  draggable={false}
+                  className="media-art-swap"
+                  onError={() => setBrokenThumbUrl(compactMedia.thumbnailDataUrl)}
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                  }}
+                />
+              ) : (
+                !prevThumb && <Music2 size={11} />
+              )}
+            </div>
+            <span
+              key={trackSwapSeq}
+              className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
+              style={{
+                ["--swap-dir" as string]: trackSwapDir,
+                fontSize: 12,
+                fontWeight: 600,
+                color: "rgba(255,255,255,0.94)",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                minWidth: 0,
+              }}
+            >
+              {compactMedia.title || compactMedia.sourceApp}
+            </span>
+            <div
+              className={`eq-bars ${compactMedia.isPlaying ? "" : "paused"} ${eqBurst ? "swap-burst" : ""}`}
+              style={{ flexShrink: 0 }}
+            >
+              <span className="eq-bar" />
+              <span className="eq-bar" />
+              <span className="eq-bar" />
+              <span className="eq-bar" />
+            </div>
+          </>
+        ) : (
+          weatherChip
+        )}
+      </div>
+
+      {/* Center: Clock */}
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+        {settings.notchShowClock && (
+          <span
+            className="tabular-nums"
+            style={{
+              fontSize: 12.5,
+              fontWeight: 650,
+              letterSpacing: "-0.01em",
+              color: "rgba(255,255,255,0.92)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {clockStr}
+          </span>
+        )}
+      </div>
+
+      {/* Right: Timer + (Weather when music live) + Battery */}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: showMusicLive ? 5 : 6,
+          minWidth: 0,
+        }}
+      >
+        {timerPill}
+        {showMusicLive && weatherChip}
+        {batteryChip}
+      </div>
+    </>
+  );
+
   return (
     <div
+      ref={outerRef}
       onMouseLeave={handleMouseLeave}
       style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}
     >
@@ -1780,6 +2162,7 @@ export function NotchApp() {
         windowId="notch"
         active={settings.notchEnabled && fullscreenCanvasActive}
         capsulesRef={capsulesRef}
+        musicReactiveRef={musicReactiveRef}
         opticsRef={opticsRef}
         onTelemetry={setTelemetry}
         powerSaver={settings.powerSaverMode}
@@ -1806,8 +2189,9 @@ export function NotchApp() {
         />
       )}
 
+      {/* Compact Live-Activity Pill (GPU transform + opacity ONLY during expand/collapse) */}
       <div
-        ref={cardRef}
+        ref={compactPillRef}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         style={{
@@ -1820,27 +2204,18 @@ export function NotchApp() {
             ? `0px 0px ${compactDims.r}px ${compactDims.r}px`
             : `${compactDims.r}px`,
           overflow: "hidden",
+          transformOrigin: "top left",
           zIndex: 2,
           display: "flex",
           flexDirection: "column",
         }}
       >
-        {/* Top Compact Live-Activity Pill */}
         <button
           type="button"
           className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
           aria-expanded={expanded}
-          aria-label={expanded ? "Contraer Notch" : "Expandir Notch"}
-          onClick={() => {
-            if (expandedRef.current) {
-              clearCollapseTimer();
-              expandedRef.current = false;
-              setExpanded(false);
-              setShowNotifications(false);
-            } else {
-              openExpanded();
-            }
-          }}
+          aria-label="Expandir Notch"
+          onClick={() => openExpanded()}
           style={{
             height: compactDims.h,
             minHeight: compactDims.h,
@@ -1860,134 +2235,65 @@ export function NotchApp() {
             transition: "opacity 150ms ease",
           }}
         >
-          {/* Left: Music live activity or Weather */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-start",
-              gap: 6,
-              minWidth: 0,
-              overflow: "hidden",
-            }}
-          >
-            {showMusicLive ? (
-              <>
-                <div
-                  style={{
-                    position: "relative",
-                    width: 20,
-                    height: 20,
-                    borderRadius: 5,
-                    overflow: "hidden",
-                    background: validThumb || prevThumb ? "transparent" : "rgba(255,255,255,0.12)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    flexShrink: 0,
-                  }}
-                >
-                  {prevThumb && (
-                    <img
-                      src={prevThumb}
-                      alt=""
-                      draggable={false}
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "cover",
-                      }}
-                    />
-                  )}
-                  {validThumb ? (
-                    <img
-                      key={validThumb}
-                      src={validThumb}
-                      alt=""
-                      draggable={false}
-                      className="media-art-swap"
-                      onError={() => setBrokenThumbUrl(media.thumbnailDataUrl)}
-                      style={{
-                        position: "absolute",
-                        inset: 0,
-                        width: "100%",
-                        height: "100%",
-                        objectFit: "cover",
-                      }}
-                    />
-                  ) : (
-                    !prevThumb && <Music2 size={11} />
-                  )}
-                </div>
-                <span
-                  key={trackSwapSeq}
-                  className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
-                  style={{
-                    ["--swap-dir" as string]: trackSwapDir,
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color: "rgba(255,255,255,0.94)",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    minWidth: 0,
-                  }}
-                >
-                  {media.title || media.sourceApp}
-                </span>
-                <div
-                  className={`eq-bars ${media.isPlaying ? "" : "paused"} ${eqBurst ? "swap-burst" : ""}`}
-                  style={{ flexShrink: 0 }}
-                >
-                  <span className="eq-bar" />
-                  <span className="eq-bar" />
-                  <span className="eq-bar" />
-                  <span className="eq-bar" />
-                </div>
-              </>
-            ) : (
-              weatherChip
-            )}
-          </div>
-
-          {/* Center: Clock */}
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
-            {settings.notchShowClock && (
-              <span
-                className="tabular-nums"
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 650,
-                  letterSpacing: "-0.01em",
-                  color: "rgba(255,255,255,0.92)",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {clockStr}
-              </span>
-            )}
-          </div>
-
-          {/* Right: Timer + (Weather when music live) + Battery */}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "flex-end",
-              gap: showMusicLive ? 5 : 6,
-              minWidth: 0,
-            }}
-          >
-            {timerPill}
-            {showMusicLive && weatherChip}
-            {batteryChip}
-          </div>
+          {compactHeaderInner}
         </button>
+      </div>
 
-        {/* Expanded Notch Content */}
-        {expanded && (
+      {/* Fixed-layout GPU-composited Expanded Notch Shell (484×310, zero layout thrashing) */}
+      {renderedExpanded && (
+        <div
+          ref={expandedShellRef}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: expandedTarget.w,
+            height: expandedTarget.h,
+            borderRadius: isMacNotch
+              ? `0px 0px ${expandedTarget.r}px ${expandedTarget.r}px`
+              : `${expandedTarget.r}px`,
+            overflow: "hidden",
+            transformOrigin: "top left",
+            opacity: 0,
+            visibility: "hidden",
+            pointerEvents: "none",
+            zIndex: 3,
+            display: "flex",
+            flexDirection: "column",
+          }}
+        >
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-label="Contraer Notch"
+            onClick={() => {
+              clearCollapseTimer();
+              expandedRef.current = false;
+              setExpanded(false);
+              setShowNotifications(false);
+            }}
+            style={{
+              height: compactDims.h,
+              minHeight: compactDims.h,
+              width: "100%",
+              padding: "0 13px",
+              border: "none",
+              background: "transparent",
+              color: "inherit",
+              fontFamily: "inherit",
+              textAlign: "left",
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
+              alignItems: "center",
+              gap: 8,
+              cursor: "pointer",
+            }}
+          >
+            {compactHeaderInner}
+          </button>
+
           <div
             style={{
               flex: 1,
@@ -2317,8 +2623,8 @@ export function NotchApp() {
               </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Transient Liquid Glass Notification Toast below compact Notch */}
       {!expanded && renderedToast && !isFullscreen && (

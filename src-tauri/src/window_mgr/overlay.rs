@@ -52,6 +52,163 @@ pub(crate) fn enforce_overlay_ex_style(style_new: u32, allow_focus: bool) -> u32
     s
 }
 
+const SETTINGS_STYLE_GUARD_SUBCLASS_ID: usize = 0x4C47_5347;
+
+struct SettingsStyleGuard {
+    force_toolwindow: AtomicBool,
+    installed: AtomicBool,
+}
+
+fn settings_guard_map() -> &'static Mutex<HashMap<isize, Arc<SettingsStyleGuard>>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, Arc<SettingsStyleGuard>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn enforce_settings_ex_style(style_new: u32, force_toolwindow: bool) -> u32 {
+    if force_toolwindow {
+        (style_new | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0
+    } else {
+        style_new
+    }
+}
+
+unsafe extern "system" fn settings_style_guard_proc(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    uidsubclass: usize,
+    dwrefdata: usize,
+) -> LRESULT {
+    if umsg == WM_STYLECHANGING
+        && wparam.0 as i32 == GWL_EXSTYLE.0
+        && lparam.0 != 0
+        && dwrefdata != 0
+    {
+        let guard = &*(dwrefdata as *const SettingsStyleGuard);
+        if guard.force_toolwindow.load(Ordering::Acquire) {
+            let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+            ss.styleNew = enforce_settings_ex_style(ss.styleNew, true);
+        }
+    } else if umsg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(settings_style_guard_proc), uidsubclass);
+        settings_guard_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(hwnd.0 as isize));
+        if dwrefdata != 0 {
+            drop(Arc::from_raw(dwrefdata as *const SettingsStyleGuard));
+        }
+    }
+    DefSubclassProc(hwnd, umsg, wparam, lparam)
+}
+
+/// Installs a toggleable `WM_STYLECHANGING` subclass on the Settings window so `tao`'s
+/// `win.show()` cannot strip `WS_EX_TOOLWINDOW` before Windhawk/DWM intercepts `ShowWindow`.
+pub fn install_settings_toolwindow_guard(win: &WebviewWindow, force_toolwindow: bool) {
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let key = raw_hwnd.0 as isize;
+    let guard = {
+        let mut map = settings_guard_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map
+            .entry(key)
+            .or_insert_with(|| {
+                Arc::new(SettingsStyleGuard {
+                    force_toolwindow: AtomicBool::new(force_toolwindow),
+                    installed: AtomicBool::new(false),
+                })
+            })
+            .clone();
+        entry.force_toolwindow.store(force_toolwindow, Ordering::Release);
+        entry
+    };
+
+    let hwnd_raw = raw_hwnd.0 as isize;
+    let apply_if_forced = move || unsafe {
+        if force_toolwindow {
+            let hwnd = HWND(hwnd_raw as _);
+            let cur = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let desired = enforce_settings_ex_style(cur, true);
+            if desired != cur {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+            }
+        }
+    };
+
+    if guard.installed.load(Ordering::Acquire) {
+        apply_if_forced();
+        return;
+    }
+
+    let is_owner_thread =
+        unsafe { GetWindowThreadProcessId(HWND(hwnd_raw as _), None) == GetCurrentThreadId() };
+    let guard_for_install = Arc::clone(&guard);
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let install_on_current_thread = move || {
+        if !guard_for_install.installed.swap(true, Ordering::SeqCst) {
+            let hwnd = HWND(hwnd_raw as _);
+            let raw_ptr = Arc::into_raw(Arc::clone(&guard_for_install)) as usize;
+            let ok = unsafe {
+                SetWindowSubclass(
+                    hwnd,
+                    Some(settings_style_guard_proc),
+                    SETTINGS_STYLE_GUARD_SUBCLASS_ID,
+                    raw_ptr,
+                )
+                .as_bool()
+            };
+            if !ok {
+                guard_for_install.installed.store(false, Ordering::SeqCst);
+                unsafe {
+                    drop(Arc::from_raw(raw_ptr as *const SettingsStyleGuard));
+                }
+            }
+        }
+        let _ = done_tx.try_send(());
+    };
+
+    if is_owner_thread {
+        install_on_current_thread();
+    } else if win.run_on_main_thread(install_on_current_thread).is_ok() {
+        let _ = done_rx.recv_timeout(std::time::Duration::from_millis(250));
+    }
+
+    apply_if_forced();
+}
+
+/// Toggles the Settings toolwindow guard flag first and then updates `GWL_EXSTYLE`
+/// directly via `SetWindowLongW` (without calling `ShowWindow`).
+pub fn set_settings_force_toolwindow(win: &WebviewWindow, force_toolwindow: bool) {
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let key = raw_hwnd.0 as isize;
+    if let Some(guard) = settings_guard_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        guard.force_toolwindow.store(force_toolwindow, Ordering::Release);
+    }
+    let hwnd = HWND(raw_hwnd.0 as _);
+    unsafe {
+        let cur = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let desired = if force_toolwindow {
+            (cur | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0
+        } else {
+            (cur & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0
+        };
+        if desired != cur {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+        }
+    }
+}
+
 pub fn set_window_toolwindow_flag(window: &WebviewWindow, toolwindow: bool) {
     if let Ok(raw_hwnd) = window.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as _);
@@ -1069,6 +1226,26 @@ mod tests {
         assert_eq!(
             with_focus & (WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0),
             WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0
+        );
+    }
+
+    #[test]
+    fn enforce_settings_ex_style_preserves_focusability_and_toggles_toolwindow() {
+        use windows::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TOPMOST};
+        let base = WS_EX_LAYERED.0 | WS_EX_APPWINDOW.0;
+
+        let forced = enforce_settings_ex_style(base, true);
+        assert_ne!(forced & WS_EX_TOOLWINDOW.0, 0);
+        assert_eq!(forced & WS_EX_APPWINDOW.0, 0);
+        assert_eq!(forced & WS_EX_NOACTIVATE.0, 0);
+        assert_eq!(forced & WS_EX_LAYERED.0, WS_EX_LAYERED.0);
+
+        let released_base = WS_EX_TOPMOST.0 | WS_EX_APPWINDOW.0;
+        assert_eq!(enforce_settings_ex_style(released_base, false), released_base);
+        let released_with_tool = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0;
+        assert_eq!(
+            enforce_settings_ex_style(released_with_tool, false),
+            released_with_tool
         );
     }
 }

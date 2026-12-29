@@ -13,7 +13,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use system::audio::{AppAudioSessionDto, AudioController, AudioState};
+use system::audio::{
+    spawn_audio_reactive_worker, AppAudioSessionDto, AudioController, AudioReactiveSample,
+    AudioState,
+};
 use system::brightness::{BrightnessController, BrightnessState, BrightnessSyncBenchmark};
 use system::clipboard::{write_files_to_clipboard_raw, ClipboardController, ClipboardEntryDto};
 use system::connectivity::{self, BluetoothMenuStateDto, ConnectivityController, WifiMenuStateDto};
@@ -46,11 +49,11 @@ use window_mgr::fullscreen::{check_edges_occupied_on_primary, is_top_occupied_on
 use window_mgr::overlay::{
     cloak_and_hide_all_windows, cloak_and_hide_window_before_destroy, configure_settings_window,
     focus_overlay_window, get_primary_monitor_rect, get_primary_work_area,
-    hide_all_registered_hwnds_immediate, hide_native_hardware_osd_if_present, is_app_shutting_down,
-    position_dock_window, position_initial_windows, reposition_all_overlays,
-    restore_focus_if_current, set_window_allow_focus, set_window_capture_excluded,
-    set_window_cloaked, set_window_toolwindow_flag, unregister_overlay_hwnd, MonitorRect,
-    WEBVIEW2_BROWSER_ARGS,
+    hide_all_registered_hwnds_immediate, hide_native_hardware_osd_if_present,
+    install_settings_toolwindow_guard, is_app_shutting_down, position_dock_window,
+    position_initial_windows, reposition_all_overlays, restore_focus_if_current,
+    set_settings_force_toolwindow, set_window_allow_focus, set_window_capture_excluded,
+    set_window_cloaked, unregister_overlay_hwnd, MonitorRect, WEBVIEW2_BROWSER_ARGS,
 };
 use window_mgr::widgets::{DesktopWidgetConfig, WidgetManager};
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -228,6 +231,7 @@ pub struct AppState {
     pub bottom_appbar: Arc<EdgeAppBarGuard>,
     pub dock_bottom_occupied: Arc<AtomicBool>,
     pub side_hud_osd_active: Arc<AtomicBool>,
+    pub music_reactive_enabled: Arc<AtomicBool>,
 }
 
 fn effective_dock_bottom_margin(settings: &AppSettings) -> i32 {
@@ -321,7 +325,7 @@ async fn mark_overlay_ready(
                     .get_or_init(|| Mutex::new("center"))
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                set_window_toolwindow_flag(&win, false);
+                set_settings_force_toolwindow(&win, false);
                 set_window_cloaked(&win, false);
                 let _ = win.set_focus();
                 spawn_settings_glide_animation(win, app.clone(), orig);
@@ -911,6 +915,13 @@ fn update_app_settings(
     state: State<AppState>,
 ) -> Result<AppSettings, String> {
     let saved = state.settings.update(settings)?;
+    state
+        .music_reactive_enabled
+        .store(saved.music_reactive_glass, Ordering::Release);
+    if !saved.music_reactive_glass {
+        let _ = app.emit_to("dock", "audio:reactive", AudioReactiveSample::ZERO);
+        let _ = app.emit_to("notch", "audio:reactive", AudioReactiveSample::ZERO);
+    }
     state.interaction.apply_settings(&saved);
     state.notifications.set_config(
         saved.notch_handle_notifications,
@@ -996,10 +1007,45 @@ pub(crate) fn compute_settings_glide_bounds(
     (target_x, start_y, target_y, phys_w, phys_h)
 }
 
+pub(crate) fn compute_settings_spring_y(
+    start_y: i32,
+    target_y: i32,
+    t: f64,
+    mon: MonitorRect,
+    phys_h: i32,
+    scale: f64,
+) -> i32 {
+    if t <= 0.0 {
+        return start_y;
+    }
+    if t >= 1.0 {
+        return target_y;
+    }
+    let delta = (target_y - start_y) as f64;
+    if delta.abs() < 1.0 {
+        return target_y;
+    }
+    let damping = 4.6_f64;
+    let freq = 4.6_f64;
+    let end_val = 1.0 - (-damping).exp() * freq.cos();
+    let raw = 1.0 - (-damping * t).exp() * (freq * t).cos() + t * (1.0 - end_val);
+    let max_overshoot = 10.0 * scale;
+    let raw_y = if raw > 1.0 {
+        let ratio = (max_overshoot / (delta.abs() * 0.067)).min(1.0);
+        target_y as f64 + (raw - 1.0) * delta * ratio
+    } else {
+        start_y as f64 + delta * raw
+    };
+    let min_y = mon.y as f64;
+    let max_y = (mon.y + mon.h - phys_h).max(mon.y) as f64;
+    raw_y.round().clamp(min_y, max_y) as i32
+}
+
 fn spawn_settings_glide_animation(win: WebviewWindow, app: tauri::AppHandle, origin: &'static str) {
     let mon = get_primary_monitor_rect();
     let scale = win.scale_factor().unwrap_or(1.0);
-    let (target_x, start_y, target_y, _, _) = compute_settings_glide_bounds(mon, scale, origin);
+    let (target_x, start_y, target_y, _, phys_h) =
+        compute_settings_glide_bounds(mon, scale, origin);
     let _ = win.emit("settings:reveal", serde_json::json!({ "origin": origin }));
     if start_y == target_y {
         return;
@@ -1013,7 +1059,7 @@ fn spawn_settings_glide_animation(win: WebviewWindow, app: tauri::AppHandle, ori
     let _ = std::thread::Builder::new()
         .name("lumina-settings-glide".to_string())
         .spawn(move || {
-            const DURATION_MS: f64 = 320.0;
+            const DURATION_MS: f64 = 380.0;
             let start = Instant::now();
             let mut last_y = start_y;
             loop {
@@ -1025,8 +1071,7 @@ fn spawn_settings_glide_animation(win: WebviewWindow, app: tauri::AppHandle, ori
                 }
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let t = (elapsed_ms / DURATION_MS).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - t).powi(4);
-                let cur_y = (start_y as f64 + (target_y - start_y) as f64 * eased).round() as i32;
+                let cur_y = compute_settings_spring_y(start_y, target_y, t, mon, phys_h, scale);
                 if cur_y != last_y || t >= 1.0 {
                     last_y = cur_y;
                     unsafe {
@@ -1054,6 +1099,43 @@ fn spawn_settings_glide_animation(win: WebviewWindow, app: tauri::AppHandle, ori
         });
 }
 
+fn reveal_existing_settings_window(
+    app: &tauri::AppHandle,
+    existing: &WebviewWindow,
+    section: Option<String>,
+    orig: &'static str,
+) {
+    let is_visible = existing.is_visible().unwrap_or(false);
+    let is_minimized = existing.is_minimized().unwrap_or(false);
+    if is_visible && !is_minimized {
+        set_settings_force_toolwindow(existing, false);
+        set_window_cloaked(existing, false);
+        let _ = existing.set_focus();
+    } else if is_minimized {
+        set_settings_force_toolwindow(existing, false);
+        set_window_cloaked(existing, false);
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+    } else {
+        set_settings_force_toolwindow(existing, true);
+        set_window_cloaked(existing, true);
+        let _ = existing.show();
+        unsafe {
+            let _ = DwmFlush();
+        }
+        set_settings_force_toolwindow(existing, false);
+        set_window_cloaked(existing, false);
+        let _ = existing.set_focus();
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        sync_settings_backdrop_region(existing, &state.backdrop);
+    }
+    if let Some(sec) = section {
+        let _ = app.emit("settings:navigate", sec);
+    }
+    let _ = existing.emit("settings:reveal", serde_json::json!({ "origin": orig }));
+}
+
 struct ResetFlagOnDrop(&'static AtomicBool);
 
 impl Drop for ResetFlagOnDrop {
@@ -1069,18 +1151,7 @@ fn open_settings_window_impl(
 ) -> Result<(), String> {
     let orig = normalize_settings_origin(origin.as_deref());
     if let Some(existing) = app.get_webview_window("settings") {
-        set_window_toolwindow_flag(&existing, false);
-        set_window_cloaked(&existing, false);
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        if let Some(state) = app.try_state::<AppState>() {
-            sync_settings_backdrop_region(&existing, &state.backdrop);
-        }
-        if let Some(sec) = section {
-            let _ = app.emit("settings:navigate", sec);
-        }
-        let _ = existing.emit("settings:reveal", serde_json::json!({ "origin": orig }));
+        reveal_existing_settings_window(app, &existing, section, orig);
         return Ok(());
     }
 
@@ -1094,18 +1165,7 @@ fn open_settings_window_impl(
 
     // Re-check after acquiring the guard in case another caller just finished creating it.
     if let Some(existing) = app.get_webview_window("settings") {
-        set_window_toolwindow_flag(&existing, false);
-        set_window_cloaked(&existing, false);
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        if let Some(state) = app.try_state::<AppState>() {
-            sync_settings_backdrop_region(&existing, &state.backdrop);
-        }
-        if let Some(sec) = section {
-            let _ = app.emit("settings:navigate", sec);
-        }
-        let _ = existing.emit("settings:reveal", serde_json::json!({ "origin": orig }));
+        reveal_existing_settings_window(app, &existing, section, orig);
         return Ok(());
     }
 
@@ -1136,15 +1196,15 @@ fn open_settings_window_impl(
         .transparent(true)
         .shadow(false)
         .always_on_top(false)
-        .skip_taskbar(false)
+        .skip_taskbar(true)
         .visible(false)
-        .focused(true)
+        .focused(false)
         .build()
         .map_err(|e| format!("Failed to open settings window: {e}"))?;
 
     set_window_cloaked(&win, true);
     configure_settings_window(&win);
-    set_window_toolwindow_flag(&win, true);
+    install_settings_toolwindow_guard(&win, true);
     let mon = get_primary_monitor_rect();
     let scale = win.scale_factor().unwrap_or(1.0);
     let (target_x, start_y, _, _, _) = compute_settings_glide_bounds(mon, scale, orig);
@@ -1163,6 +1223,7 @@ fn open_settings_window_impl(
                 sync_settings_backdrop_region(&win_ev, &backdrop_ev);
             }
             WindowEvent::CloseRequested { .. } => {
+                set_settings_force_toolwindow(&win_ev, true);
                 cloak_and_hide_window_before_destroy(&win_ev);
                 backdrop_ev.set_region_active("settings", false);
             }
@@ -1183,6 +1244,7 @@ fn open_settings_window_impl(
         let win_ev = win.clone();
         win.on_window_event(move |event| match event {
             WindowEvent::CloseRequested { .. } => {
+                set_settings_force_toolwindow(&win_ev, true);
                 cloak_and_hide_window_before_destroy(&win_ev);
             }
             WindowEvent::Destroyed => {
@@ -1217,7 +1279,7 @@ fn open_settings_window_impl(
             unsafe {
                 let _ = DwmFlush();
             }
-            set_window_toolwindow_flag(&win_fallback, false);
+            set_settings_force_toolwindow(&win_fallback, false);
             set_window_cloaked(&win_fallback, false);
             let _ = win_fallback.set_focus();
             if let Some(state) = app_fallback.try_state::<AppState>() {
@@ -1693,6 +1755,8 @@ pub fn run() {
             interaction.set_dock_bottom_occupied(initial_bottom_occupied);
             let dock_bottom_occupied = Arc::new(AtomicBool::new(initial_bottom_occupied));
             let side_hud_osd_active = Arc::new(AtomicBool::new(false));
+            let music_reactive_enabled =
+                Arc::new(AtomicBool::new(cur_settings.music_reactive_glass));
             let ready_overlays: Arc<Mutex<HashSet<String>>> =
                 Arc::new(Mutex::new(HashSet::new()));
 
@@ -1775,6 +1839,25 @@ pub fn run() {
             let media = MediaController::new(Some(Box::new(move |st| {
                 let _ = media_emit_handle.emit("media:changed", st);
             })));
+
+            let reactive_app = app.handle().clone();
+            let reactive_settings = Arc::clone(&settings);
+            spawn_audio_reactive_worker(
+                Arc::clone(&music_reactive_enabled),
+                audio.endpoint_dirty_flag(),
+                move |sample| {
+                    if is_app_shutting_down() {
+                        return;
+                    }
+                    let cur = reactive_settings.get();
+                    if cur.dock_enabled && reactive_app.get_webview_window("dock").is_some() {
+                        let _ = reactive_app.emit_to("dock", "audio:reactive", sample);
+                    }
+                    if cur.notch_enabled && reactive_app.get_webview_window("notch").is_some() {
+                        let _ = reactive_app.emit_to("notch", "audio:reactive", sample);
+                    }
+                },
+            );
 
             let metrics_emit_handle = app.handle().clone();
             let metrics = MetricsController::new(Some(Box::new(move |m| {
@@ -1939,6 +2022,7 @@ pub fn run() {
                 bottom_appbar: Arc::clone(&bottom_appbar),
                 dock_bottom_occupied: Arc::clone(&dock_bottom_occupied),
                 side_hud_osd_active: Arc::clone(&side_hud_osd_active),
+                music_reactive_enabled: Arc::clone(&music_reactive_enabled),
             });
 
             spawn_edge_watcher(
@@ -2458,5 +2542,18 @@ mod tests {
         assert_eq!(tx_d, tx_c);
         assert_eq!(ty_d, ty_c);
         assert!(sy_d > ty_d, "dock origin must start below center");
+
+        assert_eq!(compute_settings_spring_y(sy_n, ty_n, 0.0, mon, ph, 1.0), sy_n);
+        assert_eq!(compute_settings_spring_y(sy_n, ty_n, 1.0, mon, ph, 1.0), ty_n);
+        let peak_n = compute_settings_spring_y(sy_n, ty_n, 0.51, mon, ph, 1.0);
+        assert!(
+            peak_n > ty_n && peak_n <= ty_n + 10,
+            "notch spring should overshoot subtly past center: peak={peak_n} target={ty_n}"
+        );
+        let peak_d = compute_settings_spring_y(sy_d, ty_d, 0.51, mon, ph, 1.0);
+        assert!(
+            peak_d < ty_d && peak_d >= ty_d - 10,
+            "dock spring should overshoot subtly past center: peak={peak_d} target={ty_d}"
+        );
     }
 }

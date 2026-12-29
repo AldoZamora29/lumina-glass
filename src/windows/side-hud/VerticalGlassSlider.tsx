@@ -28,9 +28,39 @@ export function VerticalGlassSlider({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const [isPulsing, setIsPulsing] = useState(false);
+  const prevValRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
 
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
+
+  useEffect(() => {
+    if (prevValRef.current === null) {
+      prevValRef.current = clamped;
+      return;
+    }
+    if (prevValRef.current === clamped) return;
+    prevValRef.current = clamped;
+    if (isDragging) return;
+    setIsPulsing(true);
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current);
+    }
+    pulseTimerRef.current = window.setTimeout(() => {
+      pulseTimerRef.current = null;
+      setIsPulsing(false);
+    }, 340);
+  }, [clamped, isDragging]);
+
+  useEffect(() => {
+    return () => {
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = null;
+      }
+    };
+  }, []);
   const iconOnWhite = fillPct >= 22;
   const renderedIcon =
     typeof icon === "function"
@@ -175,15 +205,14 @@ export function VerticalGlassSlider({
 
         {/* Crisp white bottom-up pill fill */}
         <div
+          className={`slider-fill-liquid slider-fill-vertical${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
           style={{
             position: "absolute",
             left: 0,
             right: 0,
             bottom: 0,
             height: `${fillPct}%`,
-            background: "rgba(255, 255, 255, 0.94)",
             borderRadius: fillPct > 94 ? 17 : "4px 4px 17px 17px",
-            transition: isDragging ? "none" : "height 95ms cubic-bezier(0.22, 1, 0.36, 1)",
             zIndex: 1,
           }}
         />

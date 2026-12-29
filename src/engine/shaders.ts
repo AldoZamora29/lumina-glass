@@ -67,6 +67,7 @@ uniform float uBottomFillets[4];
 uniform int uRectCount;
 uniform float uSmoothK;
 uniform vec4 uDockBulge; // (cx, radius, height, smoothK) in CSS px
+uniform vec4 uMusicReactive; // (level 0..1, beat 0..1, phase radians, strength 0..1)
 
 // Liquid Glass optical parameters
 uniform float uBlur;          // 0.1..2.8 (default 1.35)
@@ -175,6 +176,30 @@ float sceneSdf(vec2 pxPos) {
       di = sminPoly(di, dBulge, bK);
     }
 
+    // Music-reactive organic liquid contour wave on primary capsule
+    if (i == 0 && uMusicReactive.w > 0.001 && (uMusicReactive.x > 0.002 || uMusicReactive.y > 0.002)) {
+      float u = clamp((pxPos.x - r.x) / max(r.z, 1.0), 0.0, 1.0);
+      float edgeMask = sin(u * 3.14159265);
+      float flushGuard = 1.0;
+      if (uTopFillets[0] > 0.5) {
+        flushGuard *= smoothstep(0.0, 10.0 * uDpr, pxPos.y);
+      }
+      if (uBottomFillets[0] > 0.5) {
+        flushGuard *= smoothstep(0.0, 10.0 * uDpr, uResolution.y - pxPos.y);
+      }
+      float tPhase = uMusicReactive.z;
+      float mLevel = uMusicReactive.x;
+      float mBeat = uMusicReactive.y;
+      float mStr = uMusicReactive.w;
+      float w1 = sin(u * 12.56637 + tPhase * 3.4);
+      float w2 = sin(u * 21.99115 - tPhase * 4.9 + 1.25) * 0.55;
+      float w3 = cos(u * 6.283185 + tPhase * 2.0) * 0.4;
+      float ripple = w1 * 0.52 + w2 * 0.34 + w3 * 0.30;
+      float ampPx = (mLevel * 3.0 + mBeat * 4.6) * mStr * uDpr;
+      float breathePx = mBeat * 2.2 * mStr * uDpr;
+      di -= (ripple * ampPx + breathePx) * edgeMask * flushGuard;
+    }
+
     d = (i == 0) ? di : sminPoly(d, di, uSmoothK * uDpr);
   }
   return d;
@@ -241,12 +266,17 @@ void main() {
   float lensCurve = pow(edgeT, 2.0);
   float caCurve = pow(edgeT, 1.35);
 
+  // Subtle beat-driven boost to refraction and chromatic dispersion
+  float musicBeatFx = clamp(uMusicReactive.y, 0.0, 1.0) * clamp(uMusicReactive.w, 0.0, 1.0);
+  float dynRefraction = uRefraction * (1.0 + musicBeatFx * 0.28);
+  float dynChromatic = uChromatic + musicBeatFx * 0.32;
+
   // Snell-style refractive UV displacement + physical RGB chromatic dispersion
   vec2 uvTopLeft = vec2(vUv.x, 1.0 - vUv.y);
-  vec2 refractPx = -n * lensCurve * (16.0 * uRefraction * uDpr);
+  vec2 refractPx = -n * lensCurve * (16.0 * dynRefraction * uDpr);
   vec2 refractUv = refractPx / uResolution;
-  float caGate = step(0.001, uChromatic);
-  vec2 caOffset = -n * (caCurve * 11.0 + 1.2) * uChromatic * caGate * uDpr / uResolution;
+  float caGate = step(0.001, dynChromatic);
+  vec2 caOffset = -n * (caCurve * 11.0 + 1.2) * dynChromatic * caGate * uDpr / uResolution;
 
   // Sample crisp refracted bezel + Dual-Kawase blurred core through dynamic backdrop ROI
   vec2 roiMin = uRoiRect.xy;
@@ -271,7 +301,7 @@ void main() {
   // Crystal-clear interior at low uBlur (0.10..0.55) + crisp optical edge/CA preservation
   float coreSharpMix = 1.0 - smoothstep(0.08, 0.55, uBlur);
   float sharpWeight = clamp(
-    max(coreSharpMix, lensCurve * 0.68 + caCurve * 0.22 * min(uChromatic, 1.0)),
+    max(coreSharpMix, lensCurve * 0.68 + caCurve * 0.22 * min(dynChromatic, 1.0)),
     0.0,
     0.96
   );
@@ -288,21 +318,21 @@ void main() {
   vec3 tintColor = uTintColor;
   vec3 color = mix(glassBg, tintColor, edgeAlpha);
 
-  // Directional Fresnel specular rim highlight + prismatic RGB dispersion proportional to uChromatic
+  // Directional Fresnel specular rim highlight + prismatic RGB dispersion proportional to dynChromatic
   float topLeftBias = clamp(dot(-n, normalize(vec2(-0.65, -0.75))) * 0.5 + 0.5, 0.15, 1.0);
   float outerRimG = exp(-abs(d) / (1.35 * uDpr));
-  float rimShift = 1.2 * uChromatic * uDpr;
+  float rimShift = 1.2 * dynChromatic * uDpr;
   float outerRimR = exp(-abs(d + rimShift) / (1.55 * uDpr));
   float outerRimB = exp(-abs(d - rimShift) / (1.55 * uDpr));
   float innerSheen = smoothstep(bezelWidth, 0.0, -d) * 0.08;
 
   vec3 rimChannels = vec3(outerRimR, outerRimG, outerRimB) * (0.24 + 0.34 * topLeftBias);
   vec3 neutralRim = vec3(outerRimG * (0.24 + 0.34 * topLeftBias));
-  float caBlend = clamp(uChromatic * 0.65, 0.0, 1.0);
+  float caBlend = clamp(dynChromatic * 0.65, 0.0, 1.0);
   vec3 rimCombined = (mix(neutralRim, rimChannels, caBlend) + vec3(innerSheen * topLeftBias)) * uRimStrength;
 
-  // Prismatic warm/cool fringe glints on curved edge when uChromatic > 0
-  float prismEdge = exp(-abs(d + 1.8 * uDpr) / (3.4 * uDpr)) * (0.14 * uChromatic * uRimStrength);
+  // Prismatic warm/cool fringe glints on curved edge when dynChromatic > 0
+  float prismEdge = exp(-abs(d + 1.8 * uDpr) / (3.4 * uDpr)) * (0.14 * dynChromatic * uRimStrength);
   float angleBias = dot(n, normalize(vec2(0.7, -0.7)));
   vec3 prismTint = mix(vec3(0.22, 0.72, 1.0), vec3(1.0, 0.42, 0.25), clamp(angleBias * 0.5 + 0.5, 0.0, 1.0));
 
