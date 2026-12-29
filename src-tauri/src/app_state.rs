@@ -18,6 +18,8 @@ use crate::system::settings::{AppSettings, GlassOpticsDto, SettingsStore};
 use crate::system::sys_status::SystemStatusController;
 use crate::system::timer::TimerController;
 use crate::system::updater::UpdateManager;
+use crate::system::usb_devices::UsbDevicesController;
+use crate::system::virtual_desktops::VirtualDesktopController;
 use crate::system::weather::WeatherController;
 use crate::window_mgr::appbar::{
     compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard,
@@ -218,6 +220,8 @@ pub struct AppState {
     pub last_auto_preset: Arc<Mutex<Option<String>>>,
     pub dnd_before_pomodoro: Arc<Mutex<Option<bool>>>,
     pub updater: Arc<UpdateManager>,
+    pub usb_devices: Arc<UsbDevicesController>,
+    pub virtual_desktops: Arc<VirtualDesktopController>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +358,8 @@ pub(crate) fn perform_graceful_shutdown(app: &tauri::AppHandle, state: &AppState
     state.notifications.shutdown();
     state.weather.shutdown();
     state.connectivity.shutdown();
+    state.usb_devices.shutdown();
+    state.virtual_desktops.shutdown();
     state.win_key.shutdown();
     state.taskbar.force_restore_now();
 }
@@ -363,7 +369,7 @@ pub(crate) fn apply_capture_excluded_to_all_windows(
     widgets: &WidgetManager,
     excluded: bool,
 ) {
-    for label in ["notch", "side-hud", "dock", "settings", "spotlight"] {
+    for label in ["notch", "side-hud", "dock", "settings", "spotlight", "onboarding"] {
         if let Some(win) = app.get_webview_window(label) {
             set_window_capture_excluded(&win, excluded);
         }
@@ -389,7 +395,7 @@ pub fn trigger_prepare_screenshot_capture(app: &tauri::AppHandle) {
     state.backdrop.set_capture_mode(true);
 
     let snap = state.interaction.snapshot();
-    for label in ["notch", "dock", "settings", "spotlight"] {
+    for label in ["notch", "dock", "settings", "spotlight", "onboarding"] {
         if let Some(win) = app.get_webview_window(label) {
             set_window_capture_excluded(&win, false);
         }

@@ -259,6 +259,26 @@ const es = {
     "notif.appFallback": "aplicación",
     "notif.appLabelFallback": "Aplicación",
     "notif.dismissTooltip": "Descartar notificación",
+
+    // Live Activities (Bluetooth, USB, Virtual Desktops) & multi-source media
+    "live.dismissAria": "Cerrar actividad en vivo",
+    "live.btConnected": "Bluetooth conectado",
+    "live.btDisconnected": "Bluetooth desconectado",
+    "live.btBattery": "Batería: {pct}%",
+    "live.usbConnected": "Unidad USB conectada",
+    "live.usbDisconnected": "Unidad USB desconectada",
+    "live.usbDefaultLabel": "Unidad extraíble",
+    "live.usbOpen": "Abrir",
+    "live.usbEject": "Expulsar",
+    "live.usbEjecting": "Expulsando…",
+    "live.usbEjected": "Expulsada",
+    "live.usbEjectError": "En uso",
+    "live.vdesktopLabel": "Escritorio {current} / {total}",
+    "live.vdesktopPrevAria": "Escritorio anterior",
+    "live.vdesktopNextAria": "Escritorio siguiente",
+    "music.sourcesLabel": "Fuentes",
+    "music.switchSourceAria": "Cambiar reproductor a {source}",
+    "music.moreSourcesTooltip": "{count} reproductores activos",
 };
 
 export type NotchI18nKey = keyof typeof es;
@@ -524,6 +544,26 @@ const en: Record<NotchI18nKey, string> = {
     "notif.appFallback": "app",
     "notif.appLabelFallback": "App",
     "notif.dismissTooltip": "Dismiss notification",
+
+    // Live Activities (Bluetooth, USB, Virtual Desktops) & multi-source media
+    "live.dismissAria": "Dismiss live activity",
+    "live.btConnected": "Bluetooth connected",
+    "live.btDisconnected": "Bluetooth disconnected",
+    "live.btBattery": "Battery: {pct}%",
+    "live.usbConnected": "USB drive connected",
+    "live.usbDisconnected": "USB drive disconnected",
+    "live.usbDefaultLabel": "Removable drive",
+    "live.usbOpen": "Open",
+    "live.usbEject": "Eject",
+    "live.usbEjecting": "Ejecting…",
+    "live.usbEjected": "Ejected",
+    "live.usbEjectError": "In use",
+    "live.vdesktopLabel": "Desktop {current} / {total}",
+    "live.vdesktopPrevAria": "Previous desktop",
+    "live.vdesktopNextAria": "Next desktop",
+    "music.sourcesLabel": "Sources",
+    "music.switchSourceAria": "Switch player to {source}",
+    "music.moreSourcesTooltip": "{count} active players",
 };
 
 export const NOTCH_I18N: {

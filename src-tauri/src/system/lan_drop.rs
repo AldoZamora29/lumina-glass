@@ -70,7 +70,7 @@ pub fn validate_http_request_token(request_line: &str, expected_token: &str) -> 
     if expected_token.is_empty() {
         return false;
     }
-    let mut parts = request_line.trim().split_whitespace();
+    let mut parts = request_line.split_whitespace();
     let Some(method) = parts.next() else {
         return false;
     };

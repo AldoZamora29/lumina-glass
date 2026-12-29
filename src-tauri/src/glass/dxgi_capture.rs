@@ -206,7 +206,7 @@ impl DxgiPipeline {
         window_id: &str,
         region: CaptureRegion,
         power_saver: bool,
-    ) -> windows::core::Result<Option<(u32, u32, f32, [f32; 4], Vec<u8>)>> {
+    ) -> windows::core::Result<Option<CapturedFrameData>> {
         let (eff_region, roi_norm) = compute_effective_capture_rect(region);
         let Some((left, top, w, h)) =
             clamp_region_to_monitor(eff_region, self.mon_x, self.mon_y, self.mon_w, self.mon_h)
@@ -299,12 +299,14 @@ impl DxgiPipeline {
     }
 }
 
+type CapturedFrameData = (u32, u32, f32, [f32; 4], Vec<u8>);
+
 /// Fallback / secondary-monitor GDI BitBlt capture over virtual desktop coordinates.
 /// Also honors `WDA_EXCLUDEFROMCAPTURE` on Windows 10/11.
 fn gdi_capture_region(
     region: CaptureRegion,
     power_saver: bool,
-) -> Option<(u32, u32, f32, [f32; 4], Vec<u8>)> {
+) -> Option<CapturedFrameData> {
     unsafe {
         let mut vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let mut vy = GetSystemMetrics(SM_YVIRTUALSCREEN);

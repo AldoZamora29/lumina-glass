@@ -1168,6 +1168,8 @@ pub fn configure_settings_window(window: &WebviewWindow) {
     }
 }
 
+pub type InitialOverlayLayout = (MonitorRect, (i32, i32, i32, i32), (i32, i32, i32, i32));
+
 /// Positions `notch` (top-center) and `side-hud` (right-edge vertically centered)
 /// and registers their physical screen coordinates in `BackdropStore`.
 pub fn position_initial_windows(
@@ -1175,7 +1177,7 @@ pub fn position_initial_windows(
     store: &BackdropStore,
     capture_excluded: bool,
     keep_cloaked_until_ready: bool,
-) -> (MonitorRect, (i32, i32, i32, i32), (i32, i32, i32, i32)) {
+) -> InitialOverlayLayout {
     let mon = get_primary_monitor_rect();
 
     let mut notch_rect = (mon.x + (mon.w - 520) / 2, mon.y, 520, 340);
@@ -1275,6 +1277,7 @@ pub fn position_notch_window_on_monitor(
 /// Positions the bottom-center `dock` window on `monitor_index` (`-1` = primary)
 /// and registers its DXGI capture region.
 /// Returns the default physical-pixel hit rect for dynamic click-through.
+#[allow(clippy::too_many_arguments)]
 pub fn position_dock_window_on_monitor(
     app: &AppHandle,
     store: &BackdropStore,

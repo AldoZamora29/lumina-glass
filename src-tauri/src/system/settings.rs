@@ -123,6 +123,10 @@ pub struct DockStackConfig {
     pub view_mode: String, // "grid" | "list"
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -145,6 +149,8 @@ pub struct AppSettings {
     pub notch_smart_hide_delay_ms: u64,
     pub notch_handle_notifications: bool,
     pub notch_suppress_windows_toasts: bool,
+    #[serde(default = "default_true")]
+    pub notch_live_activities_enabled: bool,
     pub media_art_bg_opacity: f64,
     pub launch_at_startup: bool,
     pub dock_enabled: bool,
@@ -188,6 +194,8 @@ pub struct AppSettings {
     pub auto_battery_optics_enabled: bool,
     pub auto_check_updates: bool,
     pub language: String,
+    #[serde(default = "default_true")]
+    pub onboarding_completed: bool,
     pub dock_stacks: Vec<DockStackConfig>,
 }
 
@@ -213,6 +221,7 @@ impl Default for AppSettings {
             notch_smart_hide_delay_ms: 1500,
             notch_handle_notifications: true,
             notch_suppress_windows_toasts: true,
+            notch_live_activities_enabled: true,
             media_art_bg_opacity: 0.25,
             launch_at_startup: false,
             dock_enabled: true,
@@ -256,6 +265,7 @@ impl Default for AppSettings {
             auto_battery_optics_enabled: false,
             auto_check_updates: true,
             language: "auto".to_string(),
+            onboarding_completed: false,
             dock_stacks: Vec::new(),
         }
     }
@@ -431,26 +441,36 @@ pub struct SettingsStore {
     current: RwLock<AppSettings>,
 }
 
+pub(crate) fn load_settings_from_path(path: &std::path::Path) -> (AppSettings, bool) {
+    if !path.exists() {
+        return (AppSettings::default(), false);
+    }
+    match std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
+    {
+        Some(parsed) => migrate_settings(parsed),
+        None => (
+            AppSettings {
+                onboarding_completed: true,
+                ..AppSettings::default()
+            },
+            false,
+        ),
+    }
+}
+
 impl SettingsStore {
     pub fn load_or_default(app_data_dir: PathBuf) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&app_data_dir);
         let path = app_data_dir.join("settings.json");
 
-        let loaded = match std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
-        {
-            Some(parsed) => {
-                let (clean, migrated) = migrate_settings(parsed);
-                if migrated {
-                    if let Ok(json) = serde_json::to_string_pretty(&clean) {
-                        let _ = std::fs::write(&path, json);
-                    }
-                }
-                clean
+        let (loaded, migrated) = load_settings_from_path(&path);
+        if migrated {
+            if let Ok(json) = serde_json::to_string_pretty(&loaded) {
+                let _ = std::fs::write(&path, json);
             }
-            None => AppSettings::default(),
-        };
+        }
 
         if loaded.launch_at_startup {
             let _ = sync_windows_startup(true);
@@ -857,5 +877,36 @@ mod tests {
 
         assert_eq!(optics_preset_by_id("obsidian"), GlassOpticsDto::default());
         assert_eq!(optics_preset_by_id("unknown"), GlassOpticsDto::default());
+    }
+
+    #[test]
+    fn onboarding_smart_detection_handles_fresh_and_upgrade_cases() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-settings-onboarding-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let missing_path = dir.join("does-not-exist.json");
+        let (fresh, _) = load_settings_from_path(&missing_path);
+        assert!(!fresh.onboarding_completed);
+
+        let upgrade_path = dir.join("v210-settings.json");
+        std::fs::write(&upgrade_path, r##"{ "accentColor": "#ff6600", "dockSchemaVersion": 3 }"##)
+            .unwrap();
+        let (upgraded, _) = load_settings_from_path(&upgrade_path);
+        assert!(upgraded.onboarding_completed);
+        assert_eq!(upgraded.accent_color, "#ff6600");
+
+        let explicit_false_path = dir.join("explicit-false.json");
+        std::fs::write(&explicit_false_path, r#"{ "onboardingCompleted": false }"#).unwrap();
+        let (exp_false, _) = load_settings_from_path(&explicit_false_path);
+        assert!(!exp_false.onboarding_completed);
+
+        let explicit_true_path = dir.join("explicit-true.json");
+        std::fs::write(&explicit_true_path, r#"{ "onboardingCompleted": true }"#).unwrap();
+        let (exp_true, _) = load_settings_from_path(&explicit_true_path);
+        assert!(exp_true.onboarding_completed);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

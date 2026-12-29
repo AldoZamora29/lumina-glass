@@ -51,6 +51,12 @@ import {
   type NotificationsStateDto,
 } from "./NotchNotificationsTab";
 import { NotchToastBanner } from "./NotchToastBanner";
+import { NotchLiveActivityBanner } from "./NotchLiveActivityBanner";
+import {
+  useNotchLiveActivities,
+  type LiveActivityItem,
+  type MediaSessionInfoDto,
+} from "./useNotchLiveActivities";
 import {
   EMPTY_WEATHER,
   NotchWeatherTab,
@@ -155,8 +161,26 @@ export function NotchApp() {
   const lang = useResolvedLanguage(settings.language);
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
+  // Ephemeral Live Activities (Bluetooth, USB removable drives, Virtual Desktops)
+  const {
+    activeActivity: activeLiveActivity,
+    dismissActivity: dismissLiveActivity,
+    updateVirtualDesktop: updateLiveVirtualDesktop,
+    setBannerHovered: setLiveBannerHovered,
+  } = useNotchLiveActivities({
+    enabled: settings.notchLiveActivitiesEnabled !== false,
+    expanded,
+    dndEnabled: settings.dndEnabled,
+  });
+  const [renderedLive, setRenderedLive] = useState<LiveActivityItem | null>(null);
+  const activeLiveRef = useRef<LiveActivityItem | null>(null);
+  activeLiveRef.current = activeLiveActivity;
+  const renderedLiveRef = useRef<LiveActivityItem | null>(null);
+  renderedLiveRef.current = renderedLive;
+
   // Media SMTC state
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
+  const [mediaSessions, setMediaSessions] = useState<MediaSessionInfoDto[]>([]);
   const [musicLiveHold, setMusicLiveHold] = useState(false);
   const lastLiveMediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
   const musicHoldTimerRef = useRef<number | null>(null);
@@ -544,7 +568,7 @@ export function NotchApp() {
     return () => clearInterval(id);
   }, []);
 
-  // Keep renderedToast mounted until the exit spring completes
+  // Keep renderedToast / renderedLive mounted until the exit spring completes
   useEffect(() => {
     if (notifToast) {
       renderedToastRef.current = notifToast;
@@ -552,6 +576,16 @@ export function NotchApp() {
       wakeSpringRef.current?.();
     }
   }, [notifToast]);
+
+  useEffect(() => {
+    if (activeLiveActivity) {
+      renderedLiveRef.current = activeLiveActivity;
+      setRenderedLive(activeLiveActivity);
+      smartHiddenRef.current = false;
+      setSmartHidden(false);
+      wakeSpringRef.current?.();
+    }
+  }, [activeLiveActivity]);
 
   // Reset broken icon flag when the rendered toast notification icon URL changes
   useEffect(() => {
@@ -810,6 +844,11 @@ export function NotchApp() {
         applyNotificationsState(ev.payload);
       }
     });
+    const unlistenMediaSessions = listen<MediaSessionInfoDto[]>("media:sessions", (ev) => {
+      if (!cancelled && Array.isArray(ev.payload)) {
+        setMediaSessions(ev.payload);
+      }
+    });
 
     const unlistenDragDrop = getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
@@ -872,6 +911,11 @@ export function NotchApp() {
       .then((st) => {
         if (cancelled) return;
         hydrateMediaState(st);
+      })
+      .catch(() => {});
+    invoke<MediaSessionInfoDto[]>("get_media_sessions")
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setMediaSessions(list);
       })
       .catch(() => {});
 
@@ -970,6 +1014,7 @@ export function NotchApp() {
       unlistenBt,
       unlistenTimer,
       unlistenNotifications,
+      unlistenMediaSessions,
       unlistenDragDrop,
     ];
 
@@ -1049,7 +1094,7 @@ export function NotchApp() {
       setSmartHidden(false);
       return;
     }
-    if (expanded || isHovered || isDragHovering || oleDragActiveRef.current || pomoFinished || Boolean(notifToast)) {
+    if (expanded || isHovered || isDragHovering || oleDragActiveRef.current || pomoFinished || Boolean(notifToast) || Boolean(activeLiveActivity)) {
       setSmartHidden(false);
       return;
     }
@@ -1082,6 +1127,7 @@ export function NotchApp() {
     isDragHovering,
     pomoFinished,
     notifToast,
+    activeLiveActivity,
   ]);
 
   // Crossfade compact 22×22 thumbnail independently on validThumb change
@@ -1172,9 +1218,9 @@ export function NotchApp() {
     }
   }, [media.sourceApp, media.title, media.artist, media.isPlaying]);
 
-  // Inform Rust dynamic click-through hit rect whenever expanded, smart peek, toast, or compact pill changes
+  // Inform Rust dynamic click-through hit rect whenever expanded, smart peek, banner, or compact pill changes
   useEffect(() => {
-    if (!expanded && smartHidden && !notifToast && !renderedToast) {
+    if (!expanded && smartHidden && !notifToast && !renderedToast && !activeLiveActivity && !renderedLive) {
       const peekW = isMacNotch ? 132 : 120;
       void invoke("set_notch_hit_rect", {
         x: (WIN_W - peekW) / 2,
@@ -1186,9 +1232,14 @@ export function NotchApp() {
     }
     const target = expanded ? expandedTarget : compactDims;
     const filletPad = isMacNotch ? target.f : 0;
-    const hasToast = !expanded && Boolean(notifToast || renderedToast);
-    const baseW = hasToast ? Math.max(target.w, 344) : target.w;
-    const baseH = hasToast ? target.h + 8 + Math.ceil(toastHeightRef.current) + 10 : target.h;
+    const hasLive = !expanded && Boolean(activeLiveActivity || renderedLive);
+    const hasToast = !expanded && Boolean(notifToast || renderedToast || hasLive);
+    const baseW = hasLive
+      ? Math.max(target.w, 356)
+      : hasToast
+      ? Math.max(target.w, 344)
+      : target.w;
+    const baseH = hasToast ? target.h + 8 + Math.ceil(toastHeightRef.current) + 12 : target.h;
     const x = Math.max(0, (WIN_W - baseW) / 2 - filletPad);
     const w = Math.min(WIN_W, baseW + filletPad * 2);
     void invoke("set_notch_hit_rect", {
@@ -1197,7 +1248,7 @@ export function NotchApp() {
       w,
       h: baseH,
     }).catch(() => {});
-  }, [expanded, smartHidden, isMacNotch, expandedTarget, compactDims, notifToast, renderedToast]);
+  }, [expanded, smartHidden, isMacNotch, expandedTarget, compactDims, notifToast, renderedToast, activeLiveActivity, renderedLive]);
 
   // Wheel scroll switches tabs when Notch is expanded (respecting sliders and scrollable lists)
   useEffect(() => {
@@ -1411,8 +1462,9 @@ export function NotchApp() {
         em.contentAlpha = 1;
       }
 
+      const hasBannerTarget = notifToastRef.current !== null || activeLiveRef.current !== null;
       const toastTarget =
-        !isExpandedTarget && em.phase === "closed" && notifToastRef.current !== null && !fsHidden
+        !isExpandedTarget && em.phase === "closed" && hasBannerTarget && !fsHidden
           ? 1
           : 0;
       const tm = toastMorphRef.current;
@@ -1432,12 +1484,14 @@ export function NotchApp() {
         toastTarget === 0 &&
         tm.p <= 0.015 &&
         toastSettled &&
-        renderedToastRef.current !== null
+        (renderedToastRef.current !== null || renderedLiveRef.current !== null)
       ) {
         tm.p = 0;
         tm.v = 0;
         renderedToastRef.current = null;
+        renderedLiveRef.current = null;
         setRenderedToast(null);
+        setRenderedLive(null);
       }
 
       // Music-reactive glass modulation (sleeps at 0% CPU when quiet or disabled)
@@ -1551,14 +1605,16 @@ export function NotchApp() {
       }
       const toastH = toastHeightRef.current || 58;
 
+      const showingBanner =
+        renderedLiveRef.current !== null || renderedToastRef.current !== null;
       if (
         tp > 0.015 &&
-        renderedToastRef.current !== null &&
+        showingBanner &&
         !fsHidden &&
         !isExpandedTarget &&
         em.phase === "closed"
       ) {
-        const TOAST_W = 336;
+        const TOAST_W = renderedLiveRef.current !== null ? 348 : 336;
         const TOAST_GAP = 8;
         const sx = 0.86 + 0.14 * tp;
         const sy = 0.84 + 0.16 * tp;
@@ -1585,8 +1641,10 @@ export function NotchApp() {
           const filPad = macMode ? Math.ceil(cur.f) : 0;
           const toastActive =
             notifToastRef.current !== null ||
+            activeLiveRef.current !== null ||
             toastMorphRef.current.p > 0.015 ||
-            renderedToastRef.current !== null;
+            renderedToastRef.current !== null ||
+            renderedLiveRef.current !== null;
           if (smartHiddenRef.current && !toastActive) {
             sendBackdropRoi([
               Math.round(Math.max(0, compactX - 24 - filPad)),
@@ -1595,7 +1653,8 @@ export function NotchApp() {
               36,
             ]);
           } else {
-            const roiW = toastActive ? Math.max(cur.w, 336) : cur.w;
+            const bannerRoiW = renderedLiveRef.current !== null ? 348 : 336;
+            const roiW = toastActive ? Math.max(cur.w, bannerRoiW) : cur.w;
             const roiX = (WIN_W - roiW) / 2;
             const roiBottom = toastActive
               ? cur.y + cur.h + 8 + toastHeightRef.current + 36
@@ -1620,8 +1679,10 @@ export function NotchApp() {
         !expandedRef.current &&
         expandMorphRef.current.phase === "closed" &&
         (notifToastRef.current !== null ||
+          activeLiveRef.current !== null ||
           toastMorphRef.current.p > 0.015 ||
-          renderedToastRef.current !== null);
+          renderedToastRef.current !== null ||
+          renderedLiveRef.current !== null);
       if (
         expandedRef.current ||
         expandMorphRef.current.phase !== "closed" ||
@@ -1633,7 +1694,8 @@ export function NotchApp() {
           sendBackdropRoi(null);
         } else {
           const tDims = compactDimsRef.current;
-          const maxW = Math.max(cur.w, tDims.w, toastActive ? 336 : 0);
+          const bannerRoiW = renderedLiveRef.current !== null ? 348 : 336;
+          const maxW = Math.max(cur.w, tDims.w, toastActive ? bannerRoiW : 0);
           const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, tDims.f)) : 0;
           const tx = (WIN_W - maxW) / 2;
           const bottomBase = Math.max(cur.y, tDims.y) + Math.max(cur.h, tDims.h);
@@ -1689,6 +1751,8 @@ export function NotchApp() {
     compactDims.f,
     notifToast,
     renderedToast,
+    activeLiveActivity,
+    renderedLive,
     sendBackdropRoi,
   ]);
 
@@ -2070,6 +2134,17 @@ export function NotchApp() {
                     sourceSwapSeq={sourceSwapSeq}
                     audioBands={audioBands}
                     showLyrics={settings.notchShowLyrics}
+                    sessions={mediaSessions}
+                    onSelectSession={(aumid) => {
+                      invoke<MediaState>("select_media_session", { aumid })
+                        .then((st) => {
+                          if (st) {
+                            setMedia(st);
+                            setLivePosition(computeLivePosition(st, Date.now()));
+                          }
+                        })
+                        .catch(() => {});
+                    }}
                     onPlayPause={() => handleMediaAction("media_play_pause")}
                     onNext={() => handleMediaAction("media_next")}
                     onPrev={() => handleMediaAction("media_prev")}
@@ -2193,17 +2268,31 @@ export function NotchApp() {
         </div>
       )}
 
-      {/* Transient Liquid Glass Notification Toast below compact Notch */}
-      {!expanded && renderedToast && !isFullscreen && (
-        <NotchToastBanner
+      {/* Transient Liquid Glass Live Activity or Notification Toast below compact Notch */}
+      {!expanded && renderedLive && !isFullscreen ? (
+        <NotchLiveActivityBanner
           lang={lang}
-          toast={renderedToast}
-          toastRef={toastCardRef}
-          iconBroken={toastIconBroken}
-          onIconError={() => setToastIconBroken(true)}
-          onOpen={handleOpenToast}
-          onDismiss={dismissNotification}
+          activity={renderedLive}
+          bannerRef={toastCardRef}
+          onDismiss={dismissLiveActivity}
+          onMouseEnter={() => setLiveBannerHovered(true)}
+          onMouseLeave={() => setLiveBannerHovered(false)}
+          onVirtualDesktopChanged={updateLiveVirtualDesktop}
         />
+      ) : (
+        !expanded &&
+        renderedToast &&
+        !isFullscreen && (
+          <NotchToastBanner
+            lang={lang}
+            toast={renderedToast}
+            toastRef={toastCardRef}
+            iconBroken={toastIconBroken}
+            onIconError={() => setToastIconBroken(true)}
+            onOpen={handleOpenToast}
+            onDismiss={dismissNotification}
+          />
+        )
       )}
     </div>
   );

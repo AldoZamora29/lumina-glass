@@ -213,6 +213,9 @@ const ES = {
   "notch.notificationsDesc": "Intercepta y presenta las notificaciones recientes dentro de la isla",
   "notch.suppressToastsLabel": "Ocultar banners nativos de Windows",
   "notch.suppressToastsDesc": "Evita que los avisos emergentes nativos se superpongan al Notch",
+  "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB y escritorios)",
+  "notch.liveActivitiesDesc":
+    "Muestra píldoras animadas al conectar dispositivos, unidades USB o cambiar de escritorio virtual",
   "notch.monitorLabel": "Monitor del Notch",
   "notch.monitorDesc": "Selecciona la pantalla donde se fijará la isla superior",
   "notch.dndLabel": "Modo No Molestar",
@@ -327,6 +330,9 @@ const ES = {
   "system.startupLabel": "Iniciar automáticamente con Windows",
   "system.startupDesc":
     "Registra Lumina Glass en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "system.onboardingTitle": "Asistente de bienvenida",
+  "system.onboardingDesc": "Vuelve a recorrer la configuración inicial en Liquid Glass.",
+  "system.openOnboardingBtn": "Abrir asistente de bienvenida",
   "system.updatesCard": "Actualizaciones de Lumina Glass",
   "system.updateBadgeAvailable": "v{version} disponible",
   "system.updateBadgeLatest": "Actualizado",
@@ -590,6 +596,9 @@ const EN: Record<keyof typeof ES, string> = {
   "notch.notificationsDesc": "Intercepts and displays recent notifications inside the island",
   "notch.suppressToastsLabel": "Suppress native Windows banners",
   "notch.suppressToastsDesc": "Prevents native toast popups from overlapping the Notch",
+  "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB & desktops)",
+  "notch.liveActivitiesDesc":
+    "Shows animated pills when connecting devices, USB drives, or switching virtual desktops",
   "notch.monitorLabel": "Notch monitor",
   "notch.monitorDesc": "Select which display anchors the top island",
   "notch.dndLabel": "Do Not Disturb",
@@ -702,6 +711,9 @@ const EN: Record<keyof typeof ES, string> = {
   "system.startupLabel": "Launch automatically with Windows",
   "system.startupDesc":
     "Registers Lumina Glass in HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "system.onboardingTitle": "Welcome assistant",
+  "system.onboardingDesc": "Revisit the guided Liquid Glass initial setup tour.",
+  "system.openOnboardingBtn": "Open welcome assistant",
   "system.updatesCard": "Lumina Glass Updates",
   "system.updateBadgeAvailable": "v{version} available",
   "system.updateBadgeLatest": "Up to date",

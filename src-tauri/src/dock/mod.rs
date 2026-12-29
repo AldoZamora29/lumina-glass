@@ -116,10 +116,14 @@ pub fn default_pinned_apps() -> Vec<PinnedApp> {
     pins
 }
 
+type IconLookupFn<'a> = &'a mut dyn FnMut(&str, Option<&str>, Option<isize>) -> Option<String>;
+type IconCacheMap = HashMap<String, (Option<String>, Instant)>;
+type AppExecCacheMap = HashMap<String, Option<(String, String)>>;
+
 pub fn merge_pins_and_running(
     pins: &[PinnedApp],
     running: &[RunningWindow],
-    icon_lookup: &mut dyn FnMut(&str, Option<&str>, Option<isize>) -> Option<String>,
+    icon_lookup: IconLookupFn<'_>,
 ) -> Vec<DockItemDto> {
     merge_pins_and_running_with_aliases(pins, running, &mut |_| None, icon_lookup)
 }
@@ -128,7 +132,7 @@ pub fn merge_pins_and_running_with_aliases(
     pins: &[PinnedApp],
     running: &[RunningWindow],
     alias_lookup: &mut dyn FnMut(&str) -> Option<(String, String)>,
-    icon_lookup: &mut dyn FnMut(&str, Option<&str>, Option<isize>) -> Option<String>,
+    icon_lookup: IconLookupFn<'_>,
 ) -> Vec<DockItemDto> {
     struct RunningGroup {
         key: String,
@@ -298,10 +302,8 @@ pub fn stabilize_unpinned_items(existing_order: &mut Vec<String>, items: &mut [D
     let mut unpinned_keys: Vec<String> = Vec::new();
     let mut unpinned_set: HashSet<String> = HashSet::new();
     for item in items.iter() {
-        if !item.pinned {
-            if unpinned_set.insert(item.id.clone()) {
-                unpinned_keys.push(item.id.clone());
-            }
+        if !item.pinned && unpinned_set.insert(item.id.clone()) {
+            unpinned_keys.push(item.id.clone());
         }
     }
 
@@ -349,9 +351,9 @@ pub struct DockController {
     pins_path: PathBuf,
     pins: Arc<Mutex<Vec<PinnedApp>>>,
     unpinned_order: Arc<Mutex<Vec<String>>>,
-    icon_cache: Arc<Mutex<HashMap<String, (Option<String>, Instant)>>>,
+    icon_cache: Arc<Mutex<IconCacheMap>>,
     aumid_icon_fallback: Arc<Mutex<HashMap<String, String>>>,
-    app_exec_cache: Arc<Mutex<HashMap<String, Option<(String, String)>>>>,
+    app_exec_cache: Arc<Mutex<AppExecCacheMap>>,
     last_external_fg_hwnd: AtomicIsize,
     latest: Arc<RwLock<Vec<DockItemDto>>>,
     installed_apps_cache: Arc<Mutex<Option<Vec<InstalledAppEntry>>>>,
@@ -834,10 +836,10 @@ impl DockController {
         }
 
         let mut list1: Vec<BackgroundAppDto> = layer1.into_values().collect();
-        list1.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        list1.sort_by_key(|a| a.name.to_ascii_lowercase());
 
         let mut list2: Vec<BackgroundAppDto> = layer2.into_values().collect();
-        list2.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+        list2.sort_by_key(|a| a.name.to_ascii_lowercase());
 
         let mut out = Vec::with_capacity(list1.len() + list2.len() + 1);
         out.extend(list1);
@@ -1062,7 +1064,7 @@ impl DockController {
             entries.push((modified, entry.path().to_string_lossy().to_string()));
         }
 
-        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        entries.sort_by_key(|b| std::cmp::Reverse(b.0));
         let paths: Vec<String> = entries.into_iter().take(24).map(|(_, p)| p).collect();
         crate::system::file_shelf::inspect_shelf_paths(paths)
     }

@@ -63,6 +63,13 @@ export function NotchSection({ lang, settings, monitors, setField }: NotchSectio
             disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
             onChange={(v) => setField("notchSuppressWindowsToasts", v)}
           />
+          <SettingToggle
+            label={t("notch.liveActivitiesLabel")}
+            desc={t("notch.liveActivitiesDesc")}
+            checked={settings.notchLiveActivitiesEnabled !== false}
+            disabled={!settings.notchEnabled}
+            onChange={(v) => setField("notchLiveActivitiesEnabled", v)}
+          />
           <div
             style={{
               display: "flex",

@@ -7,6 +7,7 @@ import "./styles/global.css";
 import { DesktopWidgetApp } from "./windows/desktop-widget/DesktopWidgetApp";
 import { DockApp } from "./windows/dock/DockApp";
 import { NotchApp } from "./windows/notch/NotchApp";
+import { OnboardingApp } from "./windows/onboarding/OnboardingApp";
 import { SettingsApp } from "./windows/settings/SettingsApp";
 import { SideHudApp } from "./windows/side-hud/SideHudApp";
 import { SpotlightApp } from "./windows/spotlight/SpotlightApp";
@@ -109,6 +110,8 @@ createRoot(document.getElementById("root")!).render(
         <DockApp isSecondary={isSecondary} monitorIndex={monitorIndex} />
       ) : windowType === "spotlight" ? (
         <SpotlightApp />
+      ) : windowType === "onboarding" ? (
+        <OnboardingApp />
       ) : windowType === "settings" ? (
         <SettingsApp initialTab={settingsTab} initialOrigin={settingsOrigin} />
       ) : (

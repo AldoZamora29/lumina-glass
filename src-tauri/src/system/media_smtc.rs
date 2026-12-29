@@ -1,3 +1,7 @@
+pub use crate::system::media_sessions::{
+    is_ignored_smtc_source, pick_preferred_session_index, pretty_source_app, MediaSessionInfoDto,
+    SessionCandidate,
+};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, GenericImageView, ImageEncoder};
@@ -198,41 +202,6 @@ pub fn normalize_thumbnail_bytes(raw: &[u8], winrt_content_type: &str) -> Option
     }
 }
 
-pub fn pretty_source_app(aumid: &str) -> String {
-    let low = aumid.to_ascii_lowercase();
-    if low.contains("spotify") {
-        "Spotify".to_string()
-    } else if low.contains("applemusic") {
-        "Apple Music".to_string()
-    } else if low.contains("msedge") || low.contains("edge") {
-        "Edge".to_string()
-    } else if low.contains("chrome") {
-        "Chrome".to_string()
-    } else if low.contains("firefox") {
-        "Firefox".to_string()
-    } else if low.contains("brave") {
-        "Brave".to_string()
-    } else if low.contains("opera") {
-        "Opera".to_string()
-    } else if low.contains("vlc") {
-        "VLC".to_string()
-    } else if low.contains("zune") || low.contains("mediaplayer") {
-        "Media Player".to_string()
-    } else {
-        let base = aumid.split('!').next().unwrap_or(aumid);
-        let stripped = base
-            .strip_suffix(".exe")
-            .or_else(|| base.strip_suffix(".EXE"))
-            .unwrap_or(base);
-        let clean = stripped.split('_').next().unwrap_or(stripped).trim();
-        if clean.is_empty() {
-            "Media".to_string()
-        } else {
-            clean.to_string()
-        }
-    }
-}
-
 pub fn ticks_to_secs(ticks: i64) -> f64 {
     if ticks <= 0 {
         0.0
@@ -307,6 +276,7 @@ pub fn clamp_seek_target_ticks(
 enum MediaCmd {
     RefreshNow,
     MediaPropertiesUpdated,
+    SelectSession(Option<String>, mpsc::Sender<Result<MediaState, String>>),
     PlayPause(mpsc::Sender<Result<MediaState, String>>),
     Next(mpsc::Sender<Result<MediaState, String>>),
     Prev(mpsc::Sender<Result<MediaState, String>>),
@@ -535,20 +505,6 @@ impl Drop for SessionSubscription {
     }
 }
 
-pub(crate) fn is_ignored_smtc_source(raw_aumid: &str) -> bool {
-    let lower = raw_aumid.to_ascii_lowercase();
-    [
-        "screensketch",
-        "screenclippinghost",
-        "shellexperiencehost",
-        "immersivecontrolpanel",
-        "lockapp",
-        "searchhost",
-    ]
-    .iter()
-    .any(|pat| lower.contains(pat))
-}
-
 pub(crate) fn should_hold_prev_during_track_switch(prev: &MediaState, next: &MediaState) -> bool {
     let prev_valid = prev.has_session && (prev.is_playing || !prev.title.trim().is_empty());
     let next_empty = !next.has_session || (!next.is_playing && next.title.trim().is_empty());
@@ -573,38 +529,84 @@ fn session_is_playing(session: &GlobalSystemMediaTransportControlsSession) -> bo
 fn pick_best_session(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<GlobalSystemMediaTransportControlsSession> {
-    let current = manager
-        .GetCurrentSession()
-        .ok()
-        .filter(|s| !is_ignored_smtc_source(&session_aumid(s)));
-    if let Some(ref cur) = current {
-        if session_is_playing(cur) {
-            return current;
-        }
-    }
+    pick_best_session_with_pin(manager, None)
+}
 
+fn pick_best_session_with_pin(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    pinned_aumid: Option<&str>,
+) -> Option<GlobalSystemMediaTransportControlsSession> {
+    let current_aumid = manager.GetCurrentSession().ok().map(|s| session_aumid(&s));
+    let mut all_sessions: Vec<GlobalSystemMediaTransportControlsSession> = Vec::new();
+    let mut candidates: Vec<SessionCandidate> = Vec::new();
     if let Ok(sessions) = manager.GetSessions() {
         let count = sessions.Size().unwrap_or(0);
         for i in 0..count {
             if let Ok(s) = sessions.GetAt(i) {
-                if !is_ignored_smtc_source(&session_aumid(&s)) && session_is_playing(&s) {
-                    return Some(s);
-                }
-            }
-        }
-        if current.is_some() {
-            return current;
-        }
-        for i in 0..count {
-            if let Ok(s) = sessions.GetAt(i) {
-                if !is_ignored_smtc_source(&session_aumid(&s)) {
-                    return Some(s);
-                }
+                candidates.push(SessionCandidate {
+                    aumid: session_aumid(&s),
+                    is_playing: session_is_playing(&s),
+                });
+                all_sessions.push(s);
             }
         }
     }
+    if let Some(idx) =
+        pick_preferred_session_index(&candidates, pinned_aumid, current_aumid.as_deref())
+    {
+        return all_sessions.into_iter().nth(idx);
+    }
+    manager
+        .GetCurrentSession()
+        .ok()
+        .filter(|s| !is_ignored_smtc_source(&session_aumid(s)))
+}
 
-    current
+fn enumerate_media_sessions(
+    manager: &GlobalSystemMediaTransportControlsSessionManager,
+    selected_aumid: Option<&str>,
+) -> Vec<MediaSessionInfoDto> {
+    let Ok(sessions) = manager.GetSessions() else {
+        return Vec::new();
+    };
+    let count = sessions.Size().unwrap_or(0);
+    let sel_lower = selected_aumid
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let mut out = Vec::with_capacity(count as usize);
+    let mut seen_aumids = std::collections::HashSet::new();
+    for i in 0..count {
+        let Ok(s) = sessions.GetAt(i) else {
+            continue;
+        };
+        let aumid = session_aumid(&s);
+        if is_ignored_smtc_source(&aumid) {
+            continue;
+        }
+        let key = aumid.trim().to_ascii_lowercase();
+        if !seen_aumids.insert(key.clone()) {
+            continue;
+        }
+        let props_opt = s.TryGetMediaPropertiesAsync().and_then(|op| op.get()).ok();
+        let (title, artist) = match props_opt.as_ref() {
+            Some(p) => (
+                p.Title().map(|h| h.to_string_lossy()).unwrap_or_default(),
+                p.Artist().map(|h| h.to_string_lossy()).unwrap_or_default(),
+            ),
+            None => (String::new(), String::new()),
+        };
+        let is_selected = sel_lower.as_deref() == Some(key.as_str());
+        out.push(MediaSessionInfoDto {
+            app_name: pretty_source_app(&aumid),
+            aumid,
+            title,
+            artist,
+            is_playing: session_is_playing(&s),
+            is_selected,
+        });
+    }
+    out
 }
 
 fn read_thumbnail_data_url(
@@ -827,17 +829,29 @@ fn states_meaningfully_different(a: &MediaState, b: &MediaState) -> bool {
         || (a.playback_rate - b.playback_rate).abs() >= 0.01
 }
 
+type OnSessionsChangeCallback = Box<dyn Fn(Vec<MediaSessionInfoDto>) + Send + Sync>;
+
 pub struct MediaController {
     tx: mpsc::Sender<MediaCmd>,
     latest: Arc<RwLock<MediaState>>,
+    sessions: Arc<RwLock<Vec<MediaSessionInfoDto>>>,
 }
 
 impl MediaController {
     pub fn new(on_change: Option<Box<dyn Fn(MediaState) + Send + Sync>>) -> Arc<Self> {
+        Self::new_with_sessions(on_change, None)
+    }
+
+    pub fn new_with_sessions(
+        on_change: Option<Box<dyn Fn(MediaState) + Send + Sync>>,
+        on_sessions_change: Option<OnSessionsChangeCallback>,
+    ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel::<MediaCmd>();
         let tx_worker = tx.clone();
         let latest = Arc::new(RwLock::new(MediaState::default()));
         let latest_worker = Arc::clone(&latest);
+        let sessions = Arc::new(RwLock::new(Vec::new()));
+        let sessions_worker = Arc::clone(&sessions);
 
         thread::Builder::new()
             .name("media-smtc-worker".to_string())
@@ -851,6 +865,8 @@ impl MediaController {
                 let mut seek_hold: Option<OptimisticSeekHold> = None;
                 let mut track_switch_hold_until: Option<Instant> = None;
                 let mut prev_state = MediaState::default();
+                let mut pinned_aumid: Option<String> = None;
+                let mut prev_sessions: Vec<MediaSessionInfoDto> = Vec::new();
 
                 let ensure_manager = |mgr_sub: &mut Option<ManagerSubscription>| {
                     if mgr_sub.is_none() {
@@ -873,9 +889,13 @@ impl MediaController {
                         &mut synth_anchor,
                         &mut seek_hold,
                         &mut track_switch_hold_until,
+                        &mut pinned_aumid,
                         &latest_worker,
+                        &sessions_worker,
                         &mut prev_state,
+                        &mut prev_sessions,
                         on_change.as_deref(),
+                        on_sessions_change.as_deref(),
                         true,
                     );
                     *latest_worker.write().unwrap_or_else(|e| e.into_inner()) = st;
@@ -907,9 +927,13 @@ impl MediaController {
                                                     &mut synth_anchor,
                                                     &mut seek_hold,
                                                     &mut track_switch_hold_until,
+                                                    &mut pinned_aumid,
                                                     &latest_worker,
+                                                    &sessions_worker,
                                                     &mut prev_state,
+                                                    &mut prev_sessions,
                                                     on_change.as_deref(),
+                                                    on_sessions_change.as_deref(),
                                                 );
                                             }
                                         }
@@ -923,9 +947,13 @@ impl MediaController {
                                             &mut synth_anchor,
                                             &mut seek_hold,
                                             &mut track_switch_hold_until,
+                                            &mut pinned_aumid,
                                             &latest_worker,
+                                            &sessions_worker,
                                             &mut prev_state,
+                                            &mut prev_sessions,
                                             on_change.as_deref(),
+                                            on_sessions_change.as_deref(),
                                             force_thumb,
                                         );
                                     }
@@ -940,9 +968,13 @@ impl MediaController {
                                         &mut synth_anchor,
                                         &mut seek_hold,
                                         &mut track_switch_hold_until,
+                                        &mut pinned_aumid,
                                         &latest_worker,
+                                        &sessions_worker,
                                         &mut prev_state,
+                                        &mut prev_sessions,
                                         on_change.as_deref(),
+                                        on_sessions_change.as_deref(),
                                     );
                                 }
                             }
@@ -958,9 +990,13 @@ impl MediaController {
                                     &mut synth_anchor,
                                     &mut seek_hold,
                                     &mut track_switch_hold_until,
+                                    &mut pinned_aumid,
                                     &latest_worker,
+                                    &sessions_worker,
                                     &mut prev_state,
+                                    &mut prev_sessions,
                                     on_change.as_deref(),
+                                    on_sessions_change.as_deref(),
                                     false,
                                 );
                             }
@@ -975,7 +1011,11 @@ impl MediaController {
             })
             .expect("Failed to spawn media-smtc-worker thread");
 
-        Arc::new(Self { tx, latest })
+        Arc::new(Self {
+            tx,
+            latest,
+            sessions,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -988,14 +1028,45 @@ impl MediaController {
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
+        pinned_aumid: &mut Option<String>,
         latest_worker: &RwLock<MediaState>,
+        sessions_worker: &RwLock<Vec<MediaSessionInfoDto>>,
         prev_state: &mut MediaState,
+        prev_sessions: &mut Vec<MediaSessionInfoDto>,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
+        on_sessions_change: Option<&(dyn Fn(Vec<MediaSessionInfoDto>) + Send + Sync)>,
     ) {
         match cmd {
             MediaCmd::RefreshNow | MediaCmd::MediaPropertiesUpdated => {}
+            MediaCmd::SelectSession(target_aumid, reply) => {
+                *pinned_aumid = target_aumid
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                *thumb_cache = None;
+                *synth_anchor = None;
+                *seek_hold = None;
+                *track_switch_hold_until = None;
+                let st = Self::sync_and_read_opt(
+                    mgr_opt,
+                    tx_worker,
+                    sess_sub,
+                    thumb_cache,
+                    synth_anchor,
+                    seek_hold,
+                    track_switch_hold_until,
+                    pinned_aumid,
+                    latest_worker,
+                    sessions_worker,
+                    prev_state,
+                    prev_sessions,
+                    on_change,
+                    on_sessions_change,
+                    true,
+                );
+                let _ = reply.send(Ok(st));
+            }
             MediaCmd::PlayPause(reply) => {
-                let res = Self::exec_on_session(mgr_opt, |s| {
+                let res = Self::exec_on_session(mgr_opt, pinned_aumid.as_deref(), |s| {
                     let _ = s.TryTogglePlayPauseAsync()?.get()?;
                     Ok(())
                 });
@@ -1008,9 +1079,13 @@ impl MediaController {
                     synth_anchor,
                     seek_hold,
                     track_switch_hold_until,
+                    pinned_aumid,
                     latest_worker,
+                    sessions_worker,
                     prev_state,
+                    prev_sessions,
                     on_change,
+                    on_sessions_change,
                     false,
                 );
                 let _ = reply.send(res.map(|_| st));
@@ -1023,7 +1098,7 @@ impl MediaController {
                     *track_switch_hold_until =
                         Some(Instant::now() + Duration::from_millis(1100));
                 }
-                let res = Self::exec_on_session(mgr_opt, |s| {
+                let res = Self::exec_on_session(mgr_opt, pinned_aumid.as_deref(), |s| {
                     let _ = s.TrySkipNextAsync()?.get()?;
                     Ok(())
                 });
@@ -1036,9 +1111,13 @@ impl MediaController {
                     synth_anchor,
                     seek_hold,
                     track_switch_hold_until,
+                    pinned_aumid,
                     latest_worker,
+                    sessions_worker,
                     prev_state,
+                    prev_sessions,
                     on_change,
+                    on_sessions_change,
                     true,
                 );
                 let _ = reply.send(res.map(|_| st));
@@ -1051,7 +1130,7 @@ impl MediaController {
                     *track_switch_hold_until =
                         Some(Instant::now() + Duration::from_millis(1100));
                 }
-                let res = Self::exec_on_session(mgr_opt, |s| {
+                let res = Self::exec_on_session(mgr_opt, pinned_aumid.as_deref(), |s| {
                     let _ = s.TrySkipPreviousAsync()?.get()?;
                     Ok(())
                 });
@@ -1064,16 +1143,20 @@ impl MediaController {
                     synth_anchor,
                     seek_hold,
                     track_switch_hold_until,
+                    pinned_aumid,
                     latest_worker,
+                    sessions_worker,
                     prev_state,
+                    prev_sessions,
                     on_change,
+                    on_sessions_change,
                     true,
                 );
                 let _ = reply.send(res.map(|_| st));
             }
             MediaCmd::Seek(pos_sec, reply) => {
                 let mut accepted = false;
-                let res = Self::exec_on_session(mgr_opt, |s| {
+                let res = Self::exec_on_session(mgr_opt, pinned_aumid.as_deref(), |s| {
                     let tl = s.GetTimelineProperties()?;
                     let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
                     let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
@@ -1105,9 +1188,13 @@ impl MediaController {
                     synth_anchor,
                     seek_hold,
                     track_switch_hold_until,
+                    pinned_aumid,
                     latest_worker,
+                    sessions_worker,
                     prev_state,
+                    prev_sessions,
                     on_change,
+                    on_sessions_change,
                     false,
                 );
                 if res.is_ok() && !accepted {
@@ -1120,13 +1207,15 @@ impl MediaController {
 
     fn exec_on_session<F>(
         manager: Option<&GlobalSystemMediaTransportControlsSessionManager>,
+        pinned_aumid: Option<&str>,
         op: F,
     ) -> Result<(), String>
     where
         F: FnOnce(&GlobalSystemMediaTransportControlsSession) -> windows::core::Result<()>,
     {
         let mgr = manager.ok_or_else(|| "SMTC manager unavailable".to_string())?;
-        let session = pick_best_session(mgr).ok_or_else(|| "No active media session".to_string())?;
+        let session = pick_best_session_with_pin(mgr, pinned_aumid)
+            .ok_or_else(|| "No active media session".to_string())?;
         op(&session).map_err(|e| format!("SMTC command failed: {e:?}"))
     }
 
@@ -1139,9 +1228,13 @@ impl MediaController {
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
+        pinned_aumid: &mut Option<String>,
         latest: &RwLock<MediaState>,
+        sessions_lock: &RwLock<Vec<MediaSessionInfoDto>>,
         prev_state: &mut MediaState,
+        prev_sessions: &mut Vec<MediaSessionInfoDto>,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
+        on_sessions_change: Option<&(dyn Fn(Vec<MediaSessionInfoDto>) + Send + Sync)>,
         force_thumb_refresh: bool,
     ) -> MediaState {
         match manager {
@@ -1153,9 +1246,13 @@ impl MediaController {
                 synth_anchor,
                 seek_hold,
                 track_switch_hold_until,
+                pinned_aumid,
                 latest,
+                sessions_lock,
                 prev_state,
+                prev_sessions,
                 on_change,
+                on_sessions_change,
                 force_thumb_refresh,
             ),
             None => MediaState::default(),
@@ -1171,12 +1268,35 @@ impl MediaController {
         synth_anchor: &mut Option<SyntheticAnchor>,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
+        pinned_aumid: &mut Option<String>,
         latest: &RwLock<MediaState>,
+        sessions_lock: &RwLock<Vec<MediaSessionInfoDto>>,
         prev_state: &mut MediaState,
+        prev_sessions: &mut Vec<MediaSessionInfoDto>,
         on_change: Option<&(dyn Fn(MediaState) + Send + Sync)>,
+        on_sessions_change: Option<&(dyn Fn(Vec<MediaSessionInfoDto>) + Send + Sync)>,
         force_thumb_refresh: bool,
     ) -> MediaState {
-        let best = pick_best_session(manager);
+        let best = pick_best_session_with_pin(manager, pinned_aumid.as_deref());
+        let selected_aumid = best.as_ref().map(session_aumid);
+        let session_list = enumerate_media_sessions(manager, selected_aumid.as_deref());
+        if let Some(ref pin) = *pinned_aumid {
+            let pin_low = pin.trim().to_ascii_lowercase();
+            let still_alive = session_list
+                .iter()
+                .any(|s| s.aumid.trim().to_ascii_lowercase() == pin_low);
+            if !still_alive {
+                *pinned_aumid = None;
+            }
+        }
+        if session_list != *prev_sessions {
+            *prev_sessions = session_list.clone();
+            *sessions_lock.write().unwrap_or_else(|e| e.into_inner()) = session_list.clone();
+            if let Some(cb) = on_sessions_change {
+                cb(session_list);
+            }
+        }
+
         let raw_st = match best {
             Some(session) => {
                 let raw_ptr = session.as_raw() as usize;
@@ -1240,6 +1360,21 @@ impl MediaController {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn get_sessions(&self) -> Vec<MediaSessionInfoDto> {
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn select_session(&self, aumid: Option<String>) -> Result<MediaState, String> {
+        let (tx, rx) = mpsc::channel();
+        self.tx
+            .send(MediaCmd::SelectSession(aumid, tx))
+            .map_err(|e| format!("Media worker closed: {e}"))?;
+        rx.recv().map_err(|e| format!("Media reply error: {e}"))?
     }
 
     pub fn play_pause(&self) -> Result<MediaState, String> {

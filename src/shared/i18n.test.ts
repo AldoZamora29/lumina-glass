@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { APPS_I18N } from "./i18n/apps";
 import { createTranslator, getIntlLocale, interpolate, resolveLanguage } from "./i18n";
 import { NOTCH_I18N } from "./i18n/notch";
+import { ONBOARDING_I18N } from "./i18n/onboarding";
 import { SETTINGS_I18N } from "./i18n/settings";
 
 function assertDictionaryParity(name: string, dict: { es: Record<string, string>; en: Record<string, string> }) {
@@ -43,9 +44,10 @@ describe("i18n core helpers & dictionary parity", () => {
     expect(t("hi", { n: "Aldo" })).toBe("Hi Aldo");
   });
 
-  it("enforces strict ES/EN key parity across SETTINGS_I18N, NOTCH_I18N, and APPS_I18N", () => {
+  it("enforces strict ES/EN key parity across SETTINGS_I18N, NOTCH_I18N, APPS_I18N, and ONBOARDING_I18N", () => {
     assertDictionaryParity("SETTINGS_I18N", SETTINGS_I18N);
     assertDictionaryParity("NOTCH_I18N", NOTCH_I18N);
     assertDictionaryParity("APPS_I18N", APPS_I18N);
+    assertDictionaryParity("ONBOARDING_I18N", ONBOARDING_I18N);
   });
 });

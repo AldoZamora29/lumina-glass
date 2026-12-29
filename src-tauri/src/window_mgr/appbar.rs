@@ -387,11 +387,9 @@ unsafe extern "system" fn appbar_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            WM_TIMER => {
-                if wparam.0 == TIMER_RETRY_REGISTER {
-                    state.handle_retry_timer();
-                    return LRESULT(0);
-                }
+            WM_TIMER if wparam.0 == TIMER_RETRY_REGISTER => {
+                state.handle_retry_timer();
+                return LRESULT(0);
             }
             WM_APPBAR_SHUTDOWN => {
                 let _ = state.drain_commands();

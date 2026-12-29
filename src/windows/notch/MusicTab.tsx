@@ -12,6 +12,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { MediaSessionInfoDto } from "./useNotchLiveActivities";
+import "./notch-live.css";
 
 export interface LyricLineDto {
   timeSec: number;
@@ -70,6 +72,8 @@ interface MusicTabProps {
   sourceSwapSeq?: number;
   audioBands?: number[];
   showLyrics?: boolean;
+  sessions?: MediaSessionInfoDto[];
+  onSelectSession?: (aumid: string | null) => void;
   onPlayPause: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -95,6 +99,8 @@ export function MusicTab({
   sourceSwapSeq = 0,
   audioBands,
   showLyrics = true,
+  sessions,
+  onSelectSession,
   onPlayPause,
   onNext,
   onPrev,
@@ -350,10 +356,36 @@ export function MusicTab({
         position: "relative",
         overflow: "hidden",
         display: "flex",
-        alignItems: "stretch",
-        gap: lyricsOpen ? 11 : 14,
+        flexDirection: "column",
+        gap: 6,
       }}
     >
+      {sessions && sessions.length > 1 && onSelectSession && (
+        <div
+          className="music-source-bar"
+          role="tablist"
+          aria-label={t("music.sourcesLabel")}
+          style={{ position: "relative", zIndex: 2, flexShrink: 0 }}
+        >
+          <span className="music-source-label">{t("music.sourcesLabel")}</span>
+          {sessions.map((sess) => (
+            <button
+              key={sess.aumid}
+              type="button"
+              role="tab"
+              aria-selected={sess.isSelected}
+              aria-label={t("music.switchSourceAria", { source: sess.appName })}
+              title={sess.title ? `${sess.appName} — ${sess.title}` : sess.appName}
+              className={`music-source-chip ${sess.isSelected ? "active" : ""}`}
+              onClick={() => onSelectSession(sess.aumid)}
+            >
+              <span className={`music-source-dot ${sess.isPlaying ? "playing" : ""}`} />
+              <span>{sess.appName}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Subtle ambient artwork glow with independent crossfade */}
       {prevThumb && (
         <div
@@ -385,6 +417,18 @@ export function MusicTab({
           }}
         />
       )}
+
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          alignItems: "stretch",
+          gap: lyricsOpen ? 11 : 14,
+          position: "relative",
+          zIndex: 1,
+        }}
+      >
 
       {/* Left player column */}
       <div
@@ -1027,6 +1071,7 @@ export function MusicTab({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

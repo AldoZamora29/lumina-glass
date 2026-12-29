@@ -80,26 +80,20 @@ pub async fn mark_overlay_ready(
     let cur = state.settings.get();
     let snap = state.interaction.snapshot();
     match window_id.as_str() {
-        "notch" => {
-            if cur.notch_enabled && !snap.fullscreen_active {
-                if let Some(win) = app.get_webview_window("notch") {
-                    set_window_cloaked(&win, false);
-                }
+        "notch" if cur.notch_enabled && !snap.fullscreen_active => {
+            if let Some(win) = app.get_webview_window("notch") {
+                set_window_cloaked(&win, false);
             }
         }
-        "dock" => {
-            if cur.dock_enabled && !snap.fullscreen_active {
-                if let Some(win) = app.get_webview_window("dock") {
-                    set_window_cloaked(&win, false);
-                }
+        "dock" if cur.dock_enabled && !snap.fullscreen_active => {
+            if let Some(win) = app.get_webview_window("dock") {
+                set_window_cloaked(&win, false);
             }
         }
-        "side-hud" => {
-            // Keep side-hud cloaked until explicitly opened or OSD triggered.
-            if !snap.side_hud_open && !state.side_hud_osd_active.load(Ordering::Acquire) {
-                if let Some(win) = app.get_webview_window("side-hud") {
-                    set_window_cloaked(&win, true);
-                }
+        // Keep side-hud cloaked until explicitly opened or OSD triggered.
+        "side-hud" if !snap.side_hud_open && !state.side_hud_osd_active.load(Ordering::Acquire) => {
+            if let Some(win) = app.get_webview_window("side-hud") {
+                set_window_cloaked(&win, true);
             }
         }
         "settings" => {
@@ -127,12 +121,20 @@ pub async fn mark_overlay_ready(
                 }
             }
         }
-        id if id.starts_with("dock-sec-") => {
-            if cur.dock_enabled && cur.dock_duplicate_secondary && !snap.fullscreen_active {
-                if let Some(win) = app.get_webview_window(id) {
-                    let _ = win.set_ignore_cursor_events(false);
-                    set_window_cloaked(&win, false);
-                }
+        "onboarding" => {
+            if let Some(win) = app.get_webview_window("onboarding") {
+                set_window_cloaked(&win, false);
+                crate::window_mgr::overlay::focus_overlay_window(&win);
+            }
+        }
+        id if id.starts_with("dock-sec-")
+            && cur.dock_enabled
+            && cur.dock_duplicate_secondary
+            && !snap.fullscreen_active =>
+        {
+            if let Some(win) = app.get_webview_window(id) {
+                let _ = win.set_ignore_cursor_events(false);
+                set_window_cloaked(&win, false);
             }
         }
         id if id.starts_with("widget-") => {

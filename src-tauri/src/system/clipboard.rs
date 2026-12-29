@@ -324,7 +324,7 @@ fn read_clipboard_item(next_id: u64) -> Option<ClipboardItem> {
             if let Ok(handle) = GetClipboardData(CF_DIB) {
                 let hglobal = HGLOBAL(handle.0);
                 let size = GlobalSize(hglobal);
-                if size >= 40 && size <= MAX_DIB_BYTES {
+                if (40..=MAX_DIB_BYTES).contains(&size) {
                     let ptr = GlobalLock(hglobal) as *const u8;
                     if !ptr.is_null() {
                         let dib = std::slice::from_raw_parts(ptr, size).to_vec();
@@ -451,7 +451,7 @@ impl ClipboardController {
             suppress_internal: false,
         }));
         let cb_arc: Option<Arc<dyn Fn(Vec<ClipboardEntryDto>) + Send + Sync>> =
-            on_change.map(|f| Arc::from(f));
+            on_change.map(Arc::from);
 
         let shared_worker = Arc::clone(&shared);
         let cb_worker = cb_arc.clone();

@@ -162,6 +162,8 @@ struct SyncState {
     last_set_at: Option<Instant>,
 }
 
+type BrightnessChangeCallback = Arc<dyn Fn(BrightnessState) + Send + Sync>;
+
 struct SyncHub {
     state: Mutex<SyncState>,
     cvar: Condvar,
@@ -173,7 +175,7 @@ struct SyncHub {
     read_internal_requested: AtomicBool,
     power_saver: AtomicBool,
     source_label: RwLock<String>,
-    on_external_change: Mutex<Option<Arc<dyn Fn(BrightnessState) + Send + Sync>>>,
+    on_external_change: Mutex<Option<BrightnessChangeCallback>>,
 }
 
 impl SyncHub {

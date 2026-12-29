@@ -1384,7 +1384,7 @@ pub fn try_appx_manifest_logo(exe_path: &str) -> Option<String> {
                 continue;
             };
             if let Some(score) = score_mrt_logo_variant(&name_lower, &stem_lower) {
-                if best.as_ref().map_or(true, |(s, _)| score > *s) {
+                if best.as_ref().is_none_or(|(s, _)| score > *s) {
                     best = Some((score, p));
                 }
             }
@@ -1660,10 +1660,10 @@ pub fn activate_or_toggle_windows(
             return Ok(false);
         }
 
-        if IsIconic(target).as_bool() {
-            if PostMessageW(target, WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0)).is_err() {
-                let _ = ShowWindowAsync(target, SW_RESTORE);
-            }
+        if IsIconic(target).as_bool()
+            && PostMessageW(target, WM_SYSCOMMAND, WPARAM(SC_RESTORE as usize), LPARAM(0)).is_err()
+        {
+            let _ = ShowWindowAsync(target, SW_RESTORE);
         }
 
         let _ = BringWindowToTop(target);
@@ -2319,7 +2319,7 @@ pub fn scan_apps_folder() -> Vec<InstalledAppEntry> {
         }
     }
 
-    entries.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    entries.sort_by_key(|a| a.name.to_ascii_lowercase());
     entries
 }
 
@@ -2368,7 +2368,7 @@ pub fn scan_start_menu_apps() -> Vec<InstalledAppEntry> {
             deduped.push((name, path));
         }
     }
-    deduped.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    deduped.sort_by_key(|a| a.0.to_ascii_lowercase());
 
     let mut out = Vec::with_capacity(deduped.len());
     for (name, target_path) in deduped {

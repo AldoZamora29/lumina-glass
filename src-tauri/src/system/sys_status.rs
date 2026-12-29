@@ -81,9 +81,7 @@ fn query_energy_saver_wnf() -> Option<bool> {
         if hmod.is_invalid() {
             return None;
         }
-        let Some(proc_addr) = GetProcAddress(hmod, s!("NtQueryWnfStateData")) else {
-            return None;
-        };
+        let proc_addr = GetProcAddress(hmod, s!("NtQueryWnfStateData"))?;
         let query_fn: NtQueryWnfStateDataFn = std::mem::transmute(proc_addr);
 
         let mut stamp = 0u32;

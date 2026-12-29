@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for Lumina Glass windows",
-  "windows": ["notch", "side-hud", "widget-*", "dock", "dock-sec-*", "settings", "spotlight"],
+  "windows": ["notch", "side-hud", "widget-*", "dock", "dock-sec-*", "settings", "spotlight", "onboarding"],
   "permissions": [
     "core:default",
     "core:event:default",

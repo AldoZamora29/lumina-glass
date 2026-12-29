@@ -203,6 +203,28 @@ export function SystemSection({
             checked={settings.launchAtStartup}
             onChange={(v) => setField("launchAtStartup", v)}
           />
+          <div
+            className="settings-toggle-row"
+            style={{ width: "100%", gap: 12, flexWrap: "wrap", borderRadius: 8 }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
+                {t("system.onboardingTitle")}
+              </div>
+              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
+                {t("system.onboardingDesc")}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="shelf-seg-btn"
+              onClick={() => {
+                void invoke("open_onboarding_window").catch(() => {});
+              }}
+            >
+              <Sparkles size={12} /> {t("system.openOnboardingBtn")}
+            </button>
+          </div>
         </div>
       </div>
 

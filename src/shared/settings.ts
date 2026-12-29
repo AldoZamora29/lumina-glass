@@ -30,6 +30,7 @@ export interface AppSettings {
   notchSmartHideDelayMs: number;
   notchHandleNotifications: boolean;
   notchSuppressWindowsToasts: boolean;
+  notchLiveActivitiesEnabled: boolean;
   launchAtStartup: boolean;
   dockEnabled: boolean;
   dockMagnification: boolean;
@@ -72,6 +73,7 @@ export interface AppSettings {
   autoBatteryOpticsEnabled: boolean;
   autoCheckUpdates: boolean;
   language: AppLanguage;
+  onboardingCompleted: boolean;
   dockStacks: DockStackConfig[];
 }
 
@@ -96,6 +98,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notchSmartHideDelayMs: 1500,
   notchHandleNotifications: true,
   notchSuppressWindowsToasts: true,
+  notchLiveActivitiesEnabled: true,
   launchAtStartup: false,
   dockEnabled: true,
   dockMagnification: true,
@@ -137,6 +140,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoBatteryOpticsEnabled: false,
   autoCheckUpdates: true,
   language: "auto",
+  onboardingCompleted: true,
   dockStacks: [],
 };
 

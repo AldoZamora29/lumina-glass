@@ -259,8 +259,7 @@ impl TimerController {
     }
 
     pub fn start_quick(&self, seconds: u32, label: Option<String>) -> TimerStateDto {
-        let dto = self.mutate(|inner| inner.start_quick(seconds, label, Instant::now()));
-        dto
+        self.mutate(|inner| inner.start_quick(seconds, label, Instant::now()))
     }
 
     pub fn select_pomodoro(&self, mode: &str) -> TimerStateDto {

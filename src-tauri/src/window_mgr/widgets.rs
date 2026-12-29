@@ -25,6 +25,7 @@ pub fn is_valid_widget_kind(kind: &str) -> bool {
     VALID_WIDGET_KINDS.contains(&kind)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn clamp_point_to_bounds(
     x: i32,
     y: i32,
@@ -484,6 +485,7 @@ impl WidgetManager {
         Ok(self.list())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_widget(
         self: &Arc<Self>,
         app: &AppHandle,

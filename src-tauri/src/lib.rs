@@ -39,6 +39,8 @@ use system::settings::{optics_preset_by_id, AppSettings, GlassOpticsDto, Setting
 use system::sys_status::{SystemStatusController, SystemStatusDto};
 use system::timer::{TimerController, TimerStateDto};
 use system::updater::{UpdateManager, CURRENT_VERSION};
+use system::usb_devices::UsbDevicesController;
+use system::virtual_desktops::VirtualDesktopController;
 use system::weather::WeatherController;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -225,6 +227,8 @@ pub fn run() {
 
             let win_key_log_path = app_data_dir.join("win_key.log");
             let connectivity = ConnectivityController::new(app.handle().clone());
+            let usb_devices = UsbDevicesController::new(app.handle().clone());
+            let virtual_desktops = VirtualDesktopController::new(app.handle().clone());
             let weather = WeatherController::new(app.handle().clone(), app_data_dir.clone());
             let timer = TimerController::new(app.handle().clone());
             let notifications = NotificationsController::new(
@@ -300,9 +304,15 @@ pub fn run() {
             );
 
             let media_emit_handle = app.handle().clone();
-            let media = MediaController::new(Some(Box::new(move |st| {
-                let _ = media_emit_handle.emit("media:changed", st);
-            })));
+            let media_sessions_emit = app.handle().clone();
+            let media = MediaController::new_with_sessions(
+                Some(Box::new(move |st| {
+                    let _ = media_emit_handle.emit("media:changed", st);
+                })),
+                Some(Box::new(move |list| {
+                    let _ = media_sessions_emit.emit("media:sessions", list);
+                })),
+            );
 
             let reactive_app = app.handle().clone();
             let reactive_settings = Arc::clone(&settings);
@@ -491,6 +501,8 @@ pub fn run() {
                 last_auto_preset: Arc::clone(&last_auto_preset),
                 dnd_before_pomodoro: Arc::clone(&dnd_before_pomodoro),
                 updater: Arc::clone(&updater),
+                usb_devices: Arc::clone(&usb_devices),
+                virtual_desktops: Arc::clone(&virtual_desktops),
             });
 
             // Silent background update check 15s after startup (if enabled in settings).
@@ -940,6 +952,8 @@ pub fn run() {
             let timer_menu = Arc::clone(&timer);
             let notifications_menu = Arc::clone(&notifications);
             let connectivity_menu = Arc::clone(&connectivity);
+            let usb_menu = Arc::clone(&usb_devices);
+            let vdesktop_menu = Arc::clone(&virtual_desktops);
             let osd_active_menu = Arc::clone(&side_hud_osd_active);
             let ready_overlays_menu = Arc::clone(&ready_overlays);
 
@@ -1136,6 +1150,8 @@ pub fn run() {
                         notifications_menu.shutdown();
                         weather_menu.shutdown();
                         connectivity_menu.shutdown();
+                        usb_menu.shutdown();
+                        vdesktop_menu.shutdown();
                         win_key_menu.shutdown();
                         taskbar_menu.restore_now();
                         app_handle.exit(0);
@@ -1143,6 +1159,20 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+
+            if !cur_settings.onboarding_completed {
+                let onboarding_app = app.handle().clone();
+                let _ = std::thread::Builder::new()
+                    .name("lumina-onboarding-launch".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_millis(700));
+                        if !is_app_shutting_down() {
+                            let _ = window_mgr::onboarding::open_onboarding_window_impl(
+                                &onboarding_app,
+                            );
+                        }
+                    });
+            }
 
             Ok(())
         })
@@ -1209,6 +1239,8 @@ pub fn run() {
             commands::dock_cmds::restore_windows_taskbar,
             commands::dock_cmds::quit_app,
             commands::settings_win::open_settings_window,
+            window_mgr::onboarding::open_onboarding_window,
+            window_mgr::onboarding::complete_onboarding,
             commands::system_cmds::reload_dxgi_and_displays,
             commands::system_cmds::toggle_side_hud_preview,
             commands::system_cmds::prepare_screenshot_capture,
@@ -1273,6 +1305,13 @@ pub fn run() {
             commands::system_cmds::log_frontend_error,
             commands::system_cmds::open_logs_folder,
             commands::system_cmds::export_diagnostic_report,
+            commands::live_cmds::get_usb_drives,
+            commands::live_cmds::open_usb_drive,
+            commands::live_cmds::eject_usb_drive,
+            commands::live_cmds::get_media_sessions,
+            commands::live_cmds::select_media_session,
+            commands::live_cmds::get_virtual_desktop_state,
+            commands::live_cmds::switch_virtual_desktop,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1291,6 +1330,8 @@ pub fn run() {
                 st.notifications.shutdown();
                 st.weather.shutdown();
                 st.connectivity.shutdown();
+                st.usb_devices.shutdown();
+                st.virtual_desktops.shutdown();
                 st.win_key.shutdown();
                 st.taskbar.restore_now();
             }

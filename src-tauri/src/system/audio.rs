@@ -397,10 +397,12 @@ enum AudioCmd {
     SetDefaultAudioDevice(String, mpsc::Sender<Result<AudioDevicesMenuDto, String>>),
 }
 
+type AudioChangeCallback = Arc<dyn Fn(AudioState) + Send + Sync>;
+
 pub struct AudioController {
     tx: mpsc::Sender<AudioCmd>,
     last_polled: Mutex<Option<AudioState>>,
-    on_change: Mutex<Option<Arc<dyn Fn(AudioState) + Send + Sync>>>,
+    on_change: Mutex<Option<AudioChangeCallback>>,
     endpoint_dirty: Arc<AtomicBool>,
 }
 

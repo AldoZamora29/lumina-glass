@@ -351,11 +351,11 @@ where
     op.SetCompleted(&handler)
         .map_err(|e| format!("Async SetCompleted failed: {e}"))?;
 
-    if op.Status().ok() == Some(AsyncStatus::Started) {
-        if done_rx.recv_timeout(timeout).is_err() {
-            let _ = op.Cancel();
-            return Err("Async operation timed out".to_string());
-        }
+    if op.Status().ok() == Some(AsyncStatus::Started)
+        && done_rx.recv_timeout(timeout).is_err()
+    {
+        let _ = op.Cancel();
+        return Err("Async operation timed out".to_string());
     }
 
     match op.Status() {
@@ -1430,16 +1430,24 @@ fn store_bt_snapshot_and_emit(
     next: BluetoothMenuStateDto,
     force_emit: bool,
 ) {
-    let should_emit = {
+    let (should_emit, live_events) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         let changed = guard.snapshot.as_ref() != Some(&next);
+        let events = guard
+            .snapshot
+            .as_ref()
+            .map(|prev| crate::system::bt_live::diff_bt_connections(&prev.devices, &next.devices))
+            .unwrap_or_default();
         guard.snapshot = Some(next.clone());
         guard.last_refresh_at = Some(Instant::now());
         guard.refresh_in_flight = false;
-        changed || force_emit
+        (changed || force_emit, events)
     };
     if should_emit {
         let _ = app.emit("bluetooth:changed", next);
+    }
+    for ev in live_events {
+        let _ = app.emit("live:bluetooth-device", ev);
     }
 }
 

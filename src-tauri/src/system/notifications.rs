@@ -905,7 +905,7 @@ fn fetch_notifications(
 
         let mut title = String::new();
         let mut body = String::new();
-        if let (Ok(notif), Some(ref b_name)) = (user_notif.Notification(), toast_binding_name.as_ref()) {
+        if let (Ok(notif), Some(b_name)) = (user_notif.Notification(), toast_binding_name.as_ref()) {
             if let Ok(visual) = notif.Visual() {
                 if let Ok(binding) = visual.GetBinding(b_name) {
                     if let Ok(texts) = binding.GetTextElements() {

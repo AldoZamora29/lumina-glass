@@ -173,8 +173,7 @@ fn read_registry_avatar_path(sid: &str) -> Option<PathBuf> {
                 Some(&mut byte_len),
             );
             if probe.is_err()
-                || byte_len < 2
-                || byte_len > 32 * 1024
+                || !(2..=32 * 1024).contains(&byte_len)
                 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ)
             {
                 continue;
@@ -383,7 +382,7 @@ fn resolve_avatar_from_appdata_folder() -> Option<String> {
         }
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
     for (_, path) in candidates {
         if let Some(url) = try_load_avatar_file(&path) {
             return Some(url);
