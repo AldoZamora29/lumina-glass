@@ -167,7 +167,6 @@ pub struct AppSettings {
     pub animation_speed: f64,
     pub accent_color: String,
     pub dock_schema_version: u32,
-    pub capture_mode: bool,
     pub power_saver_mode: bool,
     pub music_reactive_glass: bool,
     pub glass_optics: Option<GlassOpticsDto>,
@@ -234,7 +233,6 @@ impl Default for AppSettings {
             animation_speed: 1.0,
             accent_color: "#38bdf8".to_string(),
             dock_schema_version: 3,
-            capture_mode: false,
             power_saver_mode: false,
             music_reactive_glass: true,
             glass_optics: None,
@@ -556,7 +554,6 @@ mod tests {
             animation_speed: 4.0,
             accent_color: "not-hex".to_string(),
             dock_schema_version: 3,
-            capture_mode: false,
             power_saver_mode: false,
             music_reactive_glass: true,
             glass_optics: Some(GlassOpticsDto {
@@ -614,7 +611,6 @@ mod tests {
         assert_eq!(default_optics.tint_hex, "#0e1016");
         assert!((default_optics.blur - 1.35).abs() < 1e-6);
         let defaults = AppSettings::default();
-        assert!(!defaults.capture_mode);
         assert!(!defaults.power_saver_mode);
         assert_eq!(defaults.notch_visual_style, "island");
         assert_eq!(defaults.notch_default_tab, "control");

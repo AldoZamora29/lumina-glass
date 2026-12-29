@@ -2541,12 +2541,6 @@ export function SettingsApp({
                     onChange={(v) => setField("hideInFullscreen", v)}
                   />
                   <SettingToggle
-                    label="Modo Captura (OBS / Grabación)"
-                    desc="Permite capturar el Notch, Dock y Widgets en OBS o grabaciones de pantalla desactivando WDA_EXCLUDEFROMCAPTURE"
-                    checked={settings.captureMode}
-                    onChange={(v) => setField("captureMode", v)}
-                  />
-                  <SettingToggle
                     label="Iniciar automáticamente con Windows"
                     desc="Registra Lumina Glass en HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
                     checked={settings.launchAtStartup}

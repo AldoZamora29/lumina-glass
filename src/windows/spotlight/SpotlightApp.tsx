@@ -403,12 +403,27 @@ export function SpotlightApp() {
       if (performance.now() - lastOpenAtRef.current < 180) return;
       void hideSpotlight();
     };
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && openRef.current) {
+        e.preventDefault();
+        void hideSpotlight();
+      }
+    };
+    const onWindowFocus = () => {
+      if (openRef.current) {
+        inputRef.current?.focus();
+      }
+    };
     window.addEventListener("blur", onBlur);
+    window.addEventListener("keydown", onWindowKeyDown);
+    window.addEventListener("focus", onWindowFocus);
 
     return () => {
       disposed = true;
       window.clearTimeout(focusTimer);
       window.removeEventListener("blur", onBlur);
+      window.removeEventListener("keydown", onWindowKeyDown);
+      window.removeEventListener("focus", onWindowFocus);
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
@@ -685,6 +700,9 @@ export function SpotlightApp() {
         run: async () => {
           await hideSpotlight();
           await invoke("prepare_screenshot_capture").catch(() => {});
+          window.setTimeout(() => {
+            void invoke("open_system_uri", { uri: "ms-screenclip:" }).catch(() => {});
+          }, 120);
         },
       },
       {

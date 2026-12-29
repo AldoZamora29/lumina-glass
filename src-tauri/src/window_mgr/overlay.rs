@@ -720,7 +720,7 @@ pub fn restore_focus_if_current(window: &WebviewWindow, prev_raw_hwnd: isize) {
     }
 }
 
-/// Toggles `WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE` so users can opt into OBS/capture mode.
+/// Toggles `WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE` (e.g. during temporary screenshot capture freezes).
 /// Avoids redundant `SetWindowDisplayAffinity` calls (which can trigger DWM black flashes).
 pub fn set_window_capture_excluded(window: &WebviewWindow, excluded: bool) {
     if let Ok(raw_hwnd) = window.hwnd() {
@@ -1427,7 +1427,7 @@ pub fn sync_secondary_dock_windows(
         }
     }
 
-    let capture_excluded = !settings.capture_mode;
+    let capture_excluded = !backdrop.is_capture_paused();
     for m in desired_monitors {
         let label = format!("dock-sec-{}", m.index);
         let mon = MonitorRect {
@@ -1526,7 +1526,7 @@ pub fn reposition_all_overlays(
         return;
     }
     let snap = interaction.snapshot();
-    let capture_excluded = !settings.capture_mode;
+    let capture_excluded = !backdrop.is_capture_paused();
     let mon = get_primary_monitor_rect();
     let (notch_mon, _) = get_monitor_rect_by_index(settings.notch_monitor_index);
 

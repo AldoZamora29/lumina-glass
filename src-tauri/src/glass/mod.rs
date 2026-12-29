@@ -293,6 +293,10 @@ impl BackdropStore {
         }
     }
 
+    pub fn is_capture_paused(&self) -> bool {
+        self.capture_paused.load(Ordering::Relaxed)
+    }
+
     pub fn set_power_saver(&self, enabled: bool) {
         let prev = self.power_saver.swap(enabled, Ordering::SeqCst);
         if prev != enabled {
@@ -556,5 +560,15 @@ mod tests {
         let f2 = store.get_frame_if_newer("dock", seq1).expect("second frame must be newer");
         let seq2 = u64::from_le_bytes(f2[0..8].try_into().unwrap());
         assert!(seq2 > seq1, "expected seq2 ({seq2}) > seq1 ({seq1})");
+    }
+
+    #[test]
+    fn capture_paused_flag_toggles_cleanly() {
+        let store = BackdropStore::new();
+        assert!(!store.is_capture_paused());
+        store.set_capture_mode(true);
+        assert!(store.is_capture_paused());
+        store.set_capture_mode(false);
+        assert!(!store.is_capture_paused());
     }
 }

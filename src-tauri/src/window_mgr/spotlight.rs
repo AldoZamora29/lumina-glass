@@ -199,7 +199,6 @@ fn spotlight_bounds_on_cursor_monitor() -> (i32, i32, i32, i32) {
 pub fn toggle_spotlight_window(
     app: &AppHandle,
     backdrop: &Arc<BackdropStore>,
-    capture_excluded: bool,
 ) -> Result<bool, String> {
     if SPOTLIGHT_OPEN.load(Ordering::Acquire) {
         hide_spotlight_window(app, backdrop);
@@ -239,7 +238,7 @@ pub fn toggle_spotlight_window(
     disable_window_transitions(&win);
     install_overlay_style_guard(&win, false, 0, 0);
     set_window_allow_focus(&win, true);
-    set_window_capture_excluded(&win, capture_excluded);
+    set_window_capture_excluded(&win, !backdrop.is_capture_paused());
     if let Ok(raw_hwnd) = win.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
@@ -311,7 +310,6 @@ pub fn spawn_spotlight_hotkey_listener(
     app: AppHandle,
     enabled: Arc<AtomicBool>,
     backdrop: Arc<BackdropStore>,
-    capture_excluded: Arc<AtomicBool>,
 ) {
     let _ = thread::Builder::new()
         .name("lumina-spotlight-hotkey".to_string())
@@ -336,11 +334,7 @@ pub fn spawn_spotlight_hotkey_listener(
                         && msg.wParam.0 as i32 == SPOTLIGHT_HOTKEY_ID
                         && enabled.load(Ordering::Acquire)
                     {
-                        let _ = toggle_spotlight_window(
-                            &app,
-                            &backdrop,
-                            capture_excluded.load(Ordering::Acquire),
-                        );
+                        let _ = toggle_spotlight_window(&app, &backdrop);
                     }
                 }
                 thread::sleep(Duration::from_millis(25));

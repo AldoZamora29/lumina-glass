@@ -245,7 +245,6 @@ pub struct AppState {
     pub side_hud_osd_active: Arc<AtomicBool>,
     pub music_reactive_enabled: Arc<AtomicBool>,
     pub spotlight_enabled: Arc<AtomicBool>,
-    pub spotlight_capture_excluded: Arc<AtomicBool>,
     pub lyrics_cache: Arc<LyricsCache>,
     pub lan_drop: Arc<LanDropServer>,
     pub privacy_state: Arc<RwLock<PrivacyStateDto>>,
@@ -1070,11 +1069,7 @@ fn list_monitors() -> Vec<MonitorInfoDto> {
 
 #[tauri::command]
 fn toggle_spotlight(app: tauri::AppHandle, state: State<AppState>) -> Result<bool, String> {
-    toggle_spotlight_window(
-        &app,
-        &state.backdrop,
-        state.spotlight_capture_excluded.load(Ordering::Acquire),
-    )
+    toggle_spotlight_window(&app, &state.backdrop)
 }
 
 #[tauri::command]
@@ -1232,12 +1227,11 @@ fn sync_settings_backdrop_region(win: &WebviewWindow, backdrop: &BackdropStore) 
     backdrop.set_region("settings", pos.x, pos.y, size.width, size.height, true);
 }
 
-fn apply_capture_mode_to_all_windows(
+fn apply_capture_excluded_to_all_windows(
     app: &tauri::AppHandle,
     widgets: &WidgetManager,
-    capture_mode: bool,
+    excluded: bool,
 ) {
-    let excluded = !capture_mode;
     for label in ["notch", "side-hud", "dock", "settings", "spotlight"] {
         if let Some(win) = app.get_webview_window(label) {
             set_window_capture_excluded(&win, excluded);
@@ -1295,7 +1289,6 @@ pub fn trigger_prepare_screenshot_capture(app: &tauri::AppHandle) {
     }
 
     let backdrop = Arc::clone(&state.backdrop);
-    let settings = Arc::clone(&state.settings);
     let widgets = Arc::clone(&state.widgets);
     let app_handle = app.clone();
     std::thread::spawn(move || {
@@ -1303,8 +1296,7 @@ pub fn trigger_prepare_screenshot_capture(app: &tauri::AppHandle) {
         if SCREENSHOT_PREP_GEN.load(Ordering::SeqCst) != req_gen {
             return;
         }
-        let cur = settings.get();
-        apply_capture_mode_to_all_windows(&app_handle, &widgets, cur.capture_mode);
+        apply_capture_excluded_to_all_windows(&app_handle, &widgets, true);
         backdrop.set_capture_mode(false);
     });
 }
@@ -1341,9 +1333,6 @@ fn apply_app_settings_update(
     state
         .spotlight_enabled
         .store(saved.spotlight_enabled, Ordering::Release);
-    state
-        .spotlight_capture_excluded
-        .store(!saved.capture_mode, Ordering::Release);
     if !saved.spotlight_enabled {
         hide_spotlight_window(app, &state.backdrop);
     }
@@ -1370,7 +1359,6 @@ fn apply_app_settings_update(
         &state.weather,
     );
     let snap = state.interaction.snapshot();
-    apply_capture_mode_to_all_windows(app, &state.widgets, saved.capture_mode);
 
     let notch_visible = saved.notch_enabled && !snap.fullscreen_active;
     state.backdrop.set_region_active("notch", notch_visible);
@@ -1420,7 +1408,7 @@ fn apply_app_settings_update(
             &state.backdrop,
             hide_taskbar,
             dock_visible,
-            !saved.capture_mode,
+            !state.backdrop.is_capture_paused(),
             &saved.dock_visual_style,
             false,
         );
@@ -1672,8 +1660,7 @@ fn open_settings_window_impl(
     let (target_x, start_y, _, _, _) = compute_settings_glide_bounds(mon, scale, orig);
     let _ = win.set_position(PhysicalPosition::new(target_x, start_y));
     if let Some(state) = app.try_state::<AppState>() {
-        let capture_mode = state.settings.get().capture_mode;
-        set_window_capture_excluded(&win, !capture_mode);
+        set_window_capture_excluded(&win, !state.backdrop.is_capture_paused());
         let _ = win.show();
         set_window_cloaked(&win, true);
         sync_settings_backdrop_region(&win, &state.backdrop);
@@ -2009,7 +1996,7 @@ fn restore_windows_taskbar(app: tauri::AppHandle, state: State<AppState>) -> Res
         &state.backdrop,
         false,
         dock_visible,
-        !saved.capture_mode,
+        !state.backdrop.is_capture_paused(),
         &saved.dock_visual_style,
         false,
     );
@@ -2160,7 +2147,7 @@ pub fn run() {
             }));
 
             let cur_settings = settings.get();
-            let capture_excluded = !cur_settings.capture_mode;
+            let capture_excluded = true;
             widgets.set_capture_excluded(capture_excluded);
             let hide_taskbar = cur_settings.dock_enabled && cur_settings.dock_hide_taskbar;
             taskbar.recover_if_crashed(hide_taskbar);
@@ -2193,7 +2180,7 @@ pub fn run() {
             // Start DXGI capture early so the first glass frame is ready before overlays uncloak.
             glass::dxgi_capture::spawn_capture_thread(Arc::clone(&backdrop));
 
-            apply_capture_mode_to_all_windows(app.handle(), &widgets, cur_settings.capture_mode);
+            apply_capture_excluded_to_all_windows(app.handle(), &widgets, true);
             let interaction = InteractionState::new(mon, notch_rect, hud_rect, dock_rect);
             interaction.apply_settings(&cur_settings);
             let notch_scale = app
@@ -2221,8 +2208,6 @@ pub fn run() {
             let music_reactive_enabled =
                 Arc::new(AtomicBool::new(cur_settings.music_reactive_glass));
             let spotlight_enabled = Arc::new(AtomicBool::new(cur_settings.spotlight_enabled));
-            let spotlight_capture_excluded =
-                Arc::new(AtomicBool::new(!cur_settings.capture_mode));
             let lyrics_cache = Arc::new(LyricsCache::new());
             let lan_drop = LanDropServer::new();
             let privacy_state = Arc::new(RwLock::new(PrivacyStateDto::default()));
@@ -2493,7 +2478,6 @@ pub fn run() {
                 side_hud_osd_active: Arc::clone(&side_hud_osd_active),
                 music_reactive_enabled: Arc::clone(&music_reactive_enabled),
                 spotlight_enabled: Arc::clone(&spotlight_enabled),
-                spotlight_capture_excluded: Arc::clone(&spotlight_capture_excluded),
                 lyrics_cache: Arc::clone(&lyrics_cache),
                 lan_drop: Arc::clone(&lan_drop),
                 privacy_state: Arc::clone(&privacy_state),
@@ -2561,7 +2545,6 @@ pub fn run() {
                 app.handle().clone(),
                 Arc::clone(&spotlight_enabled),
                 Arc::clone(&backdrop),
-                Arc::clone(&spotlight_capture_excluded),
             );
 
             // Spawn Privacy & Downloads watcher thread (1200ms poll, emits only on change).
@@ -2983,7 +2966,7 @@ pub fn run() {
                                 &backdrop_menu,
                                 saved.dock_enabled && saved.dock_hide_taskbar,
                                 vis,
-                                !saved.capture_mode,
+                                !backdrop_menu.is_capture_paused(),
                                 &saved.dock_visual_style,
                                 false,
                             );
@@ -3040,7 +3023,7 @@ pub fn run() {
                                     &backdrop_menu,
                                     false,
                                     vis,
-                                    !saved.capture_mode,
+                                    !backdrop_menu.is_capture_paused(),
                                     &saved.dock_visual_style,
                                     false,
                                 );

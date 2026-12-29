@@ -15,7 +15,6 @@ export interface AppSettings {
   edgeBandBottom: number;
   edgeTriggerMarginPx: number;
   hideInFullscreen: boolean;
-  captureMode: boolean;
   powerSaverMode: boolean;
   notchEnabled: boolean;
   notchAutoExpand: boolean;
@@ -80,7 +79,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   edgeBandBottom: 0.78,
   edgeTriggerMarginPx: 3,
   hideInFullscreen: true,
-  captureMode: false,
   powerSaverMode: false,
   notchEnabled: true,
   notchAutoExpand: true,
