@@ -1,5 +1,7 @@
 import type { GlassOptics } from "../engine/LiquidGlassCanvas";
 
+export type AppLanguage = "auto" | "es" | "en";
+
 export interface DockStackConfig {
   id: string;
   name: string;
@@ -69,6 +71,7 @@ export interface AppSettings {
   autoGameModeEnabled: boolean;
   autoBatteryOpticsEnabled: boolean;
   autoCheckUpdates: boolean;
+  language: AppLanguage;
   dockStacks: DockStackConfig[];
 }
 
@@ -133,6 +136,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoGameModeEnabled: true,
   autoBatteryOpticsEnabled: false,
   autoCheckUpdates: true,
+  language: "auto",
   dockStacks: [],
 };
 

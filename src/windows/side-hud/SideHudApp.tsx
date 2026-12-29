@@ -10,6 +10,8 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
+import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
+import { APPS_I18N } from "../../shared/i18n/apps";
 import { DEFAULT_APP_SETTINGS, applyAccentColor, type AppSettings } from "../../shared/settings";
 import { VerticalGlassSlider } from "./VerticalGlassSlider";
 
@@ -87,6 +89,8 @@ export function SideHudApp() {
   const [brightness, setBrightness] = useState(70);
   const [brightnessSupported, setBrightnessSupported] = useState(true);
   const [displayCount, setDisplayCount] = useState(1);
+  const lang = useResolvedLanguage(settings.language);
+  const t = createTranslator(APPS_I18N, lang);
 
   const visibleRef = useRef(false);
   visibleRef.current = visible;
@@ -551,8 +555,8 @@ export function SideHudApp() {
           <VerticalGlassSlider
             label={
               displayCount > 1
-                ? `Brillo sincronizado (${displayCount} pantallas)`
-                : "Brillo"
+                ? t("sideHud.brightnessSynced", { count: displayCount })
+                : t("sideHud.brightness")
             }
             value={brightness}
             disabled={!brightnessSupported}
@@ -564,7 +568,7 @@ export function SideHudApp() {
           />
 
           <VerticalGlassSlider
-            label="Volumen"
+            label={t("sideHud.volume")}
             value={volumePct}
             muted={muted}
             icon={({ value, isDragging, muted: isMuted }) => (
@@ -611,7 +615,7 @@ export function SideHudApp() {
               fontWeight: 600,
             }}
           >
-            Brillo · Vol
+            {t("sideHud.footer")}
           </div>
         )}
       </div>
@@ -658,7 +662,7 @@ export function SideHudApp() {
                 color: "rgba(255,255,255,0.92)",
               }}
             >
-              Teclado
+              {t("sideHud.keyboard")}
             </span>
           </div>
           <span

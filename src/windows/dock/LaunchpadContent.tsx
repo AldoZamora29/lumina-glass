@@ -14,6 +14,8 @@ import {
   X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { createTranslator, resolveLanguage, type ResolvedLanguage } from "../../shared/i18n";
+import { APPS_I18N } from "../../shared/i18n/apps";
 import { EMPTY_METRICS, type SystemMetrics } from "../notch/MetricsTab";
 import type { DockItemDto, InstalledAppEntry } from "./DockApp";
 
@@ -25,15 +27,15 @@ interface UserProfileDto {
 
 type ConfirmablePowerAction = "sleep" | "signout" | "restart" | "shutdown";
 
-const CONFIRM_LABELS: Record<ConfirmablePowerAction, string> = {
-  sleep: "¿Suspender?",
-  signout: "¿Cerrar sesión?",
-  restart: "¿Reiniciar?",
-  shutdown: "¿Apagar?",
+const CONFIRM_LABEL_KEYS: Record<ConfirmablePowerAction, keyof typeof APPS_I18N.es> = {
+  sleep: "lp.confirmSleep",
+  signout: "lp.confirmSignout",
+  restart: "lp.confirmRestart",
+  shutdown: "lp.confirmShutdown",
 };
 
 const FALLBACK_USER_PROFILE: UserProfileDto = {
-  displayName: "Usuario",
+  displayName: "",
   username: "",
   avatarDataUrl: null,
 };
@@ -48,6 +50,7 @@ function getInitials(name: string): string {
 interface LaunchpadContentProps {
   openSeq: number;
   isOpen: boolean;
+  lang?: ResolvedLanguage;
   columns: number;
   showMetrics: boolean;
   powerSaverMode?: boolean;
@@ -76,6 +79,7 @@ interface LaunchpadAppGridProps {
   selectedIndex: number;
   openSeq: number;
   animateEntry: boolean;
+  lang: ResolvedLanguage;
   onDockItemsChange: (items: DockItemDto[]) => void;
   onClose: () => void;
 }
@@ -87,9 +91,11 @@ const LaunchpadAppGrid = memo(function LaunchpadAppGrid({
   selectedIndex,
   openSeq,
   animateEntry,
+  lang,
   onDockItemsChange,
   onClose,
 }: LaunchpadAppGridProps) {
+  const t = createTranslator(APPS_I18N, lang);
   if (loadingApps) {
     return (
       <div
@@ -101,7 +107,7 @@ const LaunchpadAppGrid = memo(function LaunchpadAppGrid({
           fontSize: 12.5,
         }}
       >
-        Escaneando aplicaciones de Windows...
+        {t("lp.scanningApps")}
       </div>
     );
   }
@@ -117,7 +123,7 @@ const LaunchpadAppGrid = memo(function LaunchpadAppGrid({
           fontSize: 12.5,
         }}
       >
-        Sin aplicaciones coincidentes
+        {t("lp.noMatchingApps")}
       </div>
     );
   }
@@ -165,8 +171,12 @@ const LaunchpadAppGrid = memo(function LaunchpadAppGrid({
             <button
               type="button"
               className={`launchpad-pin-btn ${isPinned ? "pinned" : ""}`}
-              title={isPinned ? "Quitar del Dock" : "Fijar al Dock"}
-              aria-label={isPinned ? `Quitar ${app.name} del Dock` : `Fijar ${app.name} al Dock`}
+              title={isPinned ? t("lp.unpinFromDock") : t("lp.pinToDock")}
+              aria-label={
+                isPinned
+                  ? t("lp.unpinAria", { name: app.name })
+                  : t("lp.pinAria", { name: app.name })
+              }
               onClick={(e) => {
                 e.stopPropagation();
                 togglePin();
@@ -225,6 +235,7 @@ const LaunchpadAppGrid = memo(function LaunchpadAppGrid({
 export function LaunchpadContent({
   openSeq,
   isOpen,
+  lang,
   columns,
   showMetrics,
   powerSaverMode = false,
@@ -235,6 +246,8 @@ export function LaunchpadContent({
   onRefreshApps,
   onClose,
 }: LaunchpadContentProps) {
+  const resolvedLang = lang ?? resolveLanguage("auto");
+  const t = createTranslator(APPS_I18N, resolvedLang);
   const [search, setSearch] = useState("");
   const [hasTypedSinceOpen, setHasTypedSinceOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(-1);
@@ -287,7 +300,7 @@ export function LaunchpadContent({
     invoke<UserProfileDto>("get_user_profile")
       .then((dto) => {
         if (cancelled) return;
-        const displayName = dto?.displayName?.trim() || "Usuario";
+        const displayName = dto?.displayName?.trim() || "";
         setBrokenAvatar(false);
         setProfile({
           displayName,
@@ -447,7 +460,7 @@ export function LaunchpadContent({
             ref={searchInputRef}
             type="text"
             value={search}
-            placeholder="Buscar una aplicación"
+            placeholder={t("lp.searchPlaceholder")}
             onChange={(e) => {
               setHasTypedSinceOpen(true);
               setSearch(e.target.value);
@@ -516,8 +529,8 @@ export function LaunchpadContent({
                 setSelectedIndex(-1);
                 searchInputRef.current?.focus({ preventScroll: true });
               }}
-              title="Limpiar búsqueda"
-              aria-label="Limpiar búsqueda"
+              title={t("lp.clearSearch")}
+              aria-label={t("lp.clearSearch")}
             >
               <X size={13} />
             </button>
@@ -528,8 +541,8 @@ export function LaunchpadContent({
               className="shelf-icon-btn"
               onClick={onRefreshApps}
               disabled={loadingApps}
-              title="Actualizar lista de aplicaciones"
-              aria-label="Actualizar lista de aplicaciones"
+              title={t("lp.refreshApps")}
+              aria-label={t("lp.refreshApps")}
               style={{ opacity: loadingApps ? 0.5 : 1 }}
             >
               <RefreshCw size={13} className={loadingApps ? "spin-anim" : undefined} />
@@ -560,6 +573,7 @@ export function LaunchpadContent({
             animateEntry={
               openSeq > 0 && isOpen && !hasTypedSinceOpen && !search && !powerSaverMode
             }
+            lang={resolvedLang}
             onDockItemsChange={onDockItemsChange}
             onClose={onClose}
           />
@@ -613,11 +627,15 @@ export function LaunchpadContent({
                 letterSpacing: "0.02em",
               }}
             >
-              {getInitials(profile.displayName)}
+              {getInitials(profile.displayName || t("lp.fallbackUser"))}
             </div>
           )}
           <span
-            title={profile.username ? `${profile.displayName} (${profile.username})` : profile.displayName}
+            title={
+              profile.username
+                ? `${profile.displayName || t("lp.fallbackUser")} (${profile.username})`
+                : profile.displayName || t("lp.fallbackUser")
+            }
             style={{
               fontSize: 13,
               fontWeight: 550,
@@ -627,7 +645,7 @@ export function LaunchpadContent({
               textOverflow: "ellipsis",
             }}
           >
-            {profile.displayName}
+            {profile.displayName || t("lp.fallbackUser")}
           </span>
         </div>
 
@@ -642,7 +660,11 @@ export function LaunchpadContent({
               flexShrink: 0,
             }}
           >
-            {`CPU ${metrics.cpuPct.toFixed(0)}% · RAM ${metrics.ramPct.toFixed(0)}% · Activo ${formatUptime(metrics.uptimeSec)}`}
+            {t("lp.metricsLine", {
+              cpu: metrics.cpuPct.toFixed(0),
+              ram: metrics.ramPct.toFixed(0),
+              uptime: formatUptime(metrics.uptimeSec),
+            })}
           </div>
         )}
 
@@ -658,8 +680,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className="launchpad-action-icon"
-            title="Ajustes de Lumina Glass"
-            aria-label="Ajustes de Lumina Glass"
+            title={t("lp.settingsTitle")}
+            aria-label={t("lp.settingsTitle")}
             onClick={(e) => {
               e.stopPropagation();
               dismissConfirm();
@@ -684,8 +706,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className={`launchpad-action-icon ${confirmAction === "sleep" ? "confirming" : ""}`}
-            title="Suspender"
-            aria-label="Suspender"
+            title={t("lp.sleep")}
+            aria-label={t("lp.sleep")}
             aria-pressed={confirmAction === "sleep"}
             onClick={(e) => {
               e.stopPropagation();
@@ -697,8 +719,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className={`launchpad-action-icon ${confirmAction === "signout" ? "confirming" : ""}`}
-            title="Cerrar sesión"
-            aria-label="Cerrar sesión"
+            title={t("lp.signout")}
+            aria-label={t("lp.signout")}
             aria-pressed={confirmAction === "signout"}
             onClick={(e) => {
               e.stopPropagation();
@@ -710,8 +732,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className={`launchpad-action-icon ${confirmAction === "restart" ? "confirming" : ""}`}
-            title="Reiniciar"
-            aria-label="Reiniciar"
+            title={t("lp.restart")}
+            aria-label={t("lp.restart")}
             aria-pressed={confirmAction === "restart"}
             onClick={(e) => {
               e.stopPropagation();
@@ -723,8 +745,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className="launchpad-action-icon"
-            title="Bloquear"
-            aria-label="Bloquear"
+            title={t("lp.lock")}
+            aria-label={t("lp.lock")}
             onClick={(e) => {
               e.stopPropagation();
               executePowerAction("lock");
@@ -735,8 +757,8 @@ export function LaunchpadContent({
           <button
             type="button"
             className={`launchpad-action-icon ${confirmAction === "shutdown" ? "confirming" : ""}`}
-            title="Apagar"
-            aria-label="Apagar"
+            title={t("lp.shutdown")}
+            aria-label={t("lp.shutdown")}
             aria-pressed={confirmAction === "shutdown"}
             onClick={(e) => {
               e.stopPropagation();
@@ -752,25 +774,25 @@ export function LaunchpadContent({
           <div
             className="launchpad-power-confirm-pill"
             role="alertdialog"
-            aria-label={CONFIRM_LABELS[confirmAction]}
+            aria-label={t(CONFIRM_LABEL_KEYS[confirmAction])}
             onClick={(e) => e.stopPropagation()}
           >
             <span className="launchpad-power-confirm-label">
-              {CONFIRM_LABELS[confirmAction]}
+              {t(CONFIRM_LABEL_KEYS[confirmAction])}
             </span>
             <button
               type="button"
               className="launchpad-power-confirm-btn confirm"
               onClick={() => executePowerAction(confirmAction)}
             >
-              Confirmar
+              {t("lp.confirm")}
             </button>
             <button
               type="button"
               className="launchpad-power-confirm-btn cancel"
               onClick={dismissConfirm}
             >
-              Cancelar
+              {t("cc.cancel")}
             </button>
           </div>
         )}

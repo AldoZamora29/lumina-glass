@@ -24,7 +24,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import {
@@ -32,6 +32,8 @@ import {
   invokeWithTimeout,
   type BluetoothMenuStateDto,
 } from "../../components/ConnectivitySubmenu";
+import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 import type { MediaState } from "./MusicTab";
 
 export interface SystemStatusDto {
@@ -58,17 +60,13 @@ interface BrightnessState {
 
 type ConfirmablePowerAction = "signout" | "restart" | "shutdown";
 
-const CONFIRM_LABELS: Record<ConfirmablePowerAction, string> = {
-  signout: "cerrar sesión",
-  restart: "reiniciar",
-  shutdown: "apagar",
-};
-
 interface HorizontalGlassSliderProps {
   label: string;
   value: number; // 0..100
   disabled?: boolean;
   muted?: boolean;
+  mutedLabel: string;
+  muteTooltip: string;
   icon: ReactNode | ((state: { value: number; isDragging: boolean; muted: boolean }) => ReactNode);
   onChange: (nextValue: number) => void;
   onDragStateChange?: (dragging: boolean) => void;
@@ -80,6 +78,8 @@ function HorizontalGlassSlider({
   value,
   disabled = false,
   muted = false,
+  mutedLabel,
+  muteTooltip,
   icon,
   onChange,
   onDragStateChange,
@@ -284,8 +284,8 @@ function HorizontalGlassSlider({
               e.stopPropagation();
               onIconClick();
             }}
-            title={`Alternar silencio (${label})`}
-            aria-label={`Alternar silencio (${label})`}
+            title={muteTooltip}
+            aria-label={muteTooltip}
             style={{
               width: 28,
               height: 28,
@@ -350,7 +350,7 @@ function HorizontalGlassSlider({
           flexShrink: 0,
         }}
       >
-        {muted ? "SILENCIO" : `${clamped}%`}
+        {muted ? mutedLabel : `${clamped}%`}
       </span>
     </div>
   );
@@ -376,6 +376,7 @@ function formatDuration(sec: number): string {
 }
 
 interface NotchControlTabProps {
+  lang?: ResolvedLanguage;
   sysStatus: SystemStatusDto;
   btState?: BluetoothMenuStateDto | null;
   onBtStateChange?: (next: BluetoothMenuStateDto) => void;
@@ -402,6 +403,7 @@ interface NotchControlTabProps {
 }
 
 export function NotchControlTab({
+  lang = "es",
   sysStatus,
   btState: btStateProp,
   onBtStateChange,
@@ -426,6 +428,7 @@ export function NotchControlTab({
   onStatusChanged,
 }: NotchControlTabProps) {
   const [submenu, setSubmenu] = useState<"wifi" | "bluetooth" | "audio" | null>(null);
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [audio, setAudio] = useState<AudioState>({ volume: 0.5, muted: false });
   const [brightness, setBrightness] = useState<BrightnessState>({
     level: 70,
@@ -499,11 +502,11 @@ export function NotchControlTab({
       Boolean(media.artist.trim()) ||
       (media.isPlaying && Boolean(cleanSource)));
   const displayTitle = hasRealMedia
-    ? media.title.trim() || cleanSource || "Reproduciendo"
-    : "Sin reproducción";
+    ? media.title.trim() || cleanSource || t("control.playingFallback")
+    : t("control.noMedia");
   const displayArtist = hasRealMedia
     ? media.artist.trim() || (media.title.trim() ? cleanSource : "")
-    : "Música";
+    : t("control.music");
   const isMediaPlaying = hasRealMedia && media.isPlaying;
   const latestVolumeRef = useRef(50);
   const latestBrightRef = useRef(70);
@@ -755,7 +758,7 @@ export function NotchControlTab({
       const result = await invokeWithTimeout(
         invoke<boolean>("set_bluetooth_radio", { enabled: next }),
         10_000,
-        "Tiempo de espera agotado al cambiar Bluetooth."
+        t("control.btTimeout")
       );
       const confirmed = typeof result === "boolean" ? result : next;
       const prev = btStateRef.current;
@@ -795,6 +798,7 @@ export function NotchControlTab({
     return (
       <div style={{ flex: 1, height: 221, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <AudioDevicesSubmenu
+          lang={lang}
           compact
           onBack={() => setSubmenu(null)}
           onStatusChanged={onStatusChanged}
@@ -807,6 +811,7 @@ export function NotchControlTab({
     return (
       <div style={{ flex: 1, height: 221, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <ConnectivitySubmenu
+          lang={lang}
           mode={submenu}
           compact
           onBack={() => {
@@ -857,11 +862,11 @@ export function NotchControlTab({
     ? (btState?.devices ?? []).filter((d) => d.connected)
     : [];
   const btSubtitle = !btRadioAvailable
-    ? "No disponible"
+    ? t("control.btUnavailable")
     : !btRadioOn
-    ? "Apagado"
+    ? t("control.btOff")
     : btConnectedDevices.length === 0
-    ? "Activado"
+    ? t("control.btOn")
     : btConnectedDevices.length === 1
     ? btConnectedDevices[0].name
     : `${btConnectedDevices[0].name} +${btConnectedDevices.length - 1}`;
@@ -924,8 +929,11 @@ export function NotchControlTab({
               }}
               title={
                 sysStatus.wifiConnected
-                  ? `Wi-Fi: ${sysStatus.wifiSsid || "Conectado"} (${sysStatus.wifiQualityLabel})`
-                  : "Abrir redes Wi-Fi"
+                  ? t("control.wifiConnected", {
+                      ssid: sysStatus.wifiSsid || t("control.connected"),
+                      quality: sysStatus.wifiQualityLabel,
+                    })
+                  : t("control.wifiOpen")
               }
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 4 }}>
@@ -962,7 +970,9 @@ export function NotchControlTab({
                   paddingLeft: 1,
                 }}
               >
-                {sysStatus.wifiConnected ? sysStatus.wifiSsid || "Conectado" : "Sin red"}
+                {sysStatus.wifiConnected
+                  ? sysStatus.wifiSsid || t("control.connected")
+                  : t("control.noNetwork")}
               </span>
             </button>
 
@@ -995,14 +1005,14 @@ export function NotchControlTab({
                     e.stopPropagation();
                     void handleQuickToggleBt();
                   }}
-                  aria-label={btRadioOn ? "Desactivar Bluetooth" : "Activar Bluetooth"}
+                  aria-label={btRadioOn ? t("control.btTurnOff") : t("control.btTurnOn")}
                   aria-pressed={btRadioOn}
                   title={
                     !btRadioAvailable
-                      ? "Bluetooth no disponible"
+                      ? t("control.btUnavailableTooltip")
                       : btRadioOn
-                      ? "Desactivar Bluetooth"
-                      : "Activar Bluetooth"
+                      ? t("control.btTurnOff")
+                      : t("control.btTurnOn")
                   }
                   style={{
                     width: 22,
@@ -1035,7 +1045,7 @@ export function NotchControlTab({
                   title={
                     btConnectedDevices.length > 0
                       ? `Bluetooth: ${btConnectedDevices.map((d) => d.name).join(", ")}`
-                      : "Abrir dispositivos Bluetooth"
+                      : t("control.btOpen")
                   }
                   style={{
                     flex: 1,
@@ -1127,11 +1137,11 @@ export function NotchControlTab({
                 fontWeight: 620,
                 minWidth: 0,
               }}
-              title="Capturar recorte de pantalla"
+              title={t("control.tile.screenshotTooltip")}
             >
               <Camera size={11.5} style={{ flexShrink: 0 }} />
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Captura
+                {t("control.tile.screenshot")}
               </span>
             </button>
 
@@ -1150,7 +1160,7 @@ export function NotchControlTab({
                 minWidth: 0,
               }}
               aria-pressed={audio.muted}
-              title={audio.muted ? "Reactivar sonido" : "Silenciar audio"}
+              title={audio.muted ? t("control.tile.unmuteTooltip") : t("control.tile.muteTooltip")}
             >
               {audio.muted ? (
                 <VolumeX size={11.5} style={{ flexShrink: 0 }} />
@@ -1158,7 +1168,7 @@ export function NotchControlTab({
                 <Volume2 size={11.5} style={{ flexShrink: 0 }} />
               )}
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Silenciar
+                {t("control.tile.mute")}
               </span>
             </button>
 
@@ -1183,11 +1193,11 @@ export function NotchControlTab({
                 color: energySaverOn ? "#062118" : undefined,
               }}
               aria-pressed={energySaverOn}
-              title={energySaverOn ? "Desactivar ahorro de energía" : "Activar ahorro de energía"}
+              title={energySaverOn ? t("control.tile.saverOffTooltip") : t("control.tile.saverOnTooltip")}
             >
               <Leaf size={11.5} style={{ flexShrink: 0 }} />
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Ahorro
+                {t("control.tile.saver")}
               </span>
             </button>
 
@@ -1209,11 +1219,11 @@ export function NotchControlTab({
                 color: dndEnabled ? "#ede9fe" : undefined,
               }}
               aria-pressed={dndEnabled}
-              title={dndEnabled ? "Desactivar No Molestar" : "Activar No Molestar"}
+              title={dndEnabled ? t("control.tile.dndOffTooltip") : t("control.tile.dndOnTooltip")}
             >
               <Moon size={11} style={{ flexShrink: 0 }} />
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                No Mol.
+                {t("control.tile.dnd")}
               </span>
             </button>
 
@@ -1235,7 +1245,7 @@ export function NotchControlTab({
                 color: micMuted ? "#fecaca" : undefined,
               }}
               aria-pressed={micMuted}
-              title={micMuted ? "Activar micrófono" : "Silenciar micrófono"}
+              title={micMuted ? t("control.tile.micOnTooltip") : t("control.tile.micOffTooltip")}
             >
               {micMuted ? (
                 <MicOff size={11} style={{ flexShrink: 0 }} />
@@ -1243,7 +1253,7 @@ export function NotchControlTab({
                 <Mic size={11} style={{ flexShrink: 0 }} />
               )}
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Micróf.
+                {t("control.tile.mic")}
               </span>
             </button>
 
@@ -1261,11 +1271,11 @@ export function NotchControlTab({
                 fontWeight: 620,
                 minWidth: 0,
               }}
-              title="Seleccionar dispositivos de audio"
+              title={t("control.tile.audioTooltip")}
             >
               <Headphones size={11.5} style={{ flexShrink: 0 }} />
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Audio
+                {t("control.tile.audio")}
               </span>
             </button>
           </div>
@@ -1485,7 +1495,7 @@ export function NotchControlTab({
               ref={seekBarRef}
               role="slider"
               tabIndex={media.hasSession && mediaDuration > 0 ? 0 : -1}
-              aria-label="Posición de reproducción"
+              aria-label={t("media.seekAria")}
               aria-valuemin={0}
               aria-valuemax={Math.round(mediaDuration)}
               aria-valuenow={Math.round(effectiveMediaPos)}
@@ -1522,10 +1532,12 @@ export function NotchControlTab({
               }}
               title={
                 !media.hasSession
-                  ? "Sin reproducción activa"
+                  ? t("control.noActiveMedia")
                   : media.canSeek
-                  ? "Clic o arrastra para mover la posición"
-                  : `${media.sourceApp || "Este reproductor"} no permite mover la posición desde Windows`
+                  ? t("media.seekTooltip")
+                  : t("media.seekUnsupportedShort", {
+                      source: media.sourceApp || t("media.thisPlayer"),
+                    })
               }
               onPointerDown={(e) => {
                 if (!media.hasSession || mediaDuration <= 0) return;
@@ -1669,8 +1681,8 @@ export function NotchControlTab({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title="Pista anterior"
-              aria-label="Pista anterior"
+              title={t("control.prevTrack")}
+              aria-label={t("control.prevTrack")}
               style={{
                 width: showTimeline ? 26 : 30,
                 height: showTimeline ? 26 : 30,
@@ -1693,8 +1705,8 @@ export function NotchControlTab({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title={media.isPlaying ? "Pausar" : "Reproducir"}
-              aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
+              title={media.isPlaying ? t("control.pause") : t("control.play")}
+              aria-label={media.isPlaying ? t("control.pause") : t("control.play")}
               style={{
                 width: showTimeline ? 30 : 34,
                 height: showTimeline ? 30 : 34,
@@ -1728,8 +1740,8 @@ export function NotchControlTab({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title="Siguiente pista"
-              aria-label="Siguiente pista"
+              title={t("control.nextTrack")}
+              aria-label={t("control.nextTrack")}
               style={{
                 width: showTimeline ? 26 : 30,
                 height: showTimeline ? 26 : 30,
@@ -1763,9 +1775,11 @@ export function NotchControlTab({
         }}
       >
         <HorizontalGlassSlider
-          label="Brillo"
+          label={t("control.brightness")}
           value={brightness.level}
           disabled={!brightness.supported}
+          mutedLabel={t("control.muted")}
+          muteTooltip={t("control.muteToggle", { label: t("control.brightness") })}
           icon={({ value: v, isDragging }) => (
             <AnimatedSunIcon value={v} active={isDragging} size={14} />
           )}
@@ -1774,9 +1788,11 @@ export function NotchControlTab({
         />
 
         <HorizontalGlassSlider
-          label="Volumen"
+          label={t("control.volume")}
           value={volumePct}
           muted={audio.muted}
+          mutedLabel={t("control.muted")}
+          muteTooltip={t("control.muteToggle", { label: t("control.volume") })}
           icon={({ value: v, muted: m, isDragging }) => (
             <AnimatedVolumeIcon value={v} muted={m} active={isDragging} size={14} />
           )}
@@ -1804,7 +1820,15 @@ export function NotchControlTab({
           }}
         >
           <span style={{ fontSize: 11, fontWeight: 600, color: "#fee2e2" }}>
-            ¿Confirmar {CONFIRM_LABELS[confirmPower]}?
+            {t("control.confirmPrompt", {
+              action: t(
+                confirmPower === "signout"
+                  ? "control.confirmAction.signout"
+                  : confirmPower === "restart"
+                  ? "control.confirmAction.restart"
+                  : "control.confirmAction.shutdown"
+              ),
+            })}
           </span>
           <div style={{ display: "flex", gap: 6 }}>
             <button
@@ -1815,7 +1839,7 @@ export function NotchControlTab({
                 setConfirmPower(null);
               }}
             >
-              Cancelar
+              {t("control.cancel")}
             </button>
             <button
               type="button"
@@ -1833,7 +1857,7 @@ export function NotchControlTab({
                 onCloseNotch();
               }}
             >
-              Confirmar
+              {t("control.confirm")}
             </button>
           </div>
         </div>
@@ -1857,7 +1881,7 @@ export function NotchControlTab({
             }}
           >
             <Lock size={12} />
-            <span>Bloquear</span>
+            <span>{t("control.power.lock")}</span>
           </button>
           <button
             type="button"
@@ -1869,7 +1893,7 @@ export function NotchControlTab({
             }}
           >
             <Moon size={12} />
-            <span>Suspender</span>
+            <span>{t("control.power.sleep")}</span>
           </button>
           <button
             type="button"
@@ -1878,7 +1902,7 @@ export function NotchControlTab({
             onClick={() => requestPowerConfirm("signout")}
           >
             <LogOut size={12} />
-            <span>Salir</span>
+            <span>{t("control.power.signout")}</span>
           </button>
           <button
             type="button"
@@ -1887,7 +1911,7 @@ export function NotchControlTab({
             onClick={() => requestPowerConfirm("restart")}
           >
             <RotateCcw size={12} />
-            <span>Reiniciar</span>
+            <span>{t("control.power.restart")}</span>
           </button>
           <button
             type="button"
@@ -1896,7 +1920,7 @@ export function NotchControlTab({
             onClick={() => requestPowerConfirm("shutdown")}
           >
             <Power size={12} />
-            <span>Apagar</span>
+            <span>{t("control.power.shutdown")}</span>
           </button>
         </div>
       )}

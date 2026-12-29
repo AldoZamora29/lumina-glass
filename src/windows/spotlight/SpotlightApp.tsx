@@ -35,6 +35,8 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
+import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
+import { APPS_I18N, type AppsI18nKey } from "../../shared/i18n/apps";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
@@ -81,12 +83,20 @@ interface SpotlightItem {
   onExecute: (shiftKey: boolean) => Promise<void>;
 }
 
-const GROUP_LABELS: Record<ResultGroup, string> = {
-  calc: "Calculadora / Conversor",
-  apps: "Apps instaladas",
-  files: "Archivos locales",
-  clipboard: "Portapapeles",
-  actions: "Acciones rápidas",
+const GROUP_LABEL_KEYS: Record<ResultGroup, AppsI18nKey> = {
+  calc: "spot.groupCalc",
+  apps: "spot.groupApps",
+  files: "spot.groupFiles",
+  clipboard: "spot.groupClipboard",
+  actions: "spot.groupActions",
+};
+
+const PRESET_DESC_KEYS: Record<string, AppsI18nKey> = {
+  obsidian: "spot.presetObsidianDesc",
+  crystal: "spot.presetCrystalDesc",
+  frosted: "spot.presetFrostedDesc",
+  prism: "spot.presetPrismDesc",
+  minimal: "spot.presetMinimalDesc",
 };
 
 const GROUP_ORDER: ResultGroup[] = ["calc", "apps", "files", "clipboard", "actions"];
@@ -165,6 +175,10 @@ export function SpotlightApp() {
   const [filesLoading, setFilesLoading] = useState(false);
   const [clipboardItems, setClipboardItems] = useState<ClipboardEntryDto[]>([]);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const lang = useResolvedLanguage(settings.language);
+  const t = createTranslator(APPS_I18N, lang);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const opticsRef = useRef<GlassOptics>(loadSavedOptics());
   const capsulesRef = useRef<GlassCapsule[]>([]);
@@ -489,7 +503,7 @@ export function SpotlightApp() {
         await invoke("update_app_settings", { settings: next });
         showNotice(label);
       } catch {
-        showNotice("No se pudo guardar el ajuste");
+        showNotice(tRef.current("spot.saveError"));
       }
       void hideSpotlight();
     },
@@ -503,7 +517,7 @@ export function SpotlightApp() {
     const list: SpotlightItem[] = [];
 
     // 1. Calculadora / Conversor
-    const calc = evaluateSpotlightQuery(q);
+    const calc = evaluateSpotlightQuery(q, lang);
     if (calc) {
       list.push({
         id: "calc-result",
@@ -512,7 +526,7 @@ export function SpotlightApp() {
         subtitle: `${calc.expression} · ${calc.subtitle}`,
         colorSwatch: calc.colorHex,
         icon: calc.colorHex ? undefined : <Calculator size={16} color="var(--accent)" />,
-        badge: "Copiar",
+        badge: t("spot.badgeCopy"),
         onExecute: async () => {
           try {
             await navigator.clipboard.writeText(calc.result);
@@ -527,7 +541,7 @@ export function SpotlightApp() {
             document.execCommand("copy");
             document.body.removeChild(ta);
           }
-          showNotice(`Copiado: ${calc.result}`);
+          showNotice(t("spot.copiedNotice", { value: calc.result }));
           await hideSpotlight();
         },
       });
@@ -555,7 +569,7 @@ export function SpotlightApp() {
         ) : (
           <AppWindow size={16} color="rgba(255,255,255,0.82)" />
         ),
-        badge: "Abrir",
+        badge: t("spot.badgeOpen"),
         onExecute: async () => {
           await invokeWithFallback(
             "dock_launch_app",
@@ -582,7 +596,7 @@ export function SpotlightApp() {
         ) : (
           <FileText size={16} color="#93c5fd" />
         ),
-        badge: "⇧↵ Mostrar",
+        badge: t("spot.badgeReveal"),
         onExecute: async (shiftKey) => {
           if (shiftKey) {
             await invokeWithFallback(
@@ -617,10 +631,15 @@ export function SpotlightApp() {
       list.push({
         id: `clip-${entry.id}`,
         group: "clipboard",
-        title: entry.preview || (entry.kind === "image" ? "Imagen en portapapeles" : "Elemento"),
-        subtitle: entry.kind === "image" ? "Imagen · Restaurar al portapapeles" : entry.kind === "files" ? "Archivos · Restaurar al portapapeles" : "Texto · Restaurar al portapapeles",
+        title: entry.preview || (entry.kind === "image" ? t("spot.clipImage") : t("spot.clipItem")),
+        subtitle:
+          entry.kind === "image"
+            ? t("spot.clipImageSub")
+            : entry.kind === "files"
+            ? t("spot.clipFilesSub")
+            : t("spot.clipTextSub"),
         icon: <Clipboard size={15} color="#a5b4fc" />,
-        badge: "Pegar",
+        badge: t("spot.badgePaste"),
         onExecute: async () => {
           await invokeWithFallback(
             "restore_clipboard_entry",
@@ -645,57 +664,61 @@ export function SpotlightApp() {
     }> = [
       ...OPTICS_PRESETS.map((preset) => ({
         id: `action-optics-${preset.id}`,
-        title: `Óptica: ${preset.name}`,
-        subtitle: preset.desc,
-        keywords: `optica óptica tema cristal vidrio preset ${preset.id} ${preset.name}`,
+        title: t("spot.opticsTitle", { name: preset.name }),
+        subtitle: PRESET_DESC_KEYS[preset.id] ? t(PRESET_DESC_KEYS[preset.id]) : preset.desc,
+        keywords: `optica óptica optics tema theme cristal vidrio glass preset ${preset.id} ${preset.name}`,
         icon: <Sparkles size={15} color="var(--accent)" />,
-        badge: "Tema",
-        run: () => updateSettingsPartial({ glassOptics: { ...preset.optics } }, `Óptica: ${preset.name}`),
+        badge: t("spot.badgeTheme"),
+        run: () =>
+          updateSettingsPartial(
+            { glassOptics: { ...preset.optics } },
+            t("spot.opticsTitle", { name: preset.name })
+          ),
       })),
       {
         id: "action-power-saver",
-        title: settings.powerSaverMode ? "Desactivar Ahorro de energía" : "Activar Ahorro de energía",
-        subtitle: "Reduce blur y capturas GPU para ahorrar batería",
-        keywords: "ahorro energia batería power saver eco",
+        title: settings.powerSaverMode ? t("spot.powerSaverDisable") : t("spot.powerSaverEnable"),
+        subtitle: t("spot.powerSaverSub"),
+        keywords: "ahorro energia batería battery power saver eco",
         icon: <BatteryCharging size={15} color={settings.powerSaverMode ? "#4ade80" : "#fcd34d"} />,
-        badge: settings.powerSaverMode ? "Activo" : "Off",
+        badge: settings.powerSaverMode ? t("audio.active") : t("cc.off"),
         run: () =>
           updateSettingsPartial(
             { powerSaverMode: !settings.powerSaverMode },
-            !settings.powerSaverMode ? "Ahorro activado" : "Ahorro desactivado"
+            !settings.powerSaverMode ? t("spot.powerSaverOnNotice") : t("spot.powerSaverOffNotice")
           ),
       },
       {
         id: "action-dnd",
-        title: settings.dndEnabled ? "Desactivar No Molestar" : "Activar No Molestar",
-        subtitle: "Silencia notificaciones emergentes en el Notch",
-        keywords: "no molestar dnd silencio notificaciones focus concentracion",
+        title: settings.dndEnabled ? t("spot.dndDisable") : t("spot.dndEnable"),
+        subtitle: t("spot.dndSub"),
+        keywords: "no molestar dnd do not disturb silencio mute notificaciones notifications focus concentracion",
         icon: <Moon size={15} color={settings.dndEnabled ? "#c084fc" : "rgba(255,255,255,0.78)"} />,
-        badge: settings.dndEnabled ? "Activo" : "Off",
+        badge: settings.dndEnabled ? t("audio.active") : t("cc.off"),
         run: () =>
           updateSettingsPartial(
             { dndEnabled: !settings.dndEnabled },
-            !settings.dndEnabled ? "No Molestar activado" : "No Molestar desactivado"
+            !settings.dndEnabled ? t("spot.dndOnNotice") : t("spot.dndOffNotice")
           ),
       },
       {
         id: "action-music-reactive",
-        title: settings.musicReactiveGlass ? "Desactivar Reactivo a música" : "Activar Reactivo a música",
-        subtitle: "Ondas y dispersión cromática al ritmo del audio",
-        keywords: "musica reactive reactivo audio ondas beat glass",
+        title: settings.musicReactiveGlass ? t("spot.reactiveDisable") : t("spot.reactiveEnable"),
+        subtitle: t("spot.reactiveSub"),
+        keywords: "musica music reactive reactivo audio ondas ripples beat glass",
         icon: <Music2 size={15} color={settings.musicReactiveGlass ? "#38bdf8" : "rgba(255,255,255,0.75)"} />,
-        badge: settings.musicReactiveGlass ? "Activo" : "Off",
+        badge: settings.musicReactiveGlass ? t("audio.active") : t("cc.off"),
         run: () =>
           updateSettingsPartial(
             { musicReactiveGlass: !settings.musicReactiveGlass },
-            !settings.musicReactiveGlass ? "Reactivo activado" : "Reactivo desactivado"
+            !settings.musicReactiveGlass ? t("spot.reactiveOnNotice") : t("spot.reactiveOffNotice")
           ),
       },
       {
         id: "action-screenshot",
-        title: "Captura de pantalla",
-        subtitle: "Abrir herramienta de recorte de pantalla",
-        keywords: "captura screenshot recorte pantalla foto",
+        title: t("spot.screenshotTitle"),
+        subtitle: t("spot.screenshotSub"),
+        keywords: "captura screenshot snip recorte pantalla screen foto",
         icon: <Camera size={15} color="#7dd3fc" />,
         run: async () => {
           await hideSpotlight();
@@ -707,9 +730,9 @@ export function SpotlightApp() {
       },
       {
         id: "action-settings",
-        title: "Ajustes de Lumina",
-        subtitle: "Abrir preferencias de Notch, Dock y Óptica",
-        keywords: "ajustes configuracion settings preferencias",
+        title: t("spot.settingsTitle"),
+        subtitle: t("spot.settingsSub"),
+        keywords: "ajustes configuracion settings preferences preferencias",
         icon: <Settings size={15} color="rgba(255,255,255,0.85)" />,
         run: async () => {
           await invoke("open_settings_window", { section: null, origin: "spotlight" }).catch(() => {});
@@ -718,9 +741,9 @@ export function SpotlightApp() {
       },
       {
         id: "action-lock",
-        title: "Bloquear equipo",
-        subtitle: "Bloquear la sesión actual de Windows",
-        keywords: "bloquear lock sesion pantalla windows",
+        title: t("spot.lockTitle"),
+        subtitle: t("spot.lockSub"),
+        keywords: "bloquear lock pc sesion session pantalla screen windows",
         icon: <Lock size={15} color="#fca5a5" />,
         run: async () => {
           await hideSpotlight();
@@ -729,9 +752,9 @@ export function SpotlightApp() {
       },
       {
         id: "action-restart-explorer",
-        title: "Reiniciar Explorer",
-        subtitle: "Reinicia el shell de Windows (explorer.exe)",
-        keywords: "reiniciar explorer shell escritorio taskbar",
+        title: t("spot.restartExplorerTitle"),
+        subtitle: t("spot.restartExplorerSub"),
+        keywords: "reiniciar restart explorer shell escritorio desktop taskbar",
         icon: <RefreshCw size={15} color="#fdba74" />,
         run: async () => {
           await hideSpotlight();
@@ -769,7 +792,7 @@ export function SpotlightApp() {
     }
 
     return list;
-  }, [apps, clipboardItems, files, hideSpotlight, query, settings, showNotice, updateSettingsPartial]);
+  }, [apps, clipboardItems, files, hideSpotlight, lang, query, settings, showNotice, t, updateSettingsPartial]);
 
   // Clamp selection & resync glass capsule when result height changes
   useEffect(() => {
@@ -904,7 +927,7 @@ export function SpotlightApp() {
               setActiveIndex(0);
             }}
             onKeyDown={handleKeyDown}
-            placeholder="Buscar apps, archivos, calcular o ejecutar acciones..."
+            placeholder={t("spot.searchPlaceholder")}
             style={{
               flex: 1,
               minWidth: 0,
@@ -926,8 +949,8 @@ export function SpotlightApp() {
                 setActiveIndex(0);
                 inputRef.current?.focus();
               }}
-              title="Limpiar"
-              aria-label="Limpiar búsqueda"
+              title={t("spot.clear")}
+              aria-label={t("lp.clearSearch")}
               style={{
                 width: 24,
                 height: 24,
@@ -983,7 +1006,7 @@ export function SpotlightApp() {
                 color: "rgba(255, 255, 255, 0.58)",
               }}
             >
-              {filesLoading ? "Buscando archivos..." : "No se encontraron resultados"}
+              {filesLoading ? t("spot.searchingFiles") : t("spot.noResults")}
             </div>
           ) : (
             groupedSections.map((section) => (
@@ -1004,9 +1027,9 @@ export function SpotlightApp() {
                     justifyContent: "space-between",
                   }}
                 >
-                  <span>{GROUP_LABELS[section.group]}</span>
+                  <span>{t(GROUP_LABEL_KEYS[section.group])}</span>
                   {section.group === "files" && filesLoading && (
-                    <span style={{ fontSize: 9.5, opacity: 0.7 }}>Buscando...</span>
+                    <span style={{ fontSize: 9.5, opacity: 0.7 }}>{t("spot.searchingShort")}</span>
                   )}
                 </div>
 
@@ -1143,14 +1166,14 @@ export function SpotlightApp() {
               >
                 ↑↓
               </kbd>
-              Navegar
+              {t("spot.footerNav")}
             </span>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <CornerDownLeft size={11} />
-              {selectedItem?.group === "calc" ? "Copiar" : "Ejecutar"}
+              {selectedItem?.group === "calc" ? t("spot.footerCopy") : t("spot.footerRun")}
             </span>
             {selectedItem?.isFile && (
-              <span>⇧↵ Mostrar en Explorer</span>
+              <span>{t("spot.footerReveal")}</span>
             )}
           </div>
           {statusNotice ? (

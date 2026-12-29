@@ -1,3 +1,5 @@
+import type { ResolvedLanguage } from "../../shared/i18n";
+
 export interface CalcResult {
   expression: string;
   result: string;
@@ -60,7 +62,8 @@ function tryColorConversion(query: string): CalcResult | null {
   return null;
 }
 
-function tryNumberBaseConversion(query: string): CalcResult | null {
+function tryNumberBaseConversion(query: string, lang: ResolvedLanguage): CalcResult | null {
+  const isEn = lang === "en";
   const hexMatch = query.match(/^0x([0-9a-fA-F]+)(?:\s+(?:a|to|en|in)\s+(dec|decimal|bin|binario|binary))?$/i);
   if (hexMatch) {
     const n = parseInt(hexMatch[1], 16);
@@ -71,13 +74,17 @@ function tryNumberBaseConversion(query: string): CalcResult | null {
       return {
         expression: `0x${hexMatch[1].toUpperCase()}`,
         result: `0b${bin}`,
-        subtitle: `Hex → Binario · Decimal: ${n}`,
+        subtitle: isEn
+          ? `Hex → Binary · Decimal: ${n}`
+          : `Hex → Binario · Decimal: ${n}`,
       };
     }
     return {
       expression: `0x${hexMatch[1].toUpperCase()}`,
       result: String(n),
-      subtitle: `Hex → Decimal · Binario: ${bin}`,
+      subtitle: isEn
+        ? `Hex → Decimal · Binary: ${bin}`
+        : `Hex → Decimal · Binario: ${bin}`,
     };
   }
 
@@ -91,20 +98,25 @@ function tryNumberBaseConversion(query: string): CalcResult | null {
       return {
         expression: `0b${binMatch[1]}`,
         result: `0x${hex}`,
-        subtitle: `Binario → Hex · Decimal: ${n}`,
+        subtitle: isEn
+          ? `Binary → Hex · Decimal: ${n}`
+          : `Binario → Hex · Decimal: ${n}`,
       };
     }
     return {
       expression: `0b${binMatch[1]}`,
       result: String(n),
-      subtitle: `Binario → Decimal · Hex: 0x${hex}`,
+      subtitle: isEn
+        ? `Binary → Decimal · Hex: 0x${hex}`
+        : `Binario → Decimal · Hex: 0x${hex}`,
     };
   }
 
   return null;
 }
 
-function tryPercentagePhrase(query: string): CalcResult | null {
+function tryPercentagePhrase(query: string, lang: ResolvedLanguage): CalcResult | null {
+  const isEn = lang === "en";
   const pctOfMatch = query.match(
     /^(-?\d+(?:\.\d+)?)\s*%\s+(?:de|of)\s+(-?\d+(?:\.\d+)?)$/i
   );
@@ -114,9 +126,11 @@ function tryPercentagePhrase(query: string): CalcResult | null {
     if (!Number.isFinite(pct) || !Number.isFinite(base)) return null;
     const value = (pct / 100) * base;
     return {
-      expression: `${pct}% de ${base}`,
+      expression: isEn ? `${pct}% of ${base}` : `${pct}% de ${base}`,
       result: formatNumber(value),
-      subtitle: `Porcentaje · (${pct} / 100) × ${base}`,
+      subtitle: isEn
+        ? `Percentage · (${pct} / 100) × ${base}`
+        : `Porcentaje · (${pct} / 100) × ${base}`,
     };
   }
 
@@ -133,7 +147,9 @@ function tryPercentagePhrase(query: string): CalcResult | null {
     return {
       expression: `${base} ${op} ${pct}%`,
       result: formatNumber(value),
-      subtitle: `Ajuste porcentual (${op}${formatNumber(delta)})`,
+      subtitle: isEn
+        ? `Percentage adjustment (${op}${formatNumber(delta)})`
+        : `Ajuste porcentual (${op}${formatNumber(delta)})`,
     };
   }
 
@@ -145,39 +161,45 @@ interface UnitConversionRule {
   to: string;
   convert: (v: number) => number;
   label: string;
+  labelEn: string;
   note?: string;
+  noteEn?: string;
 }
 
 const USD_MXN_RATE = 19.5;
 
 const UNIT_RULES: UnitConversionRule[] = [
-  { from: "km", to: "mi", convert: (v) => v * 0.621371192, label: "Kilómetros → Millas" },
-  { from: "mi", to: "km", convert: (v) => v * 1.609344, label: "Millas → Kilómetros" },
-  { from: "m", to: "ft", convert: (v) => v * 3.280839895, label: "Metros → Pies" },
-  { from: "ft", to: "m", convert: (v) => v * 0.3048, label: "Pies → Metros" },
-  { from: "cm", to: "in", convert: (v) => v * 0.393700787, label: "Centímetros → Pulgadas" },
-  { from: "in", to: "cm", convert: (v) => v * 2.54, label: "Pulgadas → Centímetros" },
-  { from: "kg", to: "lb", convert: (v) => v * 2.204622622, label: "Kilogramos → Libras" },
-  { from: "lb", to: "kg", convert: (v) => v * 0.45359237, label: "Libras → Kilogramos" },
-  { from: "c", to: "f", convert: (v) => v * 1.8 + 32, label: "Celsius → Fahrenheit" },
-  { from: "f", to: "c", convert: (v) => (v - 32) / 1.8, label: "Fahrenheit → Celsius" },
-  { from: "gb", to: "mb", convert: (v) => v * 1024, label: "GB → MB (binario)" },
-  { from: "mb", to: "gb", convert: (v) => v / 1024, label: "MB → GB (binario)" },
-  { from: "mb", to: "kb", convert: (v) => v * 1024, label: "MB → KB (binario)" },
-  { from: "kb", to: "mb", convert: (v) => v / 1024, label: "KB → MB (binario)" },
+  { from: "km", to: "mi", convert: (v) => v * 0.621371192, label: "Kilómetros → Millas", labelEn: "Kilometers → Miles" },
+  { from: "mi", to: "km", convert: (v) => v * 1.609344, label: "Millas → Kilómetros", labelEn: "Miles → Kilometers" },
+  { from: "m", to: "ft", convert: (v) => v * 3.280839895, label: "Metros → Pies", labelEn: "Meters → Feet" },
+  { from: "ft", to: "m", convert: (v) => v * 0.3048, label: "Pies → Metros", labelEn: "Feet → Meters" },
+  { from: "cm", to: "in", convert: (v) => v * 0.393700787, label: "Centímetros → Pulgadas", labelEn: "Centimeters → Inches" },
+  { from: "in", to: "cm", convert: (v) => v * 2.54, label: "Pulgadas → Centímetros", labelEn: "Inches → Centimeters" },
+  { from: "kg", to: "lb", convert: (v) => v * 2.204622622, label: "Kilogramos → Libras", labelEn: "Kilograms → Pounds" },
+  { from: "lb", to: "kg", convert: (v) => v * 0.45359237, label: "Libras → Kilogramos", labelEn: "Pounds → Kilograms" },
+  { from: "c", to: "f", convert: (v) => v * 1.8 + 32, label: "Celsius → Fahrenheit", labelEn: "Celsius → Fahrenheit" },
+  { from: "f", to: "c", convert: (v) => (v - 32) / 1.8, label: "Fahrenheit → Celsius", labelEn: "Fahrenheit → Celsius" },
+  { from: "gb", to: "mb", convert: (v) => v * 1024, label: "GB → MB (binario)", labelEn: "GB → MB (binary)" },
+  { from: "mb", to: "gb", convert: (v) => v / 1024, label: "MB → GB (binario)", labelEn: "MB → GB (binary)" },
+  { from: "mb", to: "kb", convert: (v) => v * 1024, label: "MB → KB (binario)", labelEn: "MB → KB (binary)" },
+  { from: "kb", to: "mb", convert: (v) => v / 1024, label: "KB → MB (binario)", labelEn: "KB → MB (binary)" },
   {
     from: "usd",
     to: "mxn",
     convert: (v) => v * USD_MXN_RATE,
     label: "USD → MXN",
+    labelEn: "USD → MXN",
     note: "Tipo de cambio aproximado ~19.5 MXN",
+    noteEn: "Approx. exchange rate ~19.5 MXN",
   },
   {
     from: "mxn",
     to: "usd",
     convert: (v) => v / USD_MXN_RATE,
     label: "MXN → USD",
+    labelEn: "MXN → USD",
     note: "Tipo de cambio aproximado ~19.5 MXN",
+    noteEn: "Approx. exchange rate ~19.5 MXN",
   },
 ];
 
@@ -225,7 +247,7 @@ function formatUnitSuffix(u: string): string {
   return u;
 }
 
-function tryUnitConversion(query: string): CalcResult | null {
+function tryUnitConversion(query: string, lang: ResolvedLanguage): CalcResult | null {
   const m = query.match(
     /^(-?\d+(?:\.\d+)?)\s*(°?[a-zA-ZáéíóúÁÉÍÓÚ]+)(?:\s+(?:a|to|en|in)\s+(°?[a-zA-ZáéíóúÁÉÍÓÚ]+))?$/i
   );
@@ -246,10 +268,13 @@ function tryUnitConversion(query: string): CalcResult | null {
       ? `${outVal.toFixed(2)} ${formatUnitSuffix(rule.to)}`
       : `${formatNumber(outVal)} ${formatUnitSuffix(rule.to)}`;
 
+  const label = lang === "en" ? rule.labelEn : rule.label;
+  const note = lang === "en" ? rule.noteEn : rule.note;
+
   return {
     expression: `${val} ${formatUnitSuffix(rule.from)} → ${formatUnitSuffix(rule.to)}`,
     result: displayResult,
-    subtitle: rule.note ? `${rule.label} · ${rule.note}` : rule.label,
+    subtitle: note ? `${label} · ${note}` : label,
   };
 }
 
@@ -457,20 +482,23 @@ function parseMathExpression(input: string): number | null {
   }
 }
 
-export function evaluateSpotlightQuery(raw: string): CalcResult | null {
+export function evaluateSpotlightQuery(
+  raw: string,
+  lang: ResolvedLanguage = "es"
+): CalcResult | null {
   const query = raw.trim();
   if (!query) return null;
 
   const colorRes = tryColorConversion(query);
   if (colorRes) return colorRes;
 
-  const baseRes = tryNumberBaseConversion(query);
+  const baseRes = tryNumberBaseConversion(query, lang);
   if (baseRes) return baseRes;
 
-  const pctRes = tryPercentagePhrase(query);
+  const pctRes = tryPercentagePhrase(query, lang);
   if (pctRes) return pctRes;
 
-  const unitRes = tryUnitConversion(query);
+  const unitRes = tryUnitConversion(query, lang);
   if (unitRes) return unitRes;
 
   const mathVal = parseMathExpression(query);
@@ -478,7 +506,10 @@ export function evaluateSpotlightQuery(raw: string): CalcResult | null {
     return {
       expression: query,
       result: formatNumber(mathVal),
-      subtitle: "Calculadora · Pulsa Enter para copiar",
+      subtitle:
+        lang === "en"
+          ? "Calculator · Press Enter to copy"
+          : "Calculadora · Pulsa Enter para copiar",
     };
   }
 

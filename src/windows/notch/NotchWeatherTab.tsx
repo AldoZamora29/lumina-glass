@@ -18,7 +18,13 @@ import {
   Wind,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  createTranslator,
+  getIntlLocale,
+  type ResolvedLanguage,
+} from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export interface WeatherHourlyItem {
   timeLabel: string;
@@ -99,37 +105,46 @@ function getWeatherIconAnimClass(code: number, isDay = true): string | undefined
   return "weather-icon-cloud";
 }
 
-function getWeatherLabel(code: number, isDay = true): string {
-  if (code === 0) return isDay ? "Despejado" : "Noche despejada";
-  if (code === 1) return isDay ? "Mayormente soleado" : "Poco nuboso";
-  if (code === 2) return "Parcialmente nublado";
-  if (code === 3) return "Nublado";
-  if (code === 45 || code === 48) return "Niebla";
-  if (code >= 51 && code <= 57) return "Llovizna";
-  if (code >= 61 && code <= 67) return "Lluvia";
-  if (code >= 71 && code <= 77) return "Nieve";
-  if (code >= 80 && code <= 82) return "Chubascos";
-  if (code === 85 || code === 86) return "Nieve intensa";
-  if (code >= 95) return "Tormenta eléctrica";
-  return "Variable";
+type NotchTranslator = ReturnType<typeof createTranslator<typeof NOTCH_I18N.es>>;
+
+function getWeatherLabel(code: number, isDay: boolean, t: NotchTranslator): string {
+  if (code === 0) return isDay ? t("weather.cond.clearDay") : t("weather.cond.clearNight");
+  if (code === 1) return isDay ? t("weather.cond.mostlySunny") : t("weather.cond.mostlyClear");
+  if (code === 2) return t("weather.cond.partlyCloudy");
+  if (code === 3) return t("weather.cond.cloudy");
+  if (code === 45 || code === 48) return t("weather.cond.fog");
+  if (code >= 51 && code <= 57) return t("weather.cond.drizzle");
+  if (code >= 61 && code <= 67) return t("weather.cond.rain");
+  if (code >= 71 && code <= 77) return t("weather.cond.snow");
+  if (code >= 80 && code <= 82) return t("weather.cond.showers");
+  if (code === 85 || code === 86) return t("weather.cond.heavySnow");
+  if (code >= 95) return t("weather.cond.thunderstorm");
+  return t("weather.cond.variable");
 }
 
-function formatDayLabel(isoDate: string, idx: number): string {
-  if (idx === 0) return "Hoy";
+function formatDayLabel(
+  isoDate: string,
+  idx: number,
+  lang: ResolvedLanguage,
+  t: NotchTranslator
+): string {
+  if (idx === 0) return t("weather.today");
   const parsed = new Date(`${isoDate}T12:00:00`);
   if (Number.isNaN(parsed.getTime())) return isoDate.slice(5);
   return parsed
-    .toLocaleDateString("es-MX", { weekday: "short" })
+    .toLocaleDateString(getIntlLocale(lang), { weekday: "short" })
     .replace(".", "")
     .replace(/^./, (c) => c.toUpperCase());
 }
 
 interface NotchWeatherTabProps {
+  lang?: ResolvedLanguage;
   weather: WeatherStateDto;
   onWeatherChange: (next: WeatherStateDto) => void;
 }
 
-export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabProps) {
+export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: NotchWeatherTabProps) {
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [editingCity, setEditingCity] = useState(false);
   const [cityQuery, setCityQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -214,10 +229,10 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
             ? err
             : err instanceof Error
             ? err.message
-            : "No se pudo actualizar el clima.";
-        showTempError(msg || "No se pudo actualizar el clima.");
+            : t("weather.refreshError");
+        showTempError(msg || t("weather.refreshError"));
       } else {
-        showTempError("No se pudo actualizar el clima.");
+        showTempError(t("weather.refreshError"));
       }
     } finally {
       if (mountedRef.current) {
@@ -238,7 +253,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
       setCityQuery("");
     } catch (err) {
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setCityError(msg || "No se encontró esa ciudad.");
+      setCityError(msg || t("weather.cityNotFound"));
     } finally {
       setSavingCity(false);
     }
@@ -269,7 +284,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
         }}
       >
         <Cloud size={32} opacity={0.55} />
-        <div style={{ fontSize: 13, fontWeight: 650 }}>Sin datos meteorológicos</div>
+        <div style={{ fontSize: 13, fontWeight: 650 }}>{t("weather.noData")}</div>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -280,7 +295,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
           <input
             type="text"
             value={cityQuery}
-            placeholder="Buscar ciudad (ej. Madrid, CDMX)..."
+            placeholder={t("weather.searchPlaceholder")}
             onChange={(e) => setCityQuery(e.target.value)}
             style={{
               flex: 1,
@@ -305,7 +320,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               color: "#fff",
             }}
           >
-            {savingCity ? "..." : "Buscar"}
+            {savingCity ? "..." : t("weather.search")}
           </button>
           <button
             type="button"
@@ -327,8 +342,8 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
             }}
             disabled={refreshing}
             onClick={() => void handleRefresh()}
-            title="Reintentar"
-            aria-label="Reintentar"
+            title={t("weather.retry")}
+            aria-label={t("weather.retry")}
           >
             {refreshDone && !refreshing ? (
               <Check size={12} color="#34d399" className="weather-check-pop" />
@@ -390,7 +405,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                 type="text"
                 autoFocus
                 value={cityQuery}
-                placeholder="Ciudad..."
+                placeholder={t("weather.cityPlaceholder")}
                 onChange={(e) => setCityQuery(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
@@ -417,7 +432,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                 type="submit"
                 disabled={savingCity || !cityQuery.trim()}
                 className="shelf-icon-btn"
-                title="Guardar ciudad"
+                title={t("weather.saveCity")}
                 style={{ width: 20, height: 20, color: "#6ee7b7" }}
               >
                 <Check size={12} />
@@ -425,7 +440,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               <button
                 type="button"
                 className="shelf-icon-btn"
-                title="Cancelar"
+                title={t("weather.cancel")}
                 onClick={() => {
                   setEditingCity(false);
                   setCityError(null);
@@ -446,7 +461,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                   setEditingCity(true);
                   setCityError(null);
                 }}
-                title="Cambiar ciudad"
+                title={t("weather.changeCity")}
                 style={{
                   border: "none",
                   background: cityBtnHover ? "rgba(255,255,255,0.1)" : "transparent",
@@ -475,7 +490,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {weather.city || "Ubicación"}
+                  {weather.city || t("weather.locationFallback")}
                 </span>
                 <Pencil size={9.5} opacity={0.55} style={{ flexShrink: 0 }} />
               </button>
@@ -485,8 +500,8 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                 className="shelf-icon-btn"
                 onClick={() => void handleRefresh()}
                 disabled={refreshing}
-                title={refreshDone ? "Clima actualizado" : "Actualizar clima"}
-                aria-label="Actualizar clima"
+                title={refreshDone ? t("weather.updatedTooltip") : t("weather.refreshTooltip")}
+                aria-label={t("weather.refreshTooltip")}
                 style={{
                   width: 22,
                   height: 22,
@@ -556,7 +571,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                 transition: "color 180ms ease",
               }}
             >
-              {refreshDone ? "Actualizado" : getWeatherLabel(weather.weatherCode, isDay)}
+              {refreshDone ? t("weather.updated") : getWeatherLabel(weather.weatherCode, isDay, t)}
             </span>
           </div>
           <div
@@ -606,13 +621,13 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               alignItems: "center",
               gap: 1,
             }}
-            title="Sensación térmica"
+            title={t("weather.feelsLikeTooltip")}
           >
             <Thermometer size={11} color="#fbbf24" />
             <span style={{ fontSize: 10.5, fontWeight: 700 }}>
               {Math.round(weather.apparentTempC ?? weather.tempC)}°
             </span>
-            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>Sensac.</span>
+            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>{t("weather.feelsLikeShort")}</span>
           </div>
 
           <div
@@ -626,13 +641,13 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               alignItems: "center",
               gap: 1,
             }}
-            title="Humedad relativa"
+            title={t("weather.humidityTooltip")}
           >
             <Droplets size={11} color="#7dd3fc" />
             <span style={{ fontSize: 10.5, fontWeight: 700 }}>
               {Math.round(weather.humidityPct ?? 0)}%
             </span>
-            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>Humed.</span>
+            <span style={{ fontSize: 8.5, color: "var(--text-secondary)" }}>{t("weather.humidityShort")}</span>
           </div>
 
           <div
@@ -646,7 +661,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               alignItems: "center",
               gap: 1,
             }}
-            title="Velocidad del viento"
+            title={t("weather.windTooltip")}
           >
             <Wind size={11} color="#a7f3d0" />
             <span style={{ fontSize: 10.5, fontWeight: 700 }}>
@@ -689,7 +704,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               paddingLeft: 2,
             }}
           >
-            Próximas horas
+            {t("weather.hourlyTitle")}
           </span>
 
           {hourly.length > 0 ? (
@@ -732,7 +747,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
             </div>
           ) : (
             <div style={{ fontSize: 10.5, color: "var(--text-secondary)", paddingLeft: 2 }}>
-              Sin pronóstico horario disponible
+              {t("weather.noHourly")}
             </div>
           )}
         </div>
@@ -758,7 +773,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
               color: "rgba(255,255,255,0.52)",
             }}
           >
-            Próximos 5 días
+            {t("weather.dailyTitle")}
           </span>
 
           {daily.length > 0 ? (
@@ -808,7 +823,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
                         color: idx === 0 ? "#ffffff" : "rgba(255,255,255,0.82)",
                       }}
                     >
-                      {formatDayLabel(d.date, idx)}
+                      {formatDayLabel(d.date, idx, lang, t)}
                     </span>
                     <span style={{ display: "inline-flex", justifyContent: "center" }}>
                       {renderWeatherIcon(d.weatherCode, 12.5, true)}
@@ -863,7 +878,7 @@ export function NotchWeatherTab({ weather, onWeatherChange }: NotchWeatherTabPro
             </div>
           ) : (
             <div style={{ fontSize: 10.5, color: "var(--text-secondary)" }}>
-              Sin pronóstico extendido disponible
+              {t("weather.noDaily")}
             </div>
           )}
         </div>

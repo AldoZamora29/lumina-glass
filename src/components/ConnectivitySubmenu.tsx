@@ -25,6 +25,8 @@ import {
   WifiZero,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createTranslator, resolveLanguage, type ResolvedLanguage } from "../shared/i18n";
+import { APPS_I18N } from "../shared/i18n/apps";
 
 export interface WifiNetworkItem {
   ssid: string;
@@ -66,6 +68,7 @@ export interface BluetoothMenuStateDto {
 export interface ConnectivitySubmenuProps {
   mode: "wifi" | "bluetooth";
   compact?: boolean;
+  lang?: ResolvedLanguage;
   onBack: () => void;
   onStatusChanged?: () => void;
 }
@@ -134,9 +137,14 @@ function renderBluetoothCategoryIcon(category?: string, size = 14) {
 export function ConnectivitySubmenu({
   mode,
   compact = false,
+  lang,
   onBack,
   onStatusChanged,
 }: ConnectivitySubmenuProps) {
+  const resolvedLang = lang ?? resolveLanguage("auto");
+  const t = createTranslator(APPS_I18N, resolvedLang);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [loading, setLoading] = useState(() =>
     mode === "wifi" ? cachedWifiState === null : cachedBtState === null
   );
@@ -245,7 +253,9 @@ export function ConnectivitySubmenu({
       } catch (err) {
         if (!mountedRef.current) return;
         const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-        setErrorMsg(msg || `No se pudo leer el estado de ${mode === "wifi" ? "Wi-Fi" : "Bluetooth"}.`);
+        setErrorMsg(
+          msg || tRef.current("conn.readError", { target: mode === "wifi" ? "Wi-Fi" : "Bluetooth" })
+        );
         if (togglingRadioRef.current) {
           clearTogglingRadio();
         }
@@ -372,7 +382,7 @@ export function ConnectivitySubmenu({
         const result = await invokeWithTimeout(
           invoke<boolean>("set_bluetooth_radio", { enabled: true }),
           10_000,
-          "Tiempo de espera agotado al cambiar Bluetooth."
+          t("conn.btToggleTimeout")
         );
         const confirmed = typeof result === "boolean" ? result : true;
         if (!confirmed) {
@@ -398,11 +408,11 @@ export function ConnectivitySubmenu({
         const result = await invokeWithTimeout(
           invoke<boolean>("set_bluetooth_radio", { enabled: false }),
           10_000,
-          "Tiempo de espera agotado al cambiar Bluetooth."
+          t("conn.btToggleTimeout")
         );
         const confirmed = typeof result === "boolean" ? result : false;
         if (confirmed) {
-          setErrorMsg("No se pudo desactivar Bluetooth.");
+          setErrorMsg(t("conn.btDisableError"));
           setBtState((prev) => {
             const updated: BluetoothMenuStateDto = {
               ...prev,
@@ -436,7 +446,7 @@ export function ConnectivitySubmenu({
         void loadState(false);
       }
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || "No se pudo cambiar el estado del adaptador.");
+      setErrorMsg(msg || t("conn.adapterToggleError"));
     } finally {
       if (mountedRef.current) {
         setBusyKey(null);
@@ -458,7 +468,7 @@ export function ConnectivitySubmenu({
       void loadState(false);
     } catch (err) {
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || `No se pudo conectar a "${ssid}".`);
+      setErrorMsg(msg || t("conn.wifiConnectError", { ssid }));
     } finally {
       if (mountedRef.current) {
         setBusyKey(null);
@@ -475,7 +485,7 @@ export function ConnectivitySubmenu({
       void loadState(false);
     } catch (err) {
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || "No se pudo desconectar de la red.");
+      setErrorMsg(msg || t("conn.wifiDisconnectError"));
     } finally {
       if (mountedRef.current) {
         setBusyKey(null);
@@ -509,7 +519,13 @@ export function ConnectivitySubmenu({
       clearPendingConnect();
       if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || `No se pudo ${nextConnect ? "conectar" : "desconectar"} ${dev.name}.`);
+      setErrorMsg(
+        msg ||
+          t("conn.btDeviceToggleError", {
+            action: nextConnect ? t("conn.actionConnect") : t("conn.actionDisconnect"),
+            name: dev.name,
+          })
+      );
     }
   };
 
@@ -543,8 +559,8 @@ export function ConnectivitySubmenu({
             type="button"
             className="shelf-icon-btn"
             onClick={onBack}
-            title="Volver"
-            aria-label="Volver"
+            title={t("conn.back")}
+            aria-label={t("conn.back")}
             style={{
               width: compact ? 24 : 28,
               height: compact ? 24 : 28,
@@ -580,8 +596,8 @@ export function ConnectivitySubmenu({
             className="shelf-icon-btn"
             disabled={loading || busyKey !== null || busyDeviceId !== null}
             onClick={() => void loadState(true)}
-            title={isWifi ? "Buscar redes" : "Actualizar dispositivos"}
-            aria-label={isWifi ? "Buscar redes" : "Actualizar dispositivos"}
+            title={isWifi ? t("conn.scanNetworks") : t("conn.refreshDevices")}
+            aria-label={isWifi ? t("conn.scanNetworks") : t("conn.refreshDevices")}
             style={{
               width: compact ? 24 : 28,
               height: compact ? 24 : 28,
@@ -596,7 +612,7 @@ export function ConnectivitySubmenu({
             type="button"
             role="switch"
             aria-checked={radioOn}
-            aria-label={`Activar o desactivar ${isWifi ? "Wi-Fi" : "Bluetooth"}`}
+            aria-label={t("conn.toggleRadioAria", { target: isWifi ? "Wi-Fi" : "Bluetooth" })}
             disabled={!radioAvailable || busyKey === "radio"}
             onClick={() => void handleToggleRadio()}
             className={`settings-switch ${radioOn ? "on" : ""}`}
@@ -655,7 +671,7 @@ export function ConnectivitySubmenu({
               color: "var(--text-secondary)",
             }}
           >
-            No se detectó un adaptador de {isWifi ? "Wi-Fi" : "Bluetooth"} disponible.
+            {t("conn.noAdapter", { target: isWifi ? "Wi-Fi" : "Bluetooth" })}
           </div>
         ) : !radioOn ? (
           <div
@@ -671,7 +687,7 @@ export function ConnectivitySubmenu({
             }}
           >
             {isWifi ? <WifiOff size={20} opacity={0.6} /> : <Bluetooth size={20} opacity={0.6} />}
-            <span>{isWifi ? "Wi-Fi apagado" : "Bluetooth apagado"}</span>
+            <span>{isWifi ? t("conn.wifiOff") : t("conn.btOff")}</span>
           </div>
         ) : !isWifi && (togglingRadio || (!hasCache && loading)) && btState.devices.length === 0 ? (
           <div
@@ -687,9 +703,7 @@ export function ConnectivitySubmenu({
           >
             <Loader2 size={14} className="spin-anim" />
             <span>
-              {togglingRadio
-                ? "Activando Bluetooth y cargando dispositivos..."
-                : "Cargando dispositivos..."}
+              {togglingRadio ? t("conn.btEnabling") : t("conn.loadingDevices")}
             </span>
           </div>
         ) : isWifi && !hasCache && loading && wifiState.networks.length === 0 ? (
@@ -705,7 +719,7 @@ export function ConnectivitySubmenu({
             }}
           >
             <Loader2 size={14} className="spin-anim" />
-            <span>Buscando redes cercanas...</span>
+            <span>{t("conn.scanningNetworks")}</span>
           </div>
         ) : isWifi ? (
           wifiState.networks.length === 0 ? (
@@ -718,7 +732,7 @@ export function ConnectivitySubmenu({
                 color: "var(--text-secondary)",
               }}
             >
-              No hay redes Wi-Fi disponibles en este momento.
+              {t("conn.noNetworks")}
             </div>
           ) : (
             wifiState.networks.map((net) => {
@@ -808,10 +822,12 @@ export function ConnectivitySubmenu({
                           }}
                         >
                           {net.connected
-                            ? `Conectada · ${net.signal}%`
+                            ? t("conn.connectedSignal", { signal: net.signal })
                             : isSaved
-                            ? `Guardada · ${net.signal}%`
-                            : `${net.secured ? "Protegida" : "Abierta"} · ${net.signal}%`}
+                            ? t("conn.savedSignal", { signal: net.signal })
+                            : net.secured
+                            ? t("conn.securedSignal", { signal: net.signal })
+                            : t("conn.openSignal", { signal: net.signal })}
                         </div>
                       </div>
                     </div>
@@ -834,7 +850,7 @@ export function ConnectivitySubmenu({
                           <Loader2 size={11} className="spin-anim" />
                         ) : (
                           <>
-                            <Check size={10} /> Desconectar
+                            <Check size={10} /> {t("conn.disconnect")}
                           </>
                         )}
                       </button>
@@ -863,7 +879,7 @@ export function ConnectivitySubmenu({
                           flexShrink: 0,
                         }}
                       >
-                        Conectar
+                        {t("conn.connect")}
                       </button>
                     )}
                   </div>
@@ -887,7 +903,7 @@ export function ConnectivitySubmenu({
                           type={showPassword ? "text" : "password"}
                           value={passwordDraft}
                           autoFocus
-                          placeholder="Contraseña de la red"
+                          placeholder={t("conn.networkPassword")}
                           onChange={(e) => setPasswordDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Escape") {
@@ -912,7 +928,7 @@ export function ConnectivitySubmenu({
                         <button
                           type="button"
                           onClick={() => setShowPassword((v) => !v)}
-                          title={showPassword ? "Ocultar" : "Mostrar"}
+                          title={showPassword ? t("conn.hidePassword") : t("conn.showPassword")}
                           style={{
                             position: "absolute",
                             right: 4,
@@ -944,7 +960,7 @@ export function ConnectivitySubmenu({
                           color: "#ffffff",
                         }}
                       >
-                        Unirse
+                        {t("conn.join")}
                       </button>
                     </form>
                   )}
@@ -962,7 +978,7 @@ export function ConnectivitySubmenu({
               color: "var(--text-secondary)",
             }}
           >
-            No hay dispositivos Bluetooth emparejados.
+            {t("conn.noBtDevices")}
           </div>
         ) : (
           btState.devices.map((dev) => {
@@ -1036,7 +1052,7 @@ export function ConnectivitySubmenu({
                         color: dev.connected ? "rgba(191, 219, 254, 0.92)" : "var(--text-secondary)",
                       }}
                     >
-                      <span>{dev.connected ? "Conectado" : "Emparejado"}</span>
+                      <span>{dev.connected ? t("conn.connected") : t("conn.paired")}</span>
                       {hasBattery && (
                         <span
                           className="tabular-nums"
@@ -1075,12 +1091,12 @@ export function ConnectivitySubmenu({
                     {isBusy ? (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                         <Loader2 size={10} className="spin-anim" />
-                        {pendingConnectTarget ? "Conectando..." : "Desconectando..."}
+                        {pendingConnectTarget ? t("conn.connecting") : t("conn.disconnecting")}
                       </span>
                     ) : dev.connected ? (
-                      "Desconectar"
+                      t("conn.disconnect")
                     ) : (
-                      "Conectar"
+                      t("conn.connect")
                     )}
                   </button>
                 ) : (
@@ -1102,7 +1118,7 @@ export function ConnectivitySubmenu({
                       flexShrink: 0,
                     }}
                   >
-                    {dev.connected ? "Conectado" : "Emparejado"}
+                    {dev.connected ? t("conn.connected") : t("conn.paired")}
                   </span>
                 )}
               </div>
@@ -1140,7 +1156,7 @@ export function ConnectivitySubmenu({
             transition: "color 140ms ease",
           }}
         >
-          <span>{isWifi ? "Configuración de Wi-Fi" : "Configuración de Bluetooth"}</span>
+          <span>{isWifi ? t("conn.wifiSettings") : t("conn.btSettings")}</span>
           <ExternalLink size={10} />
         </button>
       </div>

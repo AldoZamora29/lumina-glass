@@ -13,6 +13,8 @@ import {
   Volume2,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createTranslator, resolveLanguage, type ResolvedLanguage } from "../shared/i18n";
+import { APPS_I18N } from "../shared/i18n/apps";
 
 export interface AudioDeviceItem {
   id: string;
@@ -30,6 +32,7 @@ interface NormalizedAudioDevices {
 
 export interface AudioDevicesSubmenuProps {
   compact?: boolean;
+  lang?: ResolvedLanguage;
   onBack: () => void;
   onStatusChanged?: () => void;
 }
@@ -123,9 +126,14 @@ function renderOutputIcon(name: string, formFactor?: string, size = 14) {
 
 export function AudioDevicesSubmenu({
   compact = false,
+  lang,
   onBack,
   onStatusChanged,
 }: AudioDevicesSubmenuProps) {
+  const resolvedLang = lang ?? resolveLanguage("auto");
+  const t = createTranslator(APPS_I18N, resolvedLang);
+  const tRef = useRef(t);
+  tRef.current = t;
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [micBusy, setMicBusy] = useState(false);
@@ -158,7 +166,7 @@ export function AudioDevicesSubmenu({
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || "No se pudieron obtener los dispositivos de audio.");
+      setErrorMsg(msg || tRef.current("audio.loadError"));
     } finally {
       if (mountedRef.current) {
         setLoading(false);
@@ -195,7 +203,7 @@ export function AudioDevicesSubmenu({
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || `No se pudo cambiar a "${dev.name}".`);
+      setErrorMsg(msg || t("audio.switchError", { name: dev.name }));
     } finally {
       if (mountedRef.current) {
         setBusyId(null);
@@ -218,7 +226,7 @@ export function AudioDevicesSubmenu({
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
-      setErrorMsg(msg || "No se pudo silenciar o activar el micrófono.");
+      setErrorMsg(msg || t("audio.micToggleError"));
     } finally {
       if (mountedRef.current) {
         setMicBusy(false);
@@ -254,8 +262,8 @@ export function AudioDevicesSubmenu({
             type="button"
             className="shelf-icon-btn"
             onClick={onBack}
-            title="Volver"
-            aria-label="Volver"
+            title={t("conn.back")}
+            aria-label={t("conn.back")}
             style={{
               width: compact ? 24 : 28,
               height: compact ? 24 : 28,
@@ -277,7 +285,7 @@ export function AudioDevicesSubmenu({
             }}
           >
             <Volume2 size={compact ? 13 : 15} color="var(--accent)" />
-            Audio
+            {t("audio.title")}
           </span>
         </div>
 
@@ -286,8 +294,8 @@ export function AudioDevicesSubmenu({
           className="shelf-icon-btn"
           disabled={loading || busyId !== null}
           onClick={() => void loadDevices()}
-          title="Actualizar dispositivos"
-          aria-label="Actualizar dispositivos"
+          title={t("conn.refreshDevices")}
+          aria-label={t("conn.refreshDevices")}
           style={{
             width: compact ? 24 : 28,
             height: compact ? 24 : 28,
@@ -343,7 +351,7 @@ export function AudioDevicesSubmenu({
             }}
           >
             <Loader2 size={14} className="spin-anim" />
-            <span>Cargando dispositivos de audio...</span>
+            <span>{t("audio.loading")}</span>
           </div>
         ) : (
           <>
@@ -359,7 +367,7 @@ export function AudioDevicesSubmenu({
                   paddingLeft: 4,
                 }}
               >
-                Salida de audio
+                {t("audio.outputHeader")}
               </div>
               {outputs.length === 0 ? (
                 <div
@@ -371,7 +379,7 @@ export function AudioDevicesSubmenu({
                     color: "var(--text-secondary)",
                   }}
                 >
-                  No hay dispositivos de salida disponibles.
+                  {t("audio.noOutputs")}
                 </div>
               ) : (
                 outputs.map((dev) => {
@@ -462,7 +470,7 @@ export function AudioDevicesSubmenu({
                     color: "var(--text-secondary)",
                   }}
                 >
-                  Entrada / Micrófono
+                  {t("audio.inputHeader")}
                 </span>
                 <button
                   type="button"
@@ -483,7 +491,7 @@ export function AudioDevicesSubmenu({
                       : "rgba(255, 255, 255, 0.14)",
                     color: micMuted ? "#fecaca" : "#ffffff",
                   }}
-                  title={micMuted ? "Activar micrófono" : "Silenciar micrófono"}
+                  title={micMuted ? t("audio.micUnmute") : t("audio.micMute")}
                 >
                   {micBusy ? (
                     <Loader2 size={10} className="spin-anim" />
@@ -492,7 +500,7 @@ export function AudioDevicesSubmenu({
                   ) : (
                     <Mic size={10} />
                   )}
-                  {micMuted ? "Silenciado" : "Activo"}
+                  {micMuted ? t("audio.muted") : t("audio.active")}
                 </button>
               </div>
 
@@ -506,7 +514,7 @@ export function AudioDevicesSubmenu({
                     color: "var(--text-secondary)",
                   }}
                 >
-                  No hay micrófonos disponibles.
+                  {t("audio.noInputs")}
                 </div>
               ) : (
                 inputs.map((dev) => {
@@ -623,7 +631,7 @@ export function AudioDevicesSubmenu({
             transition: "color 140ms ease",
           }}
         >
-          <span>Configuración de sonido</span>
+          <span>{t("audio.settings")}</span>
           <ExternalLink size={10} />
         </button>
       </div>

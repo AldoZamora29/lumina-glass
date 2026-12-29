@@ -2,31 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
-  Activity,
-  Bell,
-  Check,
-  Clock,
-  CloudSun,
-  FolderOpen,
-  MicOff,
-  Moon,
-  Music2,
-  Pin,
-  Search,
-  Settings2,
-  SlidersHorizontal,
-  X,
-  Zap,
-} from "lucide-react";
-import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
-  type ReactNode,
 } from "react";
+import { type BluetoothMenuStateDto } from "../../components/ConnectivitySubmenu";
 import {
   LiquidGlassCanvas,
   applyOpticsFromSettings,
@@ -36,12 +20,13 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
+import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
   type AppSettings,
 } from "../../shared/settings";
-import { type BluetoothMenuStateDto } from "../../components/ConnectivitySubmenu";
 import {
   ClockPomodoroTab,
   DEFAULT_TIMER_STATE,
@@ -56,17 +41,19 @@ import {
   type SystemMetrics,
 } from "./MetricsTab";
 import { EMPTY_MEDIA_STATE, MusicTab, type MediaState } from "./MusicTab";
+import { NotchCompactView, useNotchCompactHeader } from "./NotchCompactView";
 import { NotchControlTab, type SystemStatusDto } from "./NotchControlTab";
+import { NotchExpandedHeader } from "./NotchExpandedHeader";
 import {
   EMPTY_NOTIFICATIONS_STATE,
   NotchNotificationsTab,
   type NotificationItemDto,
   type NotificationsStateDto,
 } from "./NotchNotificationsTab";
+import { NotchToastBanner } from "./NotchToastBanner";
 import {
   EMPTY_WEATHER,
   NotchWeatherTab,
-  renderWeatherIcon,
   type WeatherStateDto,
 } from "./NotchWeatherTab";
 import {
@@ -74,181 +61,31 @@ import {
   type ClipboardEntryDto,
   type ShelfFileInfo,
 } from "./ShelfTab";
-
-type NotchTab = "control" | "weather" | "music" | "clock" | "metrics" | "shelf";
-
-interface PrivacyStateDto {
-  micActive: boolean;
-  camActive: boolean;
-  micApps: string[];
-  camApps: string[];
-  micMuted: boolean;
-}
-
-interface ActiveDownloadDto {
-  id: string;
-  fileName: string;
-  path: string;
-  bytes: number;
-  speedKbps: number;
-  completed: boolean;
-  finishedAtMs: number;
-}
-
-interface DownloadsStateDto {
-  active: ActiveDownloadDto[];
-  recentCompleted: ActiveDownloadDto[];
-}
-
-interface AudioReactivePayload {
-  level: number;
-  beat: number;
-  left: number;
-  right: number;
-  bass?: number;
-  mid?: number;
-  treble?: number;
-  bands?: number[];
-}
-
-const DEFAULT_PRIVACY_STATE: PrivacyStateDto = {
-  micActive: false,
-  camActive: false,
-  micApps: [],
-  camApps: [],
-  micMuted: false,
-};
-
-const DEFAULT_DOWNLOADS_STATE: DownloadsStateDto = {
-  active: [],
-  recentCompleted: [],
-};
-
-const ZERO_BANDS_8: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
-
-function formatDownloadSpeed(kbps: number): string {
-  const safe = Number.isFinite(kbps) && kbps > 0 ? kbps : 0;
-  if (safe < 1024) return `${safe < 10 ? safe.toFixed(1) : safe.toFixed(0)} KB/s`;
-  return `${(safe / 1024).toFixed(1)} MB/s`;
-}
-
-const NOTCH_TAB_ORDER: NotchTab[] = [
-  "control",
-  "weather",
-  "music",
-  "clock",
-  "metrics",
-  "shelf",
-];
-
-function isNotchTab(v: string): v is NotchTab {
-  return (NOTCH_TAB_ORDER as string[]).includes(v);
-}
-
-const DEFAULT_SYS_STATUS: SystemStatusDto = {
-  keyboardLayout: "ES",
-  hasBattery: false,
-  batteryPct: 100,
-  batteryCharging: false,
-  wifiConnected: false,
-  wifiSsid: "",
-  wifiSignal: 0,
-  wifiQualityLabel: "—",
-  energySaverOn: false,
-};
-
-const WIN_W = 520;
-const WIN_H = 340;
-const COMPACT_H = 38;
-const COMPACT_Y = 6;
-const ISLAND_SMART_PEEK = { w: 96, h: 14, r: 6, y: -6, f: 0 };
-const ISLAND_EXPANDED = { w: 484, h: 310, y: 6, r: 28, f: 0 };
-const MAC_SMART_PEEK = { w: 104, h: 10, r: 5, y: 0, f: 5 };
-const MAC_EXPANDED = { w: 484, h: 310, y: 0, r: 26, f: 12 };
-const SHELF_STORAGE_KEY = "lumina-glass-shelf-v1";
-
-function loadSavedShelfPaths(): string[] {
-  try {
-    const raw = window.localStorage.getItem(SHELF_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveShelfPaths(files: ShelfFileInfo[]): void {
-  try {
-    window.localStorage.setItem(
-      SHELF_STORAGE_KEY,
-      JSON.stringify(files.map((f) => f.path))
-    );
-  } catch {
-    // Ignore
-  }
-}
-
-function computeLivePosition(media: MediaState, nowMs: number): number {
-  if (!media.hasSession) return 0;
-  const base = Math.max(0, media.anchorPositionSec);
-  let pos = base;
-  if (
-    media.isPlaying &&
-    media.anchorUpdatedUnixMs > 0 &&
-    nowMs > media.anchorUpdatedUnixMs
-  ) {
-    const rate = Math.max(0.25, Math.min(4, media.playbackRate || 1));
-    pos = base + ((nowMs - media.anchorUpdatedUnixMs) / 1000) * rate;
-  }
-  return media.durationSec > 0
-    ? Math.max(0, Math.min(media.durationSec, pos))
-    : Math.max(0, pos);
-}
-
-function playChime() {
-  try {
-    const AudioCtx = window.AudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    [523.25, 659.25, 783.99].forEach((freq, i) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now + i * 0.14);
-      gain.gain.setValueAtTime(0.0001, now + i * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.08, now + i * 0.14 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.55);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + i * 0.14);
-      osc.stop(now + i * 0.14 + 0.6);
-    });
-    window.setTimeout(() => void ctx.close(), 1500);
-  } catch {
-    // Ignore audio context restriction
-  }
-}
-
-const STARTUP_RETRY_DELAYS_MS = [60, 120, 250, 400, 600];
-
-async function invokeWithRetry<T>(cmd: string, isCancelled: () => boolean): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= STARTUP_RETRY_DELAYS_MS.length; attempt++) {
-    if (isCancelled()) throw new Error("cancelled");
-    try {
-      return await invoke<T>(cmd);
-    } catch (err) {
-      lastErr = err;
-      if (attempt === STARTUP_RETRY_DELAYS_MS.length || isCancelled()) break;
-      await new Promise<void>((resolve) => {
-        window.setTimeout(resolve, STARTUP_RETRY_DELAYS_MS[attempt]);
-      });
-    }
-  }
-  throw lastErr;
-}
+import {
+  COMPACT_H,
+  COMPACT_Y,
+  DEFAULT_DOWNLOADS_STATE,
+  DEFAULT_PRIVACY_STATE,
+  DEFAULT_SYS_STATUS,
+  ISLAND_EXPANDED,
+  ISLAND_SMART_PEEK,
+  MAC_EXPANDED,
+  MAC_SMART_PEEK,
+  NOTCH_TAB_ORDER,
+  WIN_H,
+  WIN_W,
+  ZERO_BANDS_8,
+  computeLivePosition,
+  invokeWithRetry,
+  isNotchTab,
+  loadSavedShelfPaths,
+  playChime,
+  saveShelfPaths,
+  type AudioReactivePayload,
+  type DownloadsStateDto,
+  type NotchTab,
+  type PrivacyStateDto,
+} from "./types";
 
 export function NotchApp() {
   const [expanded, setExpanded] = useState(false);
@@ -311,10 +148,12 @@ export function NotchApp() {
   });
   const [diag, setDiag] = useState<Diagnostics | null>(null);
 
-  // Settings state
+  // Settings & i18n language state
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const lang = useResolvedLanguage(settings.language);
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   // Media SMTC state
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
@@ -1200,7 +1039,7 @@ export function NotchApp() {
     return () => clearInterval(id);
   }, [expanded, activeTab]);
 
-  // Smart ("Inteligente") mode auto-hide timer (only hides when top edge is occupied)
+  // Smart mode auto-hide timer (only hides when top edge is occupied)
   useEffect(() => {
     if (smartHideTimerRef.current !== null) {
       window.clearTimeout(smartHideTimerRef.current);
@@ -1793,11 +1632,11 @@ export function NotchApp() {
         if (expandedRef.current || expandMorphRef.current.phase !== "closed") {
           sendBackdropRoi(null);
         } else {
-          const t = compactDimsRef.current;
-          const maxW = Math.max(cur.w, t.w, toastActive ? 336 : 0);
-          const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, t.f)) : 0;
+          const tDims = compactDimsRef.current;
+          const maxW = Math.max(cur.w, tDims.w, toastActive ? 336 : 0);
+          const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, tDims.f)) : 0;
           const tx = (WIN_W - maxW) / 2;
-          const bottomBase = Math.max(cur.y, t.y) + Math.max(cur.h, t.h);
+          const bottomBase = Math.max(cur.y, tDims.y) + Math.max(cur.h, tDims.h);
           const roiBottom = toastActive
             ? bottomBase + 8 + toastHeightRef.current + 36
             : bottomBase + 36;
@@ -1862,7 +1701,7 @@ export function NotchApp() {
     const btn = tabBtnRefs.current[activeTab];
     if (!btn || btn.offsetWidth <= 0) return;
     setTabIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
-  }, [expanded, showNotifications, activeTab, settings.notchVisualStyle]);
+  }, [expanded, showNotifications, activeTab, settings.notchVisualStyle, lang]);
 
   const showTemporarySeekHint = (msg: string) => {
     setSeekHint(msg);
@@ -1891,7 +1730,7 @@ export function NotchApp() {
         setLivePosition(computeLivePosition(st, Date.now()));
         if (st.seekRejected) {
           showTemporarySeekHint(
-            `${st.sourceApp || "Este reproductor"} rechazó el cambio de posición`
+            t("media.seekRejected", { source: st.sourceApp || t("media.thisPlayer") })
           );
         }
       })
@@ -1980,117 +1819,6 @@ export function NotchApp() {
     setActiveTab(nextTab);
   };
 
-  const batPct = Math.max(0, Math.min(100, Math.round(sysStatus.batteryPct)));
-  const isEnergySaver = Boolean(sysStatus.energySaverOn);
-  const batColor = isEnergySaver
-    ? "#fb923c"
-    : sysStatus.batteryCharging
-    ? "#34d399"
-    : batPct <= 15
-    ? "#f87171"
-    : batPct <= 25
-    ? "#fbbf24"
-    : "rgba(255,255,255,0.9)";
-  const batLabelColor = isEnergySaver
-    ? "#fdba74"
-    : sysStatus.batteryCharging
-    ? "#6ee7b7"
-    : batPct <= 15
-    ? "#fca5a5"
-    : batPct <= 25
-    ? "#fde68a"
-    : "rgba(255,255,255,0.86)";
-
-  const weatherChip = showWeatherChip ? (
-    <span
-      title={weather.city ? `Clima en ${weather.city}` : "Temperatura actual"}
-      className="tabular-nums"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 3,
-        fontSize: 11.5,
-        fontWeight: 600,
-        color: "rgba(255,255,255,0.88)",
-        flexShrink: 0,
-      }}
-    >
-      {renderWeatherIcon(weather.weatherCode, 12, weather.isDay !== false)}
-      <span>{Math.round(weather.tempC)}°</span>
-    </span>
-  ) : null;
-
-  const batteryChip = showBatteryChip ? (
-    <span
-      title={`Batería: ${batPct}%${sysStatus.batteryCharging ? " (Cargando)" : ""}${isEnergySaver ? " · Ahorro de energía" : ""}`}
-      className="tabular-nums"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 3.5,
-        fontSize: 11,
-        fontWeight: 650,
-        color: batLabelColor,
-        flexShrink: 0,
-      }}
-    >
-      <span style={{ display: "inline-flex", alignItems: "center" }}>
-        <span
-          className={isEnergySaver ? "battery-saver-shell" : undefined}
-          style={{
-            position: "relative",
-            width: 15,
-            height: 9,
-            borderRadius: 2.5,
-            border: `1px solid ${batColor}`,
-            padding: 1,
-            display: "inline-flex",
-            alignItems: "center",
-          }}
-        >
-          <span
-            className={isEnergySaver ? "battery-saver-fill" : undefined}
-            style={{
-              position: "relative",
-              overflow: "hidden",
-              height: "100%",
-              width: `${Math.max(8, batPct)}%`,
-              borderRadius: 1.2,
-              background: isEnergySaver
-                ? "linear-gradient(90deg, #f59e0b 0%, #fb923c 100%)"
-                : batColor,
-            }}
-          />
-          {sysStatus.batteryCharging && (
-            <Zap
-              size={7}
-              fill={isEnergySaver ? "#1c1104" : "#0b0f17"}
-              color={isEnergySaver ? "#1c1104" : "#0b0f17"}
-              style={{
-                position: "absolute",
-                left: "50%",
-                top: "50%",
-                transform: "translate(-50%, -50%)",
-                zIndex: 1,
-              }}
-            />
-          )}
-        </span>
-        <span
-          style={{
-            width: 1.5,
-            height: 4,
-            borderRadius: "0 1px 1px 0",
-            background: batColor,
-            marginLeft: 1,
-            opacity: 0.75,
-          }}
-        />
-      </span>
-      <span className={isEnergySaver ? "battery-saver-label" : undefined}>{batPct}%</span>
-    </span>
-  ) : null;
-
   const toggleDnd = useCallback(() => {
     const next = !settingsRef.current.dndEnabled;
     setSettings((prev) => ({ ...prev, dndEnabled: next }));
@@ -2124,359 +1852,49 @@ export function NotchApp() {
       ? activeTab
       : null;
 
-  const clockStr = now.toLocaleTimeString(settings.dockClock24h ? "es-MX" : "en-US", {
-    hour: settings.dockClock24h ? "2-digit" : "numeric",
-    minute: "2-digit",
-    hour12: !settings.dockClock24h,
+  const compactHeaderInner = useNotchCompactHeader({
+    lang,
+    showMusicLive,
+    compactMedia,
+    validThumb,
+    prevThumb,
+    onThumbError: setBrokenThumbUrl,
+    trackSwapSeq,
+    trackSwapDir,
+    eqBurst,
+    audioBands,
+    musicReactiveGlass: settings.musicReactiveGlass,
+    showWeatherChip,
+    weather,
+    showClock: settings.notchShowClock,
+    clock24h: settings.dockClock24h,
+    now,
+    privacy,
+    onToggleMicMute: toggleMicMute,
+    downloads,
+    dndEnabled: settings.dndEnabled,
+    showPomoLive,
+    pomoRemainingSec,
+    pomoTotalSec,
+    pomoRunning,
+    pomoFinished,
+    onDismissTimerFinished: dismissTimerFinished,
+    showBatteryChip,
+    sysStatus,
   });
-  const pomoBadge = `${Math.floor(Math.max(0, pomoRemainingSec) / 60)
-    .toString()
-    .padStart(2, "0")}:${(Math.max(0, pomoRemainingSec) % 60).toString().padStart(2, "0")}`;
-  const pomoProgress =
-    pomoTotalSec > 0 ? Math.max(0, Math.min(1, pomoRemainingSec / pomoTotalSec)) : 0;
-  const miniRingR = 5.2;
-  const miniRingC = 2 * Math.PI * miniRingR;
-  const miniRingOffset = miniRingC * (1 - pomoProgress);
-  const timerUrgent = pomoRunning && pomoRemainingSec > 0 && pomoRemainingSec <= 10;
 
-  const timerPill = showPomoLive ? (
-    pomoFinished ? (
-      <span
-        className="timer-pill-pop timer-finish-glow"
-        onClick={(e) => {
-          e.stopPropagation();
-          dismissTimerFinished();
-        }}
-        title="Clic para detener alerta"
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 3.5,
-          fontSize: 10.5,
-          fontWeight: 700,
-          color: "#6ee7b7",
-          background: "rgba(52, 211, 153, 0.22)",
-          border: "1px solid rgba(52, 211, 153, 0.45)",
-          padding: "1.5px 6.5px",
-          borderRadius: 999,
-          flexShrink: 0,
-        }}
-      >
-        <Bell size={10} className="timer-finish-bell" />
-        <span>¡Listo!</span>
-      </span>
-    ) : (
-      <span
-        className={`tabular-nums timer-pill-pop ${timerUrgent ? "timer-urgent-pulse" : ""}`}
-        style={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 4,
-          fontSize: 10.5,
-          fontWeight: 680,
-          color: timerUrgent
-            ? "#fca5a5"
-            : pomoRunning
-            ? "#fbbf24"
-            : "rgba(255,255,255,0.78)",
-          background: timerUrgent
-            ? "rgba(239, 68, 68, 0.2)"
-            : "rgba(251, 191, 36, 0.14)",
-          border: timerUrgent
-            ? "1px solid rgba(248, 113, 113, 0.45)"
-            : "1px solid rgba(251, 191, 36, 0.28)",
-          padding: "1.5px 6px 1.5px 4.5px",
-          borderRadius: 999,
-          flexShrink: 0,
-        }}
-      >
-        <svg width="13" height="13" style={{ transform: "rotate(-90deg)", flexShrink: 0 }}>
-          <circle
-            cx="6.5"
-            cy="6.5"
-            r={miniRingR}
-            fill="none"
-            stroke="rgba(255,255,255,0.18)"
-            strokeWidth="1.6"
-          />
-          <circle
-            cx="6.5"
-            cy="6.5"
-            r={miniRingR}
-            fill="none"
-            stroke={timerUrgent ? "#f87171" : pomoRunning ? "#fbbf24" : "rgba(255,255,255,0.65)"}
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeDasharray={miniRingC}
-            strokeDashoffset={miniRingOffset}
-            style={{ transition: "stroke-dashoffset 280ms ease" }}
-          />
-        </svg>
-        <span>{pomoBadge}</span>
-      </span>
-    )
-  ) : null;
+  const handleOpenToast = () => {
+    setNotifToast(null);
+    if (notifToastTimerRef.current !== null) {
+      window.clearTimeout(notifToastTimerRef.current);
+      notifToastTimerRef.current = null;
+    }
+    openExpanded({ notifications: true });
+  };
 
-  const notifCount = notifications.items.length;
-  const hasLiveCompactFft =
-    settings.musicReactiveGlass && audioBands.some((b) => b > 0.02);
-  const compactEqHeights = hasLiveCompactFft
-    ? [
-        Math.max(3, Math.round(3 + ((audioBands[0] + audioBands[1]) / 2) * 10)),
-        Math.max(3, Math.round(3 + ((audioBands[2] + audioBands[3]) / 2) * 10)),
-        Math.max(3, Math.round(3 + ((audioBands[4] + audioBands[5]) / 2) * 10)),
-        Math.max(3, Math.round(3 + ((audioBands[6] + audioBands[7]) / 2) * 10)),
-      ]
-    : null;
-
-  const activeDl = downloads.active[0] ?? null;
-  const recentDl = downloads.recentCompleted[0] ?? null;
-
-  const privacyDots = (privacy.micActive || privacy.camActive) ? (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-      {privacy.micActive && (
-        <button
-          type="button"
-          className="privacy-dot mic"
-          title={`Micrófono en uso${privacy.micApps.length ? `: ${privacy.micApps.join(", ")}` : ""}${privacy.micMuted ? " (Silenciado)" : ""} · Clic para alternar silencio`}
-          aria-label="Alternar silencio de micrófono"
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleMicMute();
-          }}
-          style={{
-            width: privacy.micMuted ? 12 : 7,
-            height: privacy.micMuted ? 12 : 7,
-            padding: 0,
-            border: "none",
-            borderRadius: "50%",
-            background: privacy.micMuted ? "rgba(239, 68, 68, 0.25)" : "#fb923c",
-            boxShadow: privacy.micMuted ? "none" : "0 0 8px rgba(251, 146, 60, 0.85)",
-            color: "#fca5a5",
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            cursor: "pointer",
-            flexShrink: 0,
-          }}
-        >
-          {privacy.micMuted && <MicOff size={8} />}
-        </button>
-      )}
-      {privacy.camActive && (
-        <span
-          className="privacy-dot cam"
-          title={`Cámara en uso${privacy.camApps.length ? `: ${privacy.camApps.join(", ")}` : ""}`}
-          style={{
-            width: 7,
-            height: 7,
-            borderRadius: "50%",
-            background: "#34d399",
-            boxShadow: "0 0 8px rgba(52, 211, 153, 0.85)",
-            flexShrink: 0,
-          }}
-        />
-      )}
-    </span>
-  ) : null;
-
-  const downloadsBadge = activeDl ? (
-    <span
-      className="download-ring-badge"
-      title={`Descargando: ${activeDl.fileName} · ${formatDownloadSpeed(activeDl.speedKbps)}`}
-      style={{
-        width: 13,
-        height: 13,
-        borderRadius: "50%",
-        border: "2px solid rgba(56, 189, 248, 0.28)",
-        borderTopColor: "#38bdf8",
-        display: "inline-flex",
-        flexShrink: 0,
-        animation: "spin 0.9s linear infinite",
-      }}
-    />
-  ) : recentDl ? (
-    <button
-      type="button"
-      title={`Descarga completada: ${recentDl.fileName} · Clic para mostrar en Explorador`}
-      aria-label="Abrir carpeta de descarga"
-      onClick={(e) => {
-        e.stopPropagation();
-        invoke("reveal_in_explorer", { path: recentDl.path }).catch(() => {
-          void invoke("reveal_shelf_file", { path: recentDl.path }).catch(() => {});
-        });
-      }}
-      style={{
-        width: 15,
-        height: 15,
-        padding: 0,
-        borderRadius: "50%",
-        border: "1px solid rgba(52, 211, 153, 0.55)",
-        background: "rgba(52, 211, 153, 0.22)",
-        color: "#6ee7b7",
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        cursor: "pointer",
-        flexShrink: 0,
-      }}
-    >
-      <Check size={9} strokeWidth={3} />
-    </button>
-  ) : null;
-
-  const dndIndicator = settings.dndEnabled ? (
-    <span
-      title="No Molestar activo"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        color: "#c4b5fd",
-        flexShrink: 0,
-      }}
-    >
-      <Moon size={11} />
-    </span>
-  ) : null;
-
-  const compactHeaderInner = (
-    <>
-      {/* Left: Music live activity or Weather */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "flex-start",
-          gap: 6,
-          minWidth: 0,
-          overflow: "hidden",
-        }}
-      >
-        {showMusicLive ? (
-          <>
-            <div
-              style={{
-                position: "relative",
-                width: 20,
-                height: 20,
-                borderRadius: 5,
-                overflow: "hidden",
-                background: validThumb || prevThumb ? "transparent" : "rgba(255,255,255,0.12)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-              }}
-            >
-              {prevThumb && (
-                <img
-                  src={prevThumb}
-                  alt=""
-                  draggable={false}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                  }}
-                />
-              )}
-              {validThumb ? (
-                <img
-                  key={validThumb}
-                  src={validThumb}
-                  alt=""
-                  draggable={false}
-                  className="media-art-swap"
-                  onError={() => setBrokenThumbUrl(compactMedia.thumbnailDataUrl)}
-                  style={{
-                    position: "absolute",
-                    inset: 0,
-                    width: "100%",
-                    height: "100%",
-                    objectFit: "cover",
-                  }}
-                />
-              ) : (
-                !prevThumb && <Music2 size={11} />
-              )}
-            </div>
-            <span
-              key={trackSwapSeq}
-              className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
-              style={{
-                ["--swap-dir" as string]: trackSwapDir,
-                fontSize: 12,
-                fontWeight: 600,
-                color: "rgba(255,255,255,0.94)",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                minWidth: 0,
-              }}
-            >
-              {compactMedia.title || compactMedia.sourceApp}
-            </span>
-            <div
-              className={`eq-bars ${compactMedia.isPlaying ? "" : "paused"} ${eqBurst ? "swap-burst" : ""}`}
-              style={{ flexShrink: 0 }}
-            >
-              {(compactEqHeights ?? [null, null, null, null]).map((h, i) => (
-                <span
-                  key={i}
-                  className="eq-bar"
-                  style={
-                    h !== null
-                      ? { height: `${h}px`, animation: "none", transition: "height 75ms linear" }
-                      : undefined
-                  }
-                />
-              ))}
-            </div>
-          </>
-        ) : (
-          weatherChip
-        )}
-      </div>
-
-      {/* Center: Clock */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 5 }}>
-        {settings.notchShowClock && (
-          <span
-            className="tabular-nums"
-            style={{
-              fontSize: 12.5,
-              fontWeight: 650,
-              letterSpacing: "-0.01em",
-              color: "rgba(255,255,255,0.92)",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {clockStr}
-          </span>
-        )}
-      </div>
-
-      {/* Right: Privacy + Downloads + DND + Timer + (Weather when music live) + Battery */}
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          gap: showMusicLive ? 5 : 6,
-          minWidth: 0,
-        }}
-      >
-        {privacyDots}
-        {downloadsBadge}
-        {dndIndicator}
-        {timerPill}
-        {showMusicLive && weatherChip}
-        {batteryChip}
-      </div>
-    </>
-  );
+  const unsupportedSeekHint = t("media.seekUnsupported", {
+    source: media.sourceApp || t("media.thisPlayer"),
+  });
 
   return (
     <div
@@ -2498,81 +1916,21 @@ export function NotchApp() {
         requestRenderRef={requestRenderRef}
       />
 
-      {!expanded && smartHidden && !isFullscreen && (
-        <div
-          aria-label="Mostrar Notch"
-          onMouseEnter={handleMouseEnter}
-          onMouseLeave={handleMouseLeave}
-          onClick={() => openExpanded()}
-          style={{
-            position: "absolute",
-            left: (WIN_W - (smartPeekTarget.w + 28)) / 2,
-            top: 0,
-            width: smartPeekTarget.w + 28,
-            height: 18,
-            zIndex: 3,
-            cursor: "pointer",
-            background: "transparent",
-          }}
-        />
-      )}
-
-      {/* Compact Live-Activity Pill (GPU transform + opacity ONLY during expand/collapse) */}
-      <div
-        ref={compactPillRef}
+      <NotchCompactView
+        lang={lang}
+        compactPillRef={compactPillRef}
+        compactDims={compactDims}
+        smartPeekTarget={smartPeekTarget}
+        isMacNotch={isMacNotch}
+        expanded={expanded}
+        smartHidden={smartHidden}
+        isFullscreen={isFullscreen}
+        isMediaPulsing={isMediaPulsing}
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: compactDims.w,
-          height: compactDims.h,
-          borderRadius: isMacNotch
-            ? `0px 0px ${compactDims.r}px ${compactDims.r}px`
-            : `${compactDims.r}px`,
-          overflow: "hidden",
-          transformOrigin: "top left",
-          zIndex: 2,
-          display: "flex",
-          flexDirection: "column",
-        }}
-      >
-        <div
-          role="button"
-          tabIndex={0}
-          className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
-          aria-expanded={expanded}
-          aria-label="Expandir Notch"
-          onClick={() => openExpanded()}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              openExpanded();
-            }
-          }}
-          style={{
-            height: compactDims.h,
-            minHeight: compactDims.h,
-            width: "100%",
-            padding: "0 13px",
-            border: "none",
-            background: "transparent",
-            color: "inherit",
-            fontFamily: "inherit",
-            textAlign: "left",
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
-            alignItems: "center",
-            gap: 8,
-            cursor: "pointer",
-            opacity: smartHidden && !expanded ? 0 : 1,
-            transition: "opacity 150ms ease",
-          }}
-        >
-          {compactHeaderInner}
-        </div>
-      </div>
+        onExpand={() => openExpanded()}
+        headerInner={compactHeaderInner}
+      />
 
       {/* Fixed-layout GPU-composited Expanded Notch Shell (484×310, zero layout thrashing) */}
       {renderedExpanded && (
@@ -2599,197 +1957,43 @@ export function NotchApp() {
             flexDirection: "column",
           }}
         >
-          <div
-            role="button"
-            tabIndex={0}
-            aria-expanded={expanded}
-            aria-label="Contraer Notch"
-            onClick={() => {
+          <NotchExpandedHeader
+            lang={lang}
+            compactHeight={compactDims.h}
+            expanded={expanded}
+            headerInner={compactHeaderInner}
+            onCollapse={() => {
               clearCollapseTimer();
               expandedRef.current = false;
               setExpanded(false);
               setShowNotifications(false);
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault();
-                clearCollapseTimer();
-                expandedRef.current = false;
-                setExpanded(false);
-                setShowNotifications(false);
-              }
+            tabBarRef={tabBarRef}
+            tabBtnRefs={tabBtnRefs}
+            tabIndicator={tabIndicator}
+            activeTab={activeTab}
+            showNotifications={showNotifications}
+            onSelectTab={selectTabWithSlide}
+            pinCurrentKind={pinCurrentKind}
+            notifCount={notifications.items.length}
+            notifPulseSeq={notifPulseSeq}
+            notifRinging={notifRinging}
+            onToggleNotifications={() => {
+              setShowNotifications((prev) => !prev);
+              setNotifToast(null);
             }}
-            style={{
-              height: compactDims.h,
-              minHeight: compactDims.h,
-              width: "100%",
-              padding: "0 13px",
-              border: "none",
-              background: "transparent",
-              color: "inherit",
-              fontFamily: "inherit",
-              textAlign: "left",
-              display: "grid",
-              gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
-              alignItems: "center",
-              gap: 8,
-              cursor: "pointer",
+            onOpenSpotlight={() => {
+              collapseImmediately();
+              void invoke("toggle_spotlight").catch(() => {});
+            }}
+            onOpenSettings={() => {
+              collapseImmediately();
+              void invoke("open_settings_window", { section: "notch", origin: "notch" }).catch(() => {});
             }}
           >
-            {compactHeaderInner}
-          </div>
-
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              padding: "2px 14px 13px",
-              display: "flex",
-              flexDirection: "column",
-              gap: 9,
-            }}
-          >
-            {/* Tab Navigation with sliding indicator */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
-              <div
-                ref={tabBarRef}
-                className="notch-tab-bar"
-                style={{ position: "relative", display: "flex", alignItems: "center", gap: 1 }}
-              >
-                {tabIndicator.ready && !showNotifications && (
-                  <span
-                    className="notch-tab-indicator"
-                    style={{
-                      transform: `translate3d(${tabIndicator.left}px, 0, 0)`,
-                      width: `${tabIndicator.width}px`,
-                    }}
-                  />
-                )}
-                {(
-                  [
-                    { id: "control", label: "Control", icon: <SlidersHorizontal size={11} /> },
-                    { id: "weather", label: "Clima", icon: <CloudSun size={11} /> },
-                    { id: "music", label: "Música", icon: <Music2 size={11} /> },
-                    { id: "clock", label: "Reloj", icon: <Clock size={11} /> },
-                    { id: "metrics", label: "Sistema", icon: <Activity size={11} /> },
-                    { id: "shelf", label: "Shelf", icon: <FolderOpen size={11} /> },
-                  ] as { id: NotchTab; label: string; icon: ReactNode }[]
-                ).map((t) => {
-                  const isActive = !showNotifications && activeTab === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      ref={(el) => {
-                        tabBtnRefs.current[t.id] = el;
-                      }}
-                      type="button"
-                      className={`notch-tab-btn ${isActive ? "active" : ""}`}
-                      style={{
-                        position: "relative",
-                        zIndex: 1,
-                        padding: "4px 6.5px",
-                        fontSize: 10.5,
-                        gap: 3.5,
-                        background: "transparent",
-                        borderColor: "transparent",
-                      }}
-                      onClick={() => selectTabWithSlide(t.id)}
-                    >
-                      {t.icon} {t.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
-                {!showNotifications && pinCurrentKind && (
-                  <button
-                    type="button"
-                    className="shelf-icon-btn"
-                    title="Fijar este widget al escritorio"
-                    onClick={() => {
-                      void invoke("pin_desktop_widget", { kind: pinCurrentKind }).catch(() => {});
-                    }}
-                    style={{ color: "var(--accent)" }}
-                  >
-                    <Pin size={11.5} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title="Buscar con Spotlight"
-                  aria-label="Buscar con Spotlight"
-                  onClick={() => {
-                    collapseImmediately();
-                    void invoke("toggle_spotlight").catch(() => {});
-                  }}
-                >
-                  <Search size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title="Notificaciones"
-                  aria-label="Notificaciones"
-                  onClick={() => {
-                    setShowNotifications((prev) => !prev);
-                    setNotifToast(null);
-                  }}
-                  style={{
-                    position: "relative",
-                    color: showNotifications ? "#ffffff" : undefined,
-                    background: showNotifications ? "var(--accent-soft)" : undefined,
-                  }}
-                >
-                  <Bell
-                    key={notifPulseSeq}
-                    size={12}
-                    className={notifRinging ? "notif-bell-ring" : undefined}
-                  />
-                  {notifCount > 0 && (
-                    <span
-                      key={notifCount}
-                      className="tabular-nums timer-pill-pop"
-                      style={{
-                        position: "absolute",
-                        top: 1,
-                        right: 1,
-                        minWidth: 12,
-                        height: 12,
-                        padding: "0 3px",
-                        borderRadius: 999,
-                        background: "var(--accent)",
-                        color: "#052030",
-                        fontSize: 8,
-                        fontWeight: 800,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        lineHeight: 1,
-                      }}
-                    >
-                      {notifCount > 9 ? "9+" : notifCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title="Ajustes"
-                  aria-label="Abrir ajustes"
-                  onClick={() => {
-                    collapseImmediately();
-                    void invoke("open_settings_window", { section: "notch", origin: "notch" }).catch(() => {});
-                  }}
-                >
-                  <Settings2 size={12} />
-                </button>
-              </div>
-            </div>
-
             {showNotifications ? (
               <NotchNotificationsTab
+                lang={lang}
                 state={notifications}
                 nowMs={now.getTime()}
                 onDismiss={dismissNotification}
@@ -2812,6 +2016,7 @@ export function NotchApp() {
               >
                 {activeTab === "control" && (
                   <NotchControlTab
+                    lang={lang}
                     sysStatus={sysStatus}
                     btState={btState}
                     onBtStateChange={setBtState}
@@ -2834,11 +2039,7 @@ export function NotchApp() {
                       setLivePosition(sec);
                       handleMediaAction("media_seek", { positionSec: sec });
                     }}
-                    onUnsupportedSeek={() =>
-                      showTemporarySeekHint(
-                        `${media.sourceApp || "Este reproductor"} no permite mover la barra desde Windows`
-                      )
-                    }
+                    onUnsupportedSeek={() => showTemporarySeekHint(unsupportedSeekHint)}
                     onCloseNotch={collapseImmediately}
                     onStatusChanged={refreshSystemStatus}
                     onScrubbingChange={(scrubbing) => {
@@ -2852,6 +2053,7 @@ export function NotchApp() {
 
                 {activeTab === "weather" && (
                   <NotchWeatherTab
+                    lang={lang}
                     weather={weather}
                     onWeatherChange={(next) => setWeather(next)}
                   />
@@ -2859,6 +2061,7 @@ export function NotchApp() {
 
                 {activeTab === "music" && (
                   <MusicTab
+                    lang={lang}
                     media={media}
                     livePosition={livePosition}
                     seekHint={seekHint}
@@ -2874,11 +2077,7 @@ export function NotchApp() {
                       setLivePosition(sec);
                       handleMediaAction("media_seek", { positionSec: sec });
                     }}
-                    onUnsupportedSeek={() =>
-                      showTemporarySeekHint(
-                        `${media.sourceApp || "Este reproductor"} no permite mover la barra desde Windows`
-                      )
-                    }
+                    onUnsupportedSeek={() => showTemporarySeekHint(unsupportedSeekHint)}
                     onScrubbingChange={(scrubbing) => {
                       scrubbingRef.current = scrubbing;
                       if (!scrubbing && !isHoveredRef.current) {
@@ -2890,6 +2089,7 @@ export function NotchApp() {
 
                 {activeTab === "clock" && (
                   <ClockPomodoroTab
+                    lang={lang}
                     now={now}
                     clock24h={settings.dockClock24h}
                     mode={pomoMode}
@@ -2909,6 +2109,7 @@ export function NotchApp() {
 
                 {activeTab === "metrics" && (
                   <MetricsTab
+                    lang={lang}
                     metrics={metrics}
                     history={metricsHistory}
                     diag={diag}
@@ -2918,6 +2119,7 @@ export function NotchApp() {
 
                 {activeTab === "shelf" && (
                   <ShelfTab
+                    lang={lang}
                     subTab={shelfSubTab}
                     onSubTabChange={setShelfSubTab}
                     shelfFiles={shelfFiles}
@@ -2987,135 +2189,21 @@ export function NotchApp() {
                 )}
               </div>
             )}
-          </div>
+          </NotchExpandedHeader>
         </div>
       )}
 
       {/* Transient Liquid Glass Notification Toast below compact Notch */}
       {!expanded && renderedToast && !isFullscreen && (
-        <div
-          ref={toastCardRef}
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            setNotifToast(null);
-            if (notifToastTimerRef.current !== null) {
-              window.clearTimeout(notifToastTimerRef.current);
-              notifToastTimerRef.current = null;
-            }
-            openExpanded({ notifications: true });
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              setNotifToast(null);
-              if (notifToastTimerRef.current !== null) {
-                window.clearTimeout(notifToastTimerRef.current);
-                notifToastTimerRef.current = null;
-              }
-              openExpanded({ notifications: true });
-            }
-          }}
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            width: 336,
-            padding: "8px 10px",
-            borderRadius: 16,
-            background: "transparent",
-            border: "none",
-            boxShadow: "none",
-            display: "flex",
-            alignItems: "center",
-            gap: 9,
-            zIndex: 5,
-            cursor: "pointer",
-            transformOrigin: "top left",
-            opacity: 0,
-          }}
-        >
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              padding: 2,
-              boxSizing: "border-box",
-              borderRadius: 8,
-              overflow: "hidden",
-              background: "rgba(255,255,255,0.12)",
-              border: "1px solid rgba(255,255,255,0.18)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-            }}
-          >
-            {renderedToast.iconDataUrl && !toastIconBroken ? (
-              <img
-                src={renderedToast.iconDataUrl}
-                alt=""
-                draggable={false}
-                onError={() => setToastIconBroken(true)}
-                style={{ width: "100%", height: "100%", objectFit: "contain" }}
-              />
-            ) : (
-              <Bell size={13} color="var(--accent)" />
-            )}
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontSize: 9.5,
-                fontWeight: 700,
-                color: "var(--accent)",
-                textTransform: "uppercase",
-                letterSpacing: "0.04em",
-              }}
-            >
-              {renderedToast.appName || "Notificación"}
-            </div>
-            <div
-              style={{
-                fontSize: 11.5,
-                fontWeight: 650,
-                color: "#ffffff",
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                textShadow: "0 1px 3px rgba(0,0,0,0.35)",
-              }}
-            >
-              {renderedToast.title || renderedToast.body}
-            </div>
-            {renderedToast.title && renderedToast.body && (
-              <div
-                style={{
-                  fontSize: 10,
-                  color: "rgba(255,255,255,0.82)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  textShadow: "0 1px 2px rgba(0,0,0,0.3)",
-                }}
-              >
-                {renderedToast.body}
-              </div>
-            )}
-          </div>
-          <button
-            type="button"
-            className="shelf-icon-btn"
-            aria-label="Descartar notificación"
-            onClick={(e) => {
-              e.stopPropagation();
-              dismissNotification(renderedToast.id);
-            }}
-            style={{ width: 20, height: 20, flexShrink: 0 }}
-          >
-            <X size={12} />
-          </button>
-        </div>
+        <NotchToastBanner
+          lang={lang}
+          toast={renderedToast}
+          toastRef={toastCardRef}
+          iconBroken={toastIconBroken}
+          onIconError={() => setToastIconBroken(true)}
+          onOpen={handleOpenToast}
+          onDismiss={dismissNotification}
+        />
       )}
     </div>
   );

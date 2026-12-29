@@ -34,7 +34,14 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
-import { applyAccentColor, type AppSettings } from "../../shared/settings";
+import {
+  createTranslator,
+  getIntlLocale,
+  pickLang,
+  useResolvedLanguage,
+} from "../../shared/i18n";
+import { APPS_I18N } from "../../shared/i18n/apps";
+import { applyAccentColor, type AppLanguage, type AppSettings } from "../../shared/settings";
 import {
   DEFAULT_TIMER_STATE,
   POMODORO_PRESETS,
@@ -98,6 +105,7 @@ interface NetPoint {
 const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
 const MAX_NET_POINTS = 24;
 const WEEKDAYS_ES = ["L", "M", "X", "J", "V", "S", "D"];
+const WEEKDAYS_EN = ["M", "T", "W", "T", "F", "S", "S"];
 
 function formatNetSpeed(kbps: number): string {
   const safe = Number.isFinite(kbps) && kbps > 0 ? kbps : 0;
@@ -240,6 +248,10 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [clock24h, setClock24h] = useState(false);
   const [powerSaverMode, setPowerSaverMode] = useState(false);
+  const [languagePref, setLanguagePref] = useState<AppLanguage>("auto");
+  const lang = useResolvedLanguage(languagePref);
+  const t = createTranslator(APPS_I18N, lang);
+  const intlLocale = getIntlLocale(lang);
   const [now, setNow] = useState(() => new Date());
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
   const [metrics, setMetrics] = useState<ExtendedSystemMetrics>(EMPTY_METRICS);
@@ -381,6 +393,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
       applyAccentColor(ev.payload.accentColor);
       setClock24h(Boolean(ev.payload.dockClock24h));
       setPowerSaverMode(Boolean(ev.payload.powerSaverMode));
+      if (ev.payload.language) setLanguagePref(ev.payload.language);
       if (ev.payload.glassOptics) {
         opticsRef.current = applyOpticsFromSettings(ev.payload.glassOptics);
         requestRenderRef.current?.();
@@ -397,6 +410,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           applyAccentColor(s.accentColor);
           setClock24h(Boolean(s.dockClock24h));
           setPowerSaverMode(Boolean(s.powerSaverMode));
+          if (s.language) setLanguagePref(s.language);
           opticsRef.current = applyOpticsFromSettings(s.glassOptics);
           requestRenderRef.current?.();
         })
@@ -642,7 +656,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
       if (res.status === "fulfilled" && res.value) {
         setWeather(res.value);
       } else {
-        setWeatherError("No se pudo actualizar");
+        setWeatherError(t("widget.weatherRefreshError"));
       }
     } finally {
       setWeatherRefreshing(false);
@@ -714,7 +728,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
             <button
               type="button"
               className="shelf-icon-btn"
-              title="Arrastrar widget"
+              title={t("widget.drag")}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 if (e.button === 0) startDrag();
@@ -727,7 +741,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           <button
             type="button"
             className="shelf-icon-btn"
-            title="Cambiar tamaño (S / M / L)"
+            title={t("widget.scale")}
             onClick={cycleScale}
             style={{ fontSize: 9.5, fontWeight: 700, width: "auto", padding: "0 4px" }}
           >
@@ -736,7 +750,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           <button
             type="button"
             className="shelf-icon-btn"
-            title={isGlass ? "Estilo Limpio (sin fondo)" : "Estilo Liquid Glass"}
+            title={isGlass ? t("widget.styleMinimal") : t("widget.styleGlass")}
             onClick={() => patchWidget({ style: isGlass ? "minimal" : "glass" })}
             style={{ color: isGlass ? "var(--accent)" : "#fde68a" }}
           >
@@ -745,7 +759,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           <button
             type="button"
             className="shelf-icon-btn"
-            title={config.locked ? "Desbloquear posición" : "Bloquear posición"}
+            title={config.locked ? t("widget.unlock") : t("widget.lock")}
             onClick={() => patchWidget({ locked: !config.locked })}
             style={{ color: config.locked ? "#fbbf24" : undefined }}
           >
@@ -754,7 +768,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           <button
             type="button"
             className="shelf-icon-btn"
-            title="Quitar widget"
+            title={t("widget.remove")}
             onClick={() => {
               void invoke("remove_desktop_widget", { id: widgetId }).catch(() => {});
             }}
@@ -783,7 +797,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 lineHeight: 1.02,
               }}
             >
-              {now.toLocaleTimeString(clock24h ? "es-MX" : "en-US", {
+              {now.toLocaleTimeString(intlLocale, {
                 hour: clock24h ? "2-digit" : "numeric",
                 minute: "2-digit",
                 hour12: !clock24h,
@@ -806,7 +820,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 fontWeight: 550,
               }}
             >
-              {now.toLocaleDateString("es-MX", {
+              {now.toLocaleDateString(intlLocale, {
                 weekday: "long",
                 day: "numeric",
                 month: "long",
@@ -877,7 +891,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   textOverflow: "ellipsis",
                 }}
               >
-                {media.hasSession ? media.title || media.sourceApp : "Sin música activa"}
+                {media.hasSession ? media.title || media.sourceApp : t("widget.noMusic")}
               </div>
               <div
                 style={{
@@ -888,7 +902,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   textOverflow: "ellipsis",
                 }}
               >
-                {media.hasSession ? media.artist || media.sourceApp : "Reproduce algo para controlar"}
+                {media.hasSession ? media.artist || media.sourceApp : t("widget.playSomething")}
               </div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 2 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -896,8 +910,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     type="button"
                     className="media-btn"
                     style={{ width: 24, height: 24 }}
-                    title="Anterior"
-                    aria-label="Anterior"
+                    title={t("widget.prev")}
+                    aria-label={t("widget.prev")}
                     onClick={() => void invoke("media_prev").catch(() => {})}
                   >
                     <SkipBack size={13} fill="currentColor" />
@@ -906,8 +920,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     type="button"
                     className="media-play-btn"
                     style={{ width: 28, height: 28 }}
-                    title={media.isPlaying ? "Pausar" : "Reproducir"}
-                    aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
+                    title={media.isPlaying ? t("cc.pause") : t("cc.play")}
+                    aria-label={media.isPlaying ? t("cc.pause") : t("cc.play")}
                     onClick={() => void invoke("media_play_pause").catch(() => {})}
                   >
                     {media.isPlaying ? (
@@ -920,8 +934,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     type="button"
                     className="media-btn"
                     style={{ width: 24, height: 24 }}
-                    title="Siguiente"
-                    aria-label="Siguiente"
+                    title={t("widget.next")}
+                    aria-label={t("widget.next")}
                     onClick={() => void invoke("media_next").catch(() => {})}
                   >
                     <SkipForward size={13} fill="currentColor" />
@@ -956,7 +970,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
         {kind === "metrics" && (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 650, color: "rgba(255,255,255,0.72)" }}>
-              <Cpu size={13} color="var(--accent)" /> SISTEMA EN VIVO
+              <Cpu size={13} color="var(--accent)" /> {t("widget.systemLive")}
             </div>
             <div className="tabular-nums" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <div>
@@ -1010,7 +1024,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   </div>
                 ))
               ) : (
-                <span style={{ color: "rgba(255,255,255,0.48)" }}>Sin datos GPU</span>
+                <span style={{ color: "rgba(255,255,255,0.48)" }}>{t("widget.noGpuData")}</span>
               )}
             </div>
           </div>
@@ -1020,9 +1034,17 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
         {kind === "pomodoro" && (() => {
           const isUrgent = pomo.running && pomo.remainingSec > 0 && pomo.remainingSec <= 10;
           const badgeLabel =
-            pomo.label ||
-            (pomo.mode !== "custom" ? POMODORO_PRESETS[pomo.mode as PomodoroMode]?.label : undefined) ||
-            "Enfoque";
+            pomo.mode === "focus"
+              ? t("widget.pomoFocus")
+              : pomo.mode === "short"
+              ? t("widget.pomoShort")
+              : pomo.mode === "long"
+              ? t("widget.pomoLong")
+              : pomo.label ||
+                (pomo.mode !== "custom"
+                  ? POMODORO_PRESETS[pomo.mode as PomodoroMode]?.label
+                  : undefined) ||
+                t("widget.pomoFocus");
           return (
             <div
               className={pomo.finished ? "timer-finish-glow" : undefined}
@@ -1058,7 +1080,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   }}
                 >
                   <Bell size={Math.round(20 * scaleFactor)} className="timer-finish-bell" />
-                  <span>¡Listo!</span>
+                  <span>{t("widget.pomoDone")}</span>
                 </div>
               ) : (
                 <div
@@ -1095,7 +1117,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                       cursor: "pointer",
                     }}
                   >
-                    Aceptar
+                    {t("widget.pomoAccept")}
                   </button>
                 ) : (
                   <>
@@ -1126,7 +1148,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                       ) : (
                         <Play size={11} fill="currentColor" />
                       )}
-                      {pomo.running ? "Pausar" : "Iniciar"}
+                      {pomo.running ? t("cc.pause") : t("widget.pomoStart")}
                     </button>
                     <button
                       type="button"
@@ -1136,7 +1158,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                           .then((t) => t && setPomo(t))
                           .catch(() => {});
                       }}
-                      title="Reiniciar"
+                      title={t("widget.pomoReset")}
                     >
                       <RotateCcw size={11} />
                     </button>
@@ -1163,11 +1185,11 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 cursor: config.locked ? "default" : "grab",
               }}
             >
-              Notas rápidas
+              {t("widget.notesTitle")}
             </div>
             <textarea
               value={noteDraft}
-              placeholder="Escribe tus notas aquí..."
+              placeholder={t("widget.notesPlaceholder")}
               onChange={(e) => {
                 const next = e.target.value;
                 noteDraftRef.current = next;
@@ -1216,10 +1238,10 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     textTransform: "uppercase",
                   }}
                 >
-                  Tareas rápidas
+                  {t("widget.todoTitle")}
                 </span>
                 <span className="tabular-nums" style={{ fontSize: 10, color: "rgba(255,255,255,0.52)" }}>
-                  {doneCount}/{total} completadas
+                  {t("widget.todoCompleted", { done: doneCount, total })}
                 </span>
               </div>
 
@@ -1254,7 +1276,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 <input
                   type="text"
                   value={todoDraft}
-                  placeholder="Nueva tarea..."
+                  placeholder={t("widget.todoPlaceholder")}
                   onChange={(e) => setTodoDraft(e.target.value)}
                   style={{
                     flex: 1,
@@ -1274,8 +1296,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 <button
                   type="submit"
                   className="shelf-icon-btn"
-                  title="Añadir tarea"
-                  aria-label="Añadir tarea"
+                  title={t("widget.todoAdd")}
+                  aria-label={t("widget.todoAdd")}
                   disabled={!todoDraft.trim()}
                   style={{
                     width: 24,
@@ -1313,7 +1335,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                       color: "rgba(255,255,255,0.42)",
                     }}
                   >
-                    Sin tareas pendientes
+                    {t("widget.todoEmpty")}
                   </div>
                 ) : (
                   todoItems.map((item) => (
@@ -1321,7 +1343,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                       <button
                         type="button"
                         className={`widget-todo-check${item.done ? " checked" : ""}`}
-                        aria-label={item.done ? "Marcar como pendiente" : "Completar tarea"}
+                        aria-label={item.done ? t("widget.todoMarkPending") : t("widget.todoMarkDone")}
                         onClick={() => toggleTodo(item.id)}
                       >
                         {item.done && <Check size={10} strokeWidth={3} />}
@@ -1346,8 +1368,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                       <button
                         type="button"
                         className="shelf-icon-btn"
-                        title="Eliminar tarea"
-                        aria-label="Eliminar tarea"
+                        title={t("widget.todoDelete")}
+                        aria-label={t("widget.todoDelete")}
                         style={{ width: 18, height: 18, color: "rgba(255,255,255,0.45)" }}
                         onClick={() => removeTodo(item.id)}
                       >
@@ -1378,13 +1400,13 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {weather.available ? weather.city || "Clima" : "Clima"}
+                  {weather.available ? weather.city || t("widget.weatherTitle") : t("widget.weatherTitle")}
                 </span>
                 <button
                   type="button"
                   className="shelf-icon-btn"
-                  title="Actualizar clima"
-                  aria-label="Actualizar clima"
+                  title={t("widget.weatherRefresh")}
+                  aria-label={t("widget.weatherRefresh")}
                   disabled={weatherRefreshing}
                   onClick={() => void handleWeatherRefresh()}
                   style={{ width: 22, height: 22, flexShrink: 0 }}
@@ -1436,10 +1458,13 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   >
                     <span>
                       {today
-                        ? `Mín ${Math.round(today.tempMinC)}° · Máx ${Math.round(today.tempMaxC)}°`
-                        : weatherError || "Actualizado"}
+                        ? t("widget.weatherMinMax", {
+                            min: Math.round(today.tempMinC),
+                            max: Math.round(today.tempMaxC),
+                          })
+                        : weatherError || t("widget.weatherUpdated")}
                     </span>
-                    <span>Humedad {Math.round(weather.humidityPct ?? 0)}%</span>
+                    <span>{t("widget.weatherHumidity", { pct: Math.round(weather.humidityPct ?? 0) })}</span>
                   </div>
                 </>
               ) : (
@@ -1456,7 +1481,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   }}
                 >
                   {renderWeatherIcon(2, 22, true)}
-                  <span>{weatherError || "Configura una ciudad en el Notch"}</span>
+                  <span>{weatherError || t("widget.weatherSetupHint")}</span>
                 </div>
               )}
             </div>
@@ -1465,10 +1490,11 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
 
         {/* CALENDAR WIDGET */}
         {kind === "calendar" && (() => {
-          const monthLabel = calMonth.toLocaleDateString("es-MX", {
+          const monthLabel = calMonth.toLocaleDateString(intlLocale, {
             month: "long",
             year: "numeric",
           });
+          const weekdays = pickLang(lang, WEEKDAYS_ES, WEEKDAYS_EN);
           const todayDay = now.getDate();
           const isCurrentMonth =
             calMonth.getFullYear() === now.getFullYear() &&
@@ -1479,7 +1505,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 <button
                   type="button"
                   onClick={() => setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1))}
-                  title="Ir a hoy"
+                  title={t("widget.calToday")}
                   style={{
                     border: "none",
                     background: "transparent",
@@ -1502,8 +1528,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   <button
                     type="button"
                     className="shelf-icon-btn"
-                    title="Mes anterior"
-                    aria-label="Mes anterior"
+                    title={t("widget.calPrevMonth")}
+                    aria-label={t("widget.calPrevMonth")}
                     style={{ width: 20, height: 20 }}
                     onClick={() =>
                       setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
@@ -1514,8 +1540,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   <button
                     type="button"
                     className="shelf-icon-btn"
-                    title="Mes siguiente"
-                    aria-label="Mes siguiente"
+                    title={t("widget.calNextMonth")}
+                    aria-label={t("widget.calNextMonth")}
                     style={{ width: 20, height: 20 }}
                     onClick={() =>
                       setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
@@ -1527,8 +1553,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
               </div>
 
               <div className="widget-cal-grid" style={{ opacity: 0.56, fontWeight: 700 }}>
-                {WEEKDAYS_ES.map((wd) => (
-                  <span key={wd} className="widget-cal-day" style={{ fontSize: Math.round(9.5 * scaleFactor) }}>
+                {weekdays.map((wd, wdIdx) => (
+                  <span key={wdIdx} className="widget-cal-day" style={{ fontSize: Math.round(9.5 * scaleFactor) }}>
                     {wd}
                   </span>
                 ))}
@@ -1562,13 +1588,13 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           return (
             <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6, minHeight: 0 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 650, color: "rgba(255,255,255,0.72)", letterSpacing: "0.04em" }}>
-                <Wifi size={12.5} color="#38bdf8" /> VELOCIDAD DE RED
+                <Wifi size={12.5} color="#38bdf8" /> {t("widget.netTitle")}
               </div>
 
               <div className="tabular-nums" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                   <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.55)", display: "inline-flex", alignItems: "center", gap: 3 }}>
-                    <ArrowDown size={10} color="#38bdf8" /> Descarga
+                    <ArrowDown size={10} color="#38bdf8" /> {t("widget.netDownload")}
                   </span>
                   <span style={{ fontSize: Math.round(15.5 * scaleFactor), fontWeight: 700, color: "#7dd3fc" }}>
                     {formatNetSpeed(rx)}
@@ -1576,7 +1602,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                   <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.55)", display: "inline-flex", alignItems: "center", gap: 3 }}>
-                    <ArrowUp size={10} color="#34d399" /> Subida
+                    <ArrowUp size={10} color="#34d399" /> {t("widget.netUpload")}
                   </span>
                   <span style={{ fontSize: Math.round(15.5 * scaleFactor), fontWeight: 700, color: "#6ee7b7" }}>
                     {formatNetSpeed(tx)}

@@ -1,5 +1,11 @@
 import { Bell, ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
+import {
+  createTranslator,
+  getIntlLocale,
+  type ResolvedLanguage,
+} from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export type PomodoroMode = "focus" | "short" | "long";
 export type TimerKind = "pomodoro" | "quick";
@@ -34,6 +40,7 @@ export const DEFAULT_TIMER_STATE: TimerStateDto = {
 };
 
 interface ClockPomodoroTabProps {
+  lang?: ResolvedLanguage;
   now: Date;
   clock24h: boolean;
   mode: TimerMode;
@@ -50,9 +57,8 @@ interface ClockPomodoroTabProps {
   onDismissFinished?: () => void;
 }
 
-const WEEK_DAYS = ["L", "M", "X", "J", "V", "S", "D"];
-
 export function ClockPomodoroTab({
+  lang = "es",
   now,
   clock24h,
   mode,
@@ -70,6 +76,22 @@ export function ClockPomodoroTab({
 }: ClockPomodoroTabProps) {
   const [monthOffset, setMonthOffset] = useState(0);
   const [monthDir, setMonthDir] = useState<1 | -1>(1);
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const intlLocale = getIntlLocale(lang);
+  const weekDays = [
+    t("clock.wd.0"),
+    t("clock.wd.1"),
+    t("clock.wd.2"),
+    t("clock.wd.3"),
+    t("clock.wd.4"),
+    t("clock.wd.5"),
+    t("clock.wd.6"),
+  ];
+  const presetLabels: Record<PomodoroMode, string> = {
+    focus: t("clock.preset.focus"),
+    short: t("clock.preset.short"),
+    long: t("clock.preset.long"),
+  };
 
   const curYear = now.getFullYear();
   const curMonth = now.getMonth();
@@ -104,18 +126,18 @@ export function ClockPomodoroTab({
     return cells;
   }, [viewDate, curYear, curMonth, curDay]);
 
-  const hhmm = now.toLocaleTimeString(clock24h ? "es-MX" : "en-US", {
+  const hhmm = now.toLocaleTimeString(intlLocale, {
     hour: clock24h ? "2-digit" : "numeric",
     minute: "2-digit",
     hour12: !clock24h,
   });
   const secs = now.getSeconds().toString().padStart(2, "0");
-  const dateLabel = now.toLocaleDateString("es-MX", {
+  const dateLabel = now.toLocaleDateString(intlLocale, {
     weekday: "short",
     day: "numeric",
     month: "short",
   });
-  const monthTitle = viewDate.toLocaleDateString("es-MX", {
+  const monthTitle = viewDate.toLocaleDateString(intlLocale, {
     month: "long",
     year: "numeric",
   });
@@ -195,7 +217,7 @@ export function ClockPomodoroTab({
                   setMonthDir(monthOffset > 0 ? -1 : 1);
                   setMonthOffset(0);
                 }}
-                title="Volver al mes actual"
+                title={t("clock.backToCurrentMonth")}
                 style={{
                   width: "auto",
                   padding: "0 6px",
@@ -204,7 +226,7 @@ export function ClockPomodoroTab({
                   color: "var(--accent)",
                 }}
               >
-                Hoy
+                {t("clock.today")}
               </button>
             )}
             <button
@@ -214,7 +236,7 @@ export function ClockPomodoroTab({
                 setMonthDir(-1);
                 setMonthOffset((m) => m - 1);
               }}
-              title="Mes anterior"
+              title={t("clock.prevMonth")}
             >
               <ChevronLeft size={12} />
             </button>
@@ -225,7 +247,7 @@ export function ClockPomodoroTab({
                 setMonthDir(1);
                 setMonthOffset((m) => m + 1);
               }}
-              title="Mes siguiente"
+              title={t("clock.nextMonth")}
             >
               <ChevronRight size={12} />
             </button>
@@ -243,9 +265,9 @@ export function ClockPomodoroTab({
               fontSize: 9.5,
             }}
           >
-            {WEEK_DAYS.map((wd) => (
+            {weekDays.map((wd, idx) => (
               <div
-                key={wd}
+                key={idx}
                 style={{
                   color: "rgba(255,255,255,0.4)",
                   fontWeight: 600,
@@ -317,7 +339,7 @@ export function ClockPomodoroTab({
               className={`pomo-pill ${kind === "pomodoro" && mode === k ? "active" : ""}`}
               onClick={() => onSelectMode(k)}
             >
-              {POMODORO_PRESETS[k].label}
+              {presetLabels[k]}
             </button>
           ))}
         </div>
@@ -332,7 +354,7 @@ export function ClockPomodoroTab({
               marginTop: -4,
             }}
           >
-            {label || "Temporizador"}
+            {label && label !== "Temporizador" ? label : t("clock.timerFallback")}
           </span>
         )}
 
@@ -394,7 +416,7 @@ export function ClockPomodoroTab({
               }}
             >
               <Bell size={18} className="timer-finish-bell" />
-              <span style={{ fontSize: 12, fontWeight: 750 }}>¡Listo!</span>
+              <span style={{ fontSize: 12, fontWeight: 750 }}>{t("clock.done")}</span>
             </div>
           ) : (
             <span
@@ -436,7 +458,7 @@ export function ClockPomodoroTab({
                 cursor: "pointer",
               }}
             >
-              Aceptar
+              {t("clock.accept")}
             </button>
           ) : (
             <>
@@ -474,7 +496,7 @@ export function ClockPomodoroTab({
                 ) : (
                   <Play size={12} fill="currentColor" />
                 )}
-                {running ? "Pausar" : "Iniciar"}
+                {running ? t("clock.pause") : t("clock.start")}
               </button>
 
               {!running && (
@@ -492,7 +514,7 @@ export function ClockPomodoroTab({
                 type="button"
                 className="cal-nav-btn"
                 onClick={onReset}
-                title="Reiniciar"
+                title={t("clock.reset")}
               >
                 <RotateCcw size={11} />
               </button>

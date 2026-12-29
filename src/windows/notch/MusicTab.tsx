@@ -10,6 +10,8 @@ import {
   SkipForward,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export interface LyricLineDto {
   timeSec: number;
@@ -59,6 +61,7 @@ export const EMPTY_MEDIA_STATE: MediaState = {
 };
 
 interface MusicTabProps {
+  lang?: ResolvedLanguage;
   media: MediaState;
   livePosition: number;
   seekHint?: string | null;
@@ -83,6 +86,7 @@ function formatDuration(sec: number): string {
 }
 
 export function MusicTab({
+  lang = "es",
   media,
   livePosition,
   seekHint,
@@ -111,6 +115,7 @@ export function MusicTab({
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsError, setLyricsError] = useState(false);
   const lastFetchedKeyRef = useRef<string>("");
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   useEffect(() => {
     setLyricsOpen(showLyrics !== false);
@@ -227,9 +232,9 @@ export function MusicTab({
           <Disc3 size={28} />
         </div>
         <div>
-          <div style={{ fontSize: 13.5, fontWeight: 650 }}>Sin reproducción activa</div>
+          <div style={{ fontSize: 13.5, fontWeight: 650 }}>{t("music.emptyTitle")}</div>
           <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 4, lineHeight: 1.4 }}>
-            Reproduce música o video en Spotify, Chrome, Edge o Apple Music para ver la carátula y controlarlo desde aquí.
+            {t("music.emptyBody")}
           </div>
         </div>
       </div>
@@ -427,7 +432,7 @@ export function MusicTab({
                 <img
                   key={validThumb}
                   src={validThumb}
-                  alt={media.title || "Album Art"}
+                  alt={media.title || t("music.albumArtAlt")}
                   draggable={false}
                   className={prevThumb ? "media-art-swap" : undefined}
                   onError={() => setBrokenThumbUrl(media.thumbnailDataUrl)}
@@ -456,13 +461,13 @@ export function MusicTab({
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {media.sourceApp || "Media"}
+                  {media.sourceApp || t("music.mediaFallback")}
                 </span>
                 <button
                   type="button"
                   className="shelf-icon-btn"
-                  title="Ocultar letras"
-                  aria-label="Ocultar letras"
+                  title={t("music.hideLyrics")}
+                  aria-label={t("music.hideLyrics")}
                   aria-pressed={lyricsOpen}
                   onClick={() => setLyricsOpen(false)}
                   style={{
@@ -492,7 +497,7 @@ export function MusicTab({
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {media.title || "Pista desconocida"}
+                  {media.title || t("music.unknownTrack")}
                 </div>
                 <div
                   title={media.artist}
@@ -504,7 +509,7 @@ export function MusicTab({
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {media.artist || media.album || "Artista desconocido"}
+                  {media.artist || media.album || t("music.unknownArtist")}
                 </div>
               </div>
             </div>
@@ -546,7 +551,7 @@ export function MusicTab({
               <img
                 key={validThumb}
                 src={validThumb}
-                alt={media.title || "Album Art"}
+                alt={media.title || t("music.albumArtAlt")}
                 draggable={false}
                 className={prevThumb ? "media-art-swap" : undefined}
                 onError={() => setBrokenThumbUrl(media.thumbnailDataUrl)}
@@ -596,15 +601,15 @@ export function MusicTab({
                     borderRadius: 999,
                   }}
                 >
-                  {media.sourceApp || "Media"}
+                  {media.sourceApp || t("music.mediaFallback")}
                 </span>
 
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <button
                     type="button"
                     className="shelf-seg-btn"
-                    title="Mostrar letras sincronizadas"
-                    aria-label="Letras sincronizadas"
+                    title={t("music.showLyricsTooltip")}
+                    aria-label={t("music.lyricsAria")}
                     aria-pressed={lyricsOpen}
                     onClick={() => setLyricsOpen(true)}
                     style={{
@@ -614,7 +619,7 @@ export function MusicTab({
                     }}
                   >
                     <AlignLeft size={10.5} />
-                    Letras
+                    {t("music.lyrics")}
                   </button>
 
                   <div className={`eq-bars ${media.isPlaying ? "" : "paused"}`}>
@@ -653,7 +658,7 @@ export function MusicTab({
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {media.title || "Pista desconocida"}
+                  {media.title || t("music.unknownTrack")}
                 </div>
                 <div
                   title={media.artist}
@@ -666,7 +671,7 @@ export function MusicTab({
                     marginTop: 1,
                   }}
                 >
-                  {media.artist || media.album || "Artista desconocido"}
+                  {media.artist || media.album || t("music.unknownArtist")}
                 </div>
               </div>
             </>
@@ -681,7 +686,7 @@ export function MusicTab({
               ref={barRef}
               role="slider"
               tabIndex={duration > 0 ? 0 : -1}
-              aria-label="Posición de reproducción"
+              aria-label={t("media.seekAria")}
               aria-valuemin={0}
               aria-valuemax={Math.round(duration)}
               aria-valuenow={Math.round(effectivePos)}
@@ -713,8 +718,10 @@ export function MusicTab({
               }}
               title={
                 media.canSeek
-                  ? "Clic o arrastra para mover la posición"
-                  : `${media.sourceApp || "Este reproductor"} no permite mover la posición desde Windows`
+                  ? t("media.seekTooltip")
+                  : t("media.seekUnsupportedShort", {
+                      source: media.sourceApp || t("media.thisPlayer"),
+                    })
               }
               onPointerDown={(e) => {
                 if (duration <= 0) return;
@@ -848,7 +855,7 @@ export function MusicTab({
               className="media-btn"
               style={{ width: lyricsOpen ? 28 : 30, height: lyricsOpen ? 28 : 30 }}
               onClick={onPrev}
-              title="Anterior"
+              title={t("music.prev")}
             >
               <SkipBack size={lyricsOpen ? 14 : 16} fill="currentColor" />
             </button>
@@ -857,7 +864,7 @@ export function MusicTab({
               className="media-play-btn"
               style={lyricsOpen ? { width: 34, height: 34 } : undefined}
               onClick={onPlayPause}
-              title={media.isPlaying ? "Pausar" : "Reproducir"}
+              title={media.isPlaying ? t("music.pause") : t("music.play")}
             >
               {media.isPlaying ? (
                 <Pause size={lyricsOpen ? 15 : 17} fill="currentColor" />
@@ -870,7 +877,7 @@ export function MusicTab({
               className="media-btn"
               style={{ width: lyricsOpen ? 28 : 30, height: lyricsOpen ? 28 : 30 }}
               onClick={onNext}
-              title="Siguiente"
+              title={t("music.next")}
             >
               <SkipForward size={lyricsOpen ? 14 : 16} fill="currentColor" />
             </button>
@@ -910,9 +917,9 @@ export function MusicTab({
               flexShrink: 0,
             }}
           >
-            <span>Letras</span>
+            <span>{t("music.lyrics")}</span>
             {lyrics?.synced && (
-              <span style={{ color: "var(--accent)", fontSize: 9 }}>Sincronizadas</span>
+              <span style={{ color: "var(--accent)", fontSize: 9 }}>{t("music.lyricsSynced")}</span>
             )}
           </div>
 
@@ -942,7 +949,7 @@ export function MusicTab({
                 }}
               >
                 <Loader2 size={13} className="spin-anim" />
-                <span>Buscando letras...</span>
+                <span>{t("music.lyricsLoading")}</span>
               </div>
             ) : lyrics?.synced && lyrics.lines.length > 0 ? (
               lyrics.lines.map((line, idx) => {
@@ -962,8 +969,8 @@ export function MusicTab({
                     }}
                     title={
                       media.canSeek
-                        ? `Saltar a ${formatDuration(line.timeSec)}`
-                        : "Este reproductor no permite cambiar la posición"
+                        ? t("music.jumpTo", { time: formatDuration(line.timeSec) })
+                        : t("media.seekUnsupportedPlain")
                     }
                     style={{
                       border: "none",
@@ -1013,8 +1020,8 @@ export function MusicTab({
                 }}
               >
                 {lyricsError
-                  ? "No se pudieron cargar las letras"
-                  : "Sin letras disponibles para esta pista"}
+                  ? t("music.lyricsError")
+                  : t("music.lyricsEmpty")}
               </div>
             )}
           </div>

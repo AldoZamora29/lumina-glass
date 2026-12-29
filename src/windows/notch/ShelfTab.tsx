@@ -16,8 +16,10 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { QrCodeSvg } from "../../components/QrCodeSvg";
+import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export interface LanDropSessionDto {
   active: boolean;
@@ -72,6 +74,7 @@ export interface ClipboardEntryDto {
 }
 
 interface ShelfTabProps {
+  lang?: ResolvedLanguage;
   subTab: "files" | "clipboard";
   onSubTabChange: (t: "files" | "clipboard") => void;
   shelfFiles: ShelfFileInfo[];
@@ -92,6 +95,7 @@ interface ShelfTabProps {
 }
 
 export function ShelfTab({
+  lang = "es",
   subTab,
   onSubTabChange,
   shelfFiles,
@@ -122,6 +126,7 @@ export function ShelfTab({
   const suppressClickRef = useRef(false);
   const copiedTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   const showError = (err: unknown, fallback: string) => {
     setErrorMsg(extractErrorMsg(err, fallback));
@@ -160,7 +165,7 @@ export function ShelfTab({
       });
       if (created) onAddShelfFiles?.([created]);
     } catch (err) {
-      showError(err, `No se pudo convertir a ${targetFormat.toUpperCase()}.`);
+      showError(err, t("shelf.err.convert", { fmt: targetFormat.toUpperCase() }));
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -178,7 +183,7 @@ export function ShelfTab({
       });
       if (created) onAddShelfFiles?.([created]);
     } catch (err) {
-      showError(err, "No se pudo redimensionar la imagen.");
+      showError(err, t("shelf.err.resize"));
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -192,7 +197,7 @@ export function ShelfTab({
       const created = await invoke<ShelfFileInfo>("compress_shelf_zip", { paths });
       if (created) onAddShelfFiles?.([created]);
     } catch (err) {
-      showError(err, "No se pudo comprimir en ZIP.");
+      showError(err, t("shelf.err.zip"));
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -203,7 +208,7 @@ export function ShelfTab({
       await invoke("copy_text_to_clipboard", { text: file.path });
       flashCopied(`path:${file.path}`);
     } catch (err) {
-      showError(err, "No se pudo copiar la ruta.");
+      showError(err, t("shelf.err.copyPath"));
     }
   };
 
@@ -212,7 +217,7 @@ export function ShelfTab({
       await invoke("copy_text_to_clipboard", { text: url });
       flashCopied("lan-url");
     } catch (err) {
-      showError(err, "No se pudo copiar el enlace LAN.");
+      showError(err, t("shelf.err.copyLanUrl"));
     }
   };
 
@@ -230,7 +235,7 @@ export function ShelfTab({
         setLanDrop(session);
       }
     } catch (err) {
-      showError(err, "No se pudo iniciar QR LAN Drop.");
+      showError(err, t("shelf.err.lanFile"));
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -252,7 +257,7 @@ export function ShelfTab({
         setLanDrop(session);
       }
     } catch (err) {
-      showError(err, "No se pudo compartir el texto por QR.");
+      showError(err, t("shelf.err.lanText"));
     } finally {
       setBusyKey((cur) => (cur === key ? null : cur));
     }
@@ -383,14 +388,14 @@ export function ShelfTab({
             className={`shelf-seg-btn ${subTab === "files" ? "active" : ""}`}
             onClick={() => switchSubTab("files")}
           >
-            <FolderOpen size={12} /> Archivos ({shelfFiles.length})
+            <FolderOpen size={12} /> {t("shelf.tab.files", { count: shelfFiles.length })}
           </button>
           <button
             type="button"
             className={`shelf-seg-btn ${subTab === "clipboard" ? "active" : ""}`}
             onClick={() => switchSubTab("clipboard")}
           >
-            <Clipboard size={12} /> Portapapeles ({clipboard.length})
+            <Clipboard size={12} /> {t("shelf.tab.clipboard", { count: clipboard.length })}
           </button>
         </div>
 
@@ -407,7 +412,7 @@ export function ShelfTab({
                     "zip-all"
                   );
                 }}
-                title="Comprimir todos los archivos en un ZIP"
+                title={t("shelf.zipAllTooltip")}
               >
                 {busyKey === "zip-all" ? (
                   <Loader2 size={11} className="spin-anim" />
@@ -457,14 +462,14 @@ export function ShelfTab({
                   onCopyFiles(shelfFiles.map((f) => f.path));
                   flashCopied("all-files");
                 }}
-                title="Arrastra para llevar todos, o clic para copiar"
+                title={t("shelf.dragAllTooltip")}
               >
                 {copiedId === "all-files" ? (
                   <Check size={11} color="#34d399" className="copy-check-pop" />
                 ) : (
                   <GripVertical size={11} />
                 )}
-                Todos
+                {t("shelf.all")}
               </button>
             )}
             {shelfFiles.length > 0 && (
@@ -472,9 +477,9 @@ export function ShelfTab({
                 type="button"
                 className="shelf-seg-btn"
                 onClick={onClearFiles}
-                title="Vaciar bandeja"
+                title={t("shelf.clearFilesTooltip")}
               >
-                <Trash2 size={11} /> Limpiar
+                <Trash2 size={11} /> {t("shelf.clear")}
               </button>
             )}
           </div>
@@ -484,9 +489,9 @@ export function ShelfTab({
               type="button"
               className="shelf-seg-btn"
               onClick={onClearClips}
-              title="Borrar entradas sin fijar"
+              title={t("shelf.clearClipsTooltip")}
             >
-              <Trash2 size={11} /> Limpiar
+              <Trash2 size={11} /> {t("shelf.clear")}
             </button>
           )
         )}
@@ -531,10 +536,10 @@ export function ShelfTab({
                 color={isDragHovering ? "var(--accent)" : "rgba(255,255,255,0.5)"}
               />
               <div style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.9)" }}>
-                {isDragHovering ? "Suelta aquí para guardar en el Notch" : "Bandeja rápida de archivos"}
+                {isDragHovering ? t("shelf.emptyDropTitle") : t("shelf.emptyTitle")}
               </div>
               <div style={{ fontSize: 10.5, lineHeight: 1.35, maxWidth: 330 }}>
-                Arrastra archivos desde el Explorador sobre el Notch para tenerlos a mano y arrastrarlos luego hacia Discord, Chrome o cualquier app.
+                {t("shelf.emptyBody")}
               </div>
               {hasClipboardFiles && (
                 <button
@@ -542,7 +547,7 @@ export function ShelfTab({
                   className="shelf-seg-btn active"
                   onClick={onPasteClipboardFiles}
                 >
-                  <Clipboard size={11} /> Añadir archivos del portapapeles
+                  <Clipboard size={11} /> {t("shelf.addFromClipboard")}
                 </button>
               )}
             </div>
@@ -578,7 +583,7 @@ export function ShelfTab({
                 onPointerCancel={() => {
                   dragStartRef.current = null;
                 }}
-                title="Arrastra hacia otra app o usa los botones"
+                title={t("shelf.rowDragTooltip")}
                 style={{
                   padding: "6px 8px",
                   display: "flex",
@@ -645,14 +650,14 @@ export function ShelfTab({
                       {file.name}
                     </div>
                     <div style={{ fontSize: 10, color: "var(--text-secondary)" }}>
-                      {file.isDir ? "Carpeta" : `${file.ext} · ${file.sizeLabel}`}
+                      {file.isDir ? t("shelf.folder") : `${file.ext} · ${file.sizeLabel}`}
                     </div>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
                     <button
                       type="button"
                       className="shelf-icon-btn"
-                      title="Copiar archivo"
+                      title={t("shelf.copyFile")}
                       onClick={() => {
                         onCopyFiles([file.path]);
                         flashCopied(file.path);
@@ -667,7 +672,7 @@ export function ShelfTab({
                     <button
                       type="button"
                       className="shelf-icon-btn"
-                      title="Mostrar en Explorador"
+                      title={t("shelf.revealExplorer")}
                       onClick={() => onRevealFile(file.path)}
                     >
                       <FolderOpen size={12} />
@@ -675,7 +680,7 @@ export function ShelfTab({
                     <button
                       type="button"
                       className="shelf-icon-btn"
-                      title="Abrir"
+                      title={t("shelf.openFile")}
                       onClick={() => onOpenFile(file.path)}
                     >
                       <ExternalLink size={12} />
@@ -683,7 +688,7 @@ export function ShelfTab({
                     <button
                       type="button"
                       className="shelf-icon-btn"
-                      title="Quitar de la bandeja"
+                      title={t("shelf.removeFromShelf")}
                       onMouseEnter={() => setHoveredRemoveKey(`file:${file.path}`)}
                       onMouseLeave={() => setHoveredRemoveKey(null)}
                       onClick={() => onRemoveFile(file.path)}
@@ -722,7 +727,7 @@ export function ShelfTab({
                             type="button"
                             disabled={busyKey !== null}
                             style={pillBtnStyle}
-                            title={`Convertir a ${fmt.toUpperCase()}`}
+                            title={t("shelf.convertTo", { fmt: fmt.toUpperCase() })}
                             onClick={() => {
                               void handleConvertImage(file, fmt);
                             }}
@@ -736,7 +741,7 @@ export function ShelfTab({
                         type="button"
                         disabled={busyKey !== null}
                         style={pillBtnStyle}
-                        title="Redimensionar al 50%"
+                        title={t("shelf.resize50")}
                         onClick={() => {
                           void handleResizeImage(file, 50);
                         }}
@@ -752,7 +757,7 @@ export function ShelfTab({
                     type="button"
                     disabled={busyKey !== null}
                     style={pillBtnStyle}
-                    title="Comprimir en ZIP"
+                    title={t("shelf.zipOne")}
                     onClick={() => {
                       void handleZipPaths([file.path], `zip:${file.path}`);
                     }}
@@ -767,7 +772,7 @@ export function ShelfTab({
                   <button
                     type="button"
                     style={pillBtnStyle}
-                    title="Copiar ruta completa"
+                    title={t("shelf.copyFullPath")}
                     onClick={() => {
                       void handleCopyPath(file);
                     }}
@@ -777,7 +782,7 @@ export function ShelfTab({
                     ) : (
                       <Copy size={8.5} />
                     )}
-                    Ruta
+                    {t("shelf.path")}
                   </button>
                   {!file.isDir && (
                     <button
@@ -789,7 +794,7 @@ export function ShelfTab({
                         color: "var(--accent)",
                         background: "var(--accent-soft)",
                       }}
-                      title="Compartir por código QR en red local"
+                      title={t("shelf.qrShareFile")}
                       onClick={() => {
                         void handleLanDropFile(file);
                       }}
@@ -839,10 +844,10 @@ export function ShelfTab({
             >
               <Clipboard size={24} color="rgba(255,255,255,0.45)" />
               <div style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.88)" }}>
-                Historial vacío
+                {t("shelf.clipEmptyTitle")}
               </div>
               <div style={{ fontSize: 10.5 }}>
-                Copia texto, enlaces, imágenes o archivos y aparecerán aquí automáticamente.
+                {t("shelf.clipEmptyBody")}
               </div>
             </div>
           ) : (
@@ -854,7 +859,7 @@ export function ShelfTab({
                   onRestoreClip(item.id);
                   flashCopied(item.id);
                 }}
-                title="Clic para copiar al portapapeles"
+                title={t("shelf.clipClickToCopy")}
                 style={{
                   padding: "6px 8px",
                   display: "flex",
@@ -936,16 +941,16 @@ export function ShelfTab({
                         }}
                       >
                         <Check size={10} className="copy-check-pop" />
-                        Copiado
+                        {t("shelf.copied")}
                       </span>
                     ) : (
                       item.kind === "link"
-                        ? "Enlace"
+                        ? t("shelf.kind.link")
                         : item.kind === "image"
-                        ? "Imagen"
+                        ? t("shelf.kind.image")
                         : item.kind === "files"
-                        ? `${item.filePaths.length} archivo(s)`
-                        : "Texto"
+                        ? t("shelf.kind.files", { count: item.filePaths.length })
+                        : t("shelf.kind.text")
                     )}
                   </div>
                 </div>
@@ -959,7 +964,7 @@ export function ShelfTab({
                       type="button"
                       className="shelf-icon-btn"
                       disabled={busyKey !== null}
-                      title="Compartir por código QR"
+                      title={t("shelf.qrShareClip")}
                       onClick={() => {
                         void handleLanDropText(item);
                       }}
@@ -975,7 +980,7 @@ export function ShelfTab({
                   <button
                     type="button"
                     className="shelf-icon-btn"
-                    title={item.pinned ? "Desfijar" : "Fijar"}
+                    title={item.pinned ? t("shelf.unpin") : t("shelf.pin")}
                     onClick={() => onTogglePinClip(item.id)}
                     style={{ color: item.pinned ? "#fbbf24" : undefined }}
                   >
@@ -984,7 +989,7 @@ export function ShelfTab({
                   <button
                     type="button"
                     className="shelf-icon-btn"
-                    title="Eliminar"
+                    title={t("shelf.delete")}
                     onMouseEnter={() => setHoveredRemoveKey(`clip:${item.id}`)}
                     onMouseLeave={() => setHoveredRemoveKey(null)}
                     onClick={() => onRemoveClip(item.id)}
@@ -1062,7 +1067,7 @@ export function ShelfTab({
                 }}
               >
                 <QrCode size={12} />
-                <span>LAN Drop activo</span>
+                <span>{t("shelf.lanActive")}</span>
               </div>
               <div
                 title={lanDrop.label}
@@ -1076,7 +1081,8 @@ export function ShelfTab({
                   marginTop: 2,
                 }}
               >
-                {lanDrop.label || (lanDrop.kind === "text" ? "Texto compartido" : "Archivo compartido")}
+                {lanDrop.label ||
+                  (lanDrop.kind === "text" ? t("shelf.lanSharedText") : t("shelf.lanSharedFile"))}
               </div>
             </div>
 
@@ -1085,7 +1091,7 @@ export function ShelfTab({
               onClick={() => {
                 void handleCopyLanUrl(lanDrop.url);
               }}
-              title="Clic para copiar el enlace LAN"
+              title={t("shelf.lanCopyUrlTooltip")}
               style={{
                 border: "1px solid rgba(255, 255, 255, 0.14)",
                 background: "rgba(255, 255, 255, 0.07)",
@@ -1132,7 +1138,7 @@ export function ShelfTab({
                 className="tabular-nums"
                 style={{ fontSize: 10.5, color: "var(--text-secondary)" }}
               >
-                Expira en {formatTtl(lanRemainingMs)}
+                {t("shelf.lanExpiresIn", { time: formatTtl(lanRemainingMs) })}
               </span>
               <button
                 type="button"
@@ -1146,7 +1152,7 @@ export function ShelfTab({
                   color: "#fecaca",
                 }}
               >
-                Detener
+                {t("shelf.lanStop")}
               </button>
             </div>
           </div>

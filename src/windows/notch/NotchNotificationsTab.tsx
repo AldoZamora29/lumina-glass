@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, Bell, BellOff, ExternalLink, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export interface NotificationItemDto {
   id: string | number;
@@ -26,19 +28,24 @@ export const EMPTY_NOTIFICATIONS_STATE: NotificationsStateDto = {
   suppressActive: false,
 };
 
-function formatRelativeTime(timestampMs: number, nowMs: number): string {
+function formatRelativeTime(
+  timestampMs: number,
+  nowMs: number,
+  t: ReturnType<typeof createTranslator<typeof NOTCH_I18N.es>>
+): string {
   if (!timestampMs || !Number.isFinite(timestampMs)) return "";
   const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
-  if (diffSec < 45) return "Ahora";
+  if (diffSec < 45) return t("notif.rel.now");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `Hace ${diffMin} m`;
+  if (diffMin < 60) return t("notif.rel.min", { n: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `Hace ${diffHr} h`;
+  if (diffHr < 24) return t("notif.rel.hr", { n: diffHr });
   const diffDays = Math.floor(diffHr / 24);
-  return `Hace ${diffDays} d`;
+  return t("notif.rel.day", { n: diffDays });
 }
 
 interface NotchNotificationsTabProps {
+  lang?: ResolvedLanguage;
   state: NotificationsStateDto;
   nowMs: number;
   onDismiss: (id: string | number) => void;
@@ -48,6 +55,7 @@ interface NotchNotificationsTabProps {
 }
 
 export function NotchNotificationsTab({
+  lang = "es",
   state,
   nowMs,
   onDismiss,
@@ -55,6 +63,7 @@ export function NotchNotificationsTab({
   onBack,
   onOpenApp,
 }: NotchNotificationsTabProps) {
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const { accessStatus, items, suppressActive } = state;
   const [dismissingIds, setDismissingIds] = useState<string[]>([]);
   const [clearingAll, setClearingAll] = useState(false);
@@ -135,8 +144,8 @@ export function NotchNotificationsTab({
             type="button"
             className="shelf-icon-btn"
             onClick={onBack}
-            title="Volver"
-            aria-label="Volver"
+            title={t("notif.back")}
+            aria-label={t("notif.back")}
             style={{
               width: 24,
               height: 24,
@@ -148,7 +157,7 @@ export function NotchNotificationsTab({
             <ArrowLeft size={13} />
           </button>
           <Bell size={13} color="var(--accent)" />
-          <span style={{ fontSize: 12, fontWeight: 680 }}>Notificaciones</span>
+          <span style={{ fontSize: 12, fontWeight: 680 }}>{t("notif.title")}</span>
           {items.length > 0 && (
             <span
               className="tabular-nums"
@@ -170,7 +179,7 @@ export function NotchNotificationsTab({
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           {suppressActive && (
             <span
-              title="Los banners nativos de Windows están silenciados"
+              title={t("notif.inNotchTooltip")}
               style={{
                 fontSize: 9,
                 fontWeight: 600,
@@ -181,7 +190,7 @@ export function NotchNotificationsTab({
                 borderRadius: 999,
               }}
             >
-              En Notch
+              {t("notif.inNotch")}
             </span>
           )}
           {items.length > 0 && (
@@ -192,7 +201,7 @@ export function NotchNotificationsTab({
               onClick={handleClearAll}
               style={{ fontSize: 10, padding: "3px 8px" }}
             >
-              <Trash2 size={10.5} /> Limpiar todo
+              <Trash2 size={10.5} /> {t("notif.clearAll")}
             </button>
           )}
         </div>
@@ -215,7 +224,7 @@ export function NotchNotificationsTab({
         >
           <BellOff size={24} color="#fca5a5" />
           <div style={{ fontSize: 12.5, fontWeight: 650 }}>
-            Acceso a notificaciones desactivado
+            {t("notif.deniedTitle")}
           </div>
           <div
             style={{
@@ -225,7 +234,7 @@ export function NotchNotificationsTab({
               lineHeight: 1.4,
             }}
           >
-            Permite que Windows comparta tus notificaciones con las aplicaciones para verlas y responderlas desde el Notch.
+            {t("notif.deniedBody")}
           </div>
           <button
             type="button"
@@ -243,7 +252,7 @@ export function NotchNotificationsTab({
               padding: "5px 12px",
             }}
           >
-            Abrir ajustes de privacidad <ExternalLink size={11} />
+            {t("notif.openPrivacySettings")} <ExternalLink size={11} />
           </button>
         </div>
       ) : items.length === 0 ? (
@@ -260,9 +269,9 @@ export function NotchNotificationsTab({
           }}
         >
           <Bell size={22} opacity={0.45} />
-          <span style={{ fontSize: 12, fontWeight: 600 }}>Sin notificaciones pendientes</span>
+          <span style={{ fontSize: 12, fontWeight: 600 }}>{t("notif.emptyTitle")}</span>
           <span style={{ fontSize: 10.5, opacity: 0.72 }}>
-            Cuando llegue una notificación aparecerá aquí
+            {t("notif.emptyBody")}
           </span>
         </div>
       ) : (
@@ -287,7 +296,9 @@ export function NotchNotificationsTab({
               key={key}
               role="button"
               tabIndex={0}
-              title={`Abrir ${item.appName || "aplicación"}`}
+              title={t("notif.openAppTooltip", {
+                app: item.appName || t("notif.appFallback"),
+              })}
               className={`shelf-row notif-card-interactive ${exiting ? "notif-card-exiting" : enterClass}`.trim()}
               onClick={() => {
                 if (!exiting) onOpenApp?.(item);
@@ -362,7 +373,7 @@ export function NotchNotificationsTab({
                       textOverflow: "ellipsis",
                     }}
                   >
-                    {item.appName || "Aplicación"}
+                    {item.appName || t("notif.appLabelFallback")}
                   </span>
                   <span
                     className="tabular-nums"
@@ -372,7 +383,7 @@ export function NotchNotificationsTab({
                       flexShrink: 0,
                     }}
                   >
-                    {formatRelativeTime(item.timestampMs, nowMs)}
+                    {formatRelativeTime(item.timestampMs, nowMs, t)}
                   </span>
                 </div>
 
@@ -413,8 +424,8 @@ export function NotchNotificationsTab({
               <button
                 type="button"
                 className="shelf-icon-btn notif-dismiss-btn"
-                title="Descartar notificación"
-                aria-label="Descartar notificación"
+                title={t("notif.dismissTooltip")}
+                aria-label={t("notif.dismissTooltip")}
                 disabled={exiting}
                 onClick={(e) => {
                   e.stopPropagation();

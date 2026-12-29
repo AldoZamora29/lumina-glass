@@ -1,6 +1,8 @@
 import { ArrowDown, ArrowUp, Cpu, Gauge, MemoryStick, Network } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FrameTelemetry } from "../../engine/LiquidGlassCanvas";
+import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 
 export interface GpuMetric {
   name: string;
@@ -52,6 +54,7 @@ export interface Diagnostics {
 }
 
 interface MetricsTabProps {
+  lang?: ResolvedLanguage;
   metrics: SystemMetrics;
   history: MetricsPoint[];
   diag: Diagnostics | null;
@@ -117,9 +120,10 @@ function formatUptime(sec: number): string {
   return `${m}m`;
 }
 
-export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProps) {
+export function MetricsTab({ lang = "es", metrics, history, diag, telemetry }: MetricsTabProps) {
   const [hoveredCard, setHoveredCard] = useState<"cpu" | "ram" | "gpu" | null>(null);
   const [mounted, setMounted] = useState(false);
+  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => setMounted(true));
@@ -206,7 +210,7 @@ export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProp
               />
             </div>
             <div style={{ fontSize: 10, color: "rgba(255,255,255,0.5)" }}>
-              Carga global
+              {t("metrics.cpuLoad")}
             </div>
           </div>
         </div>
@@ -375,7 +379,7 @@ export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProp
                 </div>
               ))
             ) : (
-              <span>Sin datos PDH</span>
+              <span>{t("metrics.noPdh")}</span>
             )}
           </div>
         </div>
@@ -405,18 +409,18 @@ export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProp
           }}
         >
           <Network size={12} color="#38bdf8" />
-          Red
+          {t("metrics.network")}
         </span>
         <div style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
           <span
-            title="Velocidad de descarga"
+            title={t("metrics.downloadSpeed")}
             style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#6ee7b7", fontWeight: 600 }}
           >
             <ArrowDown size={11} />
             {formatNetSpeed(metrics.netRxKbps ?? 0)}
           </span>
           <span
-            title="Velocidad de subida"
+            title={t("metrics.uploadSpeed")}
             style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#7dd3fc", fontWeight: 600 }}
           >
             <ArrowUp size={11} />
@@ -448,7 +452,7 @@ export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProp
           {diag?.backend ?? "DXGI"} · {diag?.adapterName ?? "GPU"}
         </span>
         <span style={{ display: "inline-flex", gap: 10, flexShrink: 0 }}>
-          <span>Activo {formatUptime(metrics.uptimeSec)}</span>
+          <span>{t("metrics.uptime", { time: formatUptime(metrics.uptimeSec) })}</span>
           <span>F#{telemetry.seq}</span>
           <span>Luma {(telemetry.avgLuma * 100).toFixed(0)}%</span>
         </span>

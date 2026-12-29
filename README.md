@@ -1,8 +1,8 @@
 # Lumina Glass
 
-Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música).
+Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.0.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.0.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.1-x64-setup.exe)
+[![Descargar v2.1.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.1.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.1.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,7 +10,7 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.0.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.0.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.1-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.1.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.1.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.1.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
 
@@ -104,8 +104,12 @@ npm run tauri build
 El instalador NSIS se genera en:
 
 ```text
-src-tauri/target/release/bundle/nsis/Lumina Glass_2.0.1_x64-setup.exe
+src-tauri/target/release/bundle/nsis/Lumina Glass_2.1.0_x64-setup.exe
 ```
+
+## Idioma (Español / Inglés)
+
+- Selector **Auto / Español / English** en **Ajustes → Sistema y Diagnóstico** sincronizado al instante en Notch, Dock, Launchpad, Centro de Control, Spotlight (incluyendo subtítulos de calculadora), Panel Lateral, los 9 Widgets de escritorio, menú del tray y fechas locales.
 
 ## Logs y diagnóstico
 

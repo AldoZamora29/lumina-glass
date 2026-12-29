@@ -44,6 +44,18 @@ describe("Spotlight calculator & converter", () => {
     expect(fromRgb?.colorHex).toBe("#38bdf8");
   });
 
+  it("returns localized English subtitles when lang is 'en'", () => {
+    const pct = evaluateSpotlightQuery("18% de 450", "en");
+    expect(pct?.result).toBe("81");
+    expect(pct?.subtitle).toContain("Percentage");
+
+    const km = evaluateSpotlightQuery("10 km a mi", "en");
+    expect(km?.subtitle).toContain("Kilometers");
+
+    const fx = evaluateSpotlightQuery("10 usd a mxn", "en");
+    expect(fx?.subtitle).toContain("Approx.");
+  });
+
   it("rejects empty, non-math, invalid, and unsafe inputs", () => {
     expect(evaluateSpotlightQuery("")).toBeNull();
     expect(evaluateSpotlightQuery("   ")).toBeNull();

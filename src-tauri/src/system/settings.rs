@@ -187,6 +187,7 @@ pub struct AppSettings {
     pub auto_game_mode_enabled: bool,
     pub auto_battery_optics_enabled: bool,
     pub auto_check_updates: bool,
+    pub language: String,
     pub dock_stacks: Vec<DockStackConfig>,
 }
 
@@ -254,6 +255,7 @@ impl Default for AppSettings {
             auto_game_mode_enabled: true,
             auto_battery_optics_enabled: false,
             auto_check_updates: true,
+            language: "auto".to_string(),
             dock_stacks: Vec::new(),
         }
     }
@@ -309,6 +311,9 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
     s.dock_auto_hide_delay_ms = s.dock_auto_hide_delay_ms.clamp(100, 1200);
     if !matches!(s.dock_display_mode.as_str(), "fixed" | "smart") {
         s.dock_display_mode = "fixed".to_string();
+    }
+    if !matches!(s.language.as_str(), "auto" | "es" | "en") {
+        s.language = "auto".to_string();
     }
     if !matches!(
         s.dock_visual_style.as_str(),
@@ -615,6 +620,7 @@ mod tests {
         let defaults = AppSettings::default();
         assert!(!defaults.power_saver_mode);
         assert!(defaults.auto_check_updates);
+        assert_eq!(defaults.language, "auto");
         assert_eq!(defaults.notch_visual_style, "island");
         assert_eq!(defaults.notch_default_tab, "control");
         assert_eq!(defaults.notch_display_mode, "fixed");

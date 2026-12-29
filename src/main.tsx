@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { createTranslator, resolveLanguage } from "./shared/i18n";
+import { APPS_I18N } from "./shared/i18n/apps";
 import "./styles/global.css";
 import { DesktopWidgetApp } from "./windows/desktop-widget/DesktopWidgetApp";
 import { DockApp } from "./windows/dock/DockApp";
@@ -18,7 +20,8 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
   state: ErrorBoundaryState = { hasError: false, message: "" };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, message: error?.message || "Error inesperado" };
+    const t = createTranslator(APPS_I18N, resolveLanguage("auto"));
+    return { hasError: true, message: error?.message || t("error.fallbackMessage") };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -31,6 +34,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
 
   render() {
     if (this.state.hasError) {
+      const t = createTranslator(APPS_I18N, resolveLanguage("auto"));
       return (
         <div
           style={{
@@ -49,7 +53,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
             boxSizing: "border-box",
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 700 }}>Algo salió mal</div>
+          <div style={{ fontSize: 15, fontWeight: 700 }}>{t("error.title")}</div>
           <div
             style={{
               fontSize: 12,
@@ -75,7 +79,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
               cursor: "pointer",
             }}
           >
-            Recargar
+            {t("error.reload")}
           </button>
         </div>
       );

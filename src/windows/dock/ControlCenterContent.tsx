@@ -31,6 +31,8 @@ import {
   invokeWithTimeout,
   type BluetoothMenuStateDto,
 } from "../../components/ConnectivitySubmenu";
+import { createTranslator, resolveLanguage, type ResolvedLanguage } from "../../shared/i18n";
+import { APPS_I18N } from "../../shared/i18n/apps";
 import type { AppSettings } from "../../shared/settings";
 import { EMPTY_MEDIA_STATE, type MediaState } from "../notch/MusicTab";
 import { VerticalGlassSlider } from "../side-hud/VerticalGlassSlider";
@@ -71,6 +73,7 @@ function normalizeMicState(raw: unknown): MicStateDto {
 interface ControlCenterContentProps {
   openSeq: number;
   isOpen: boolean;
+  lang?: ResolvedLanguage;
   sysStatus: SystemStatusDto;
   audio: AudioStateDto;
   onAudioChange: (next: AudioStateDto) => void;
@@ -122,6 +125,7 @@ function mergeAppSessions(
 export function ControlCenterContent({
   openSeq,
   isOpen,
+  lang,
   sysStatus,
   audio,
   onAudioChange,
@@ -133,6 +137,8 @@ export function ControlCenterContent({
   mediaArtBgOpacity = 0.25,
   onClose,
 }: ControlCenterContentProps) {
+  const resolvedLang = lang ?? resolveLanguage("auto");
+  const t = createTranslator(APPS_I18N, resolvedLang);
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
   const [brightness, setBrightness] = useState<BrightnessState>({
@@ -442,8 +448,8 @@ export function ControlCenterContent({
   const btPrimaryLabel = btRadioOn
     ? btConnectedDevices.length > 0
       ? btConnectedDevices[0].name
-      : "Activado"
-    : "Apagado";
+      : t("cc.btOn")
+    : t("cc.btOff");
   const btSubtitleSummary =
     btExtraCount > 0 ? `${btPrimaryLabel} +${btExtraCount}` : btPrimaryLabel;
   const btConnectedTooltip =
@@ -458,7 +464,7 @@ export function ControlCenterContent({
     void invokeWithTimeout(
       invoke<boolean>("set_bluetooth_radio", { enabled: next }),
       10_000,
-      "Tiempo de espera agotado al cambiar Bluetooth."
+      t("conn.btToggleTimeout")
     )
       .then((result) => {
         const confirmed = typeof result === "boolean" ? result : next;
@@ -549,6 +555,7 @@ export function ControlCenterContent({
       >
         <AudioDevicesSubmenu
           compact={false}
+          lang={resolvedLang}
           onBack={() => setActiveSubmenu(null)}
           onStatusChanged={onRefreshStatus}
         />
@@ -571,6 +578,7 @@ export function ControlCenterContent({
         <ConnectivitySubmenu
           mode={activeSubmenu}
           compact={false}
+          lang={resolvedLang}
           onBack={() => {
             if (activeSubmenu === "bluetooth") {
               void invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
@@ -678,7 +686,7 @@ export function ControlCenterContent({
                 textOverflow: "ellipsis",
               }}
             >
-              {sysStatus.wifiConnected ? sysStatus.wifiSsid || "Wi-Fi conectado" : "Sin Wi-Fi"}
+              {sysStatus.wifiConnected ? sysStatus.wifiSsid || t("cc.wifiConnected") : t("cc.noWifi")}
             </div>
             <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.68)", marginTop: 1 }}>
               Wi-Fi · {sysStatus.wifiQualityLabel}
@@ -777,11 +785,11 @@ export function ControlCenterContent({
                     Boolean(media.artist.trim()) ||
                     (media.isPlaying && Boolean(cleanSource)));
                 const displayTitle = hasRealMedia
-                  ? media.title.trim() || cleanSource || "Reproduciendo"
-                  : "Sin reproducción";
+                  ? media.title.trim() || cleanSource || t("cc.playing")
+                  : t("cc.noMedia");
                 const displayArtist = hasRealMedia
                   ? media.artist.trim() || (media.title.trim() ? cleanSource : "")
-                  : "Música";
+                  : t("cc.music");
                 return (
                   <>
                     <div
@@ -826,8 +834,8 @@ export function ControlCenterContent({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title="Pista anterior"
-              aria-label="Pista anterior"
+              title={t("cc.prevTrack")}
+              aria-label={t("cc.prevTrack")}
               style={{ width: 26, height: 26 }}
               onClick={() => void invoke("media_prev").catch(() => {})}
             >
@@ -837,8 +845,8 @@ export function ControlCenterContent({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title={media.isPlaying ? "Pausar" : "Reproducir"}
-              aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
+              title={media.isPlaying ? t("cc.pause") : t("cc.play")}
+              aria-label={media.isPlaying ? t("cc.pause") : t("cc.play")}
               style={{ width: 28, height: 28 }}
               onClick={() => void invoke("media_play_pause").catch(() => {})}
             >
@@ -852,8 +860,8 @@ export function ControlCenterContent({
               type="button"
               className="media-btn"
               disabled={!media.hasSession}
-              title="Siguiente pista"
-              aria-label="Siguiente pista"
+              title={t("cc.nextTrack")}
+              aria-label={t("cc.nextTrack")}
               style={{ width: 26, height: 26 }}
               onClick={() => void invoke("media_next").catch(() => {})}
             >
@@ -878,7 +886,7 @@ export function ControlCenterContent({
         }
       >
         <VerticalGlassSlider
-          label="Brillo"
+          label={t("sideHud.brightness")}
           width={74}
           height={140}
           value={brightness.level}
@@ -889,7 +897,7 @@ export function ControlCenterContent({
           onChange={handleBrightnessChange}
         />
         <VerticalGlassSlider
-          label="Volumen"
+          label={t("sideHud.volume")}
           width={74}
           height={140}
           value={volumePct}
@@ -926,7 +934,7 @@ export function ControlCenterContent({
             }}
           >
             <Scan size={16} />
-            <span>Captura</span>
+            <span>{t("cc.screenshot")}</span>
           </button>
           <button
             type="button"
@@ -940,7 +948,7 @@ export function ControlCenterContent({
             }}
           >
             <VolumeX size={16} />
-            <span>{audio.muted ? "Silenciado" : "Silenciar"}</span>
+            <span>{audio.muted ? t("audio.muted") : t("cc.mute")}</span>
           </button>
           <div
             className="cc-tile-btn"
@@ -985,8 +993,8 @@ export function ControlCenterContent({
               onClick={() => setActiveSubmenu("bluetooth")}
               onMouseEnter={() => setBtBodyHovered(true)}
               onMouseLeave={() => setBtBodyHovered(false)}
-              title={`Abrir Bluetooth · ${btConnectedTooltip}`}
-              aria-label={`Abrir Bluetooth (${btSubtitleSummary})`}
+              title={t("cc.btOpenTitle", { summary: btConnectedTooltip })}
+              aria-label={t("cc.btOpenAria", { summary: btSubtitleSummary })}
               style={{
                 position: "absolute",
                 inset: 0,
@@ -1064,13 +1072,13 @@ export function ControlCenterContent({
               onMouseLeave={() => setBtIconHovered(false)}
               disabled={btToggling || !btRadioAvailable}
               aria-pressed={btRadioOn}
-              aria-label={btRadioOn ? "Desactivar Bluetooth" : "Activar Bluetooth"}
+              aria-label={btRadioOn ? t("cc.btDisable") : t("cc.btEnable")}
               title={
                 !btRadioAvailable
-                  ? "Bluetooth no disponible"
+                  ? t("cc.btUnavailable")
                   : btRadioOn
-                  ? "Desactivar Bluetooth"
-                  : "Activar Bluetooth"
+                  ? t("cc.btDisable")
+                  : t("cc.btEnable")
               }
               style={{
                 position: "relative",
@@ -1127,13 +1135,13 @@ export function ControlCenterContent({
             }}
           >
             <Settings size={16} />
-            <span>Ajustes</span>
+            <span>{t("cc.settings")}</span>
           </button>
           <button
             type="button"
             className={`cc-tile-btn ${energySaverOn ? "active" : ""}`}
             aria-pressed={energySaverOn}
-            title="Alternar Ahorro de energía de Windows"
+            title={t("cc.energySaverTitle")}
             onClick={handleToggleEnergySaver}
             style={{
               gridColumn: "1 / span 2",
@@ -1164,7 +1172,7 @@ export function ControlCenterContent({
                 }}
               />
               <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                Ahorro de energía
+                {t("cc.energySaver")}
               </span>
             </span>
             <span
@@ -1176,7 +1184,7 @@ export function ControlCenterContent({
                 flexShrink: 0,
               }}
             >
-              {energySaverOn ? "Activo" : "Off"}
+              {energySaverOn ? t("audio.active") : t("cc.off")}
             </span>
           </button>
         </div>
@@ -1199,7 +1207,7 @@ export function ControlCenterContent({
           type="button"
           className={`cc-tile-btn ${dndEnabled ? "active" : ""}`}
           aria-pressed={dndEnabled}
-          title={dndEnabled ? "Desactivar No Molestar" : "Activar No Molestar"}
+          title={dndEnabled ? t("cc.dndDisable") : t("cc.dndEnable")}
           onClick={handleToggleDnd}
           style={{
             height: 36,
@@ -1219,14 +1227,14 @@ export function ControlCenterContent({
         >
           <Moon size={13.5} />
           <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
-            {dndEnabled ? "Silencio" : "No molest."}
+            {dndEnabled ? t("cc.dndActive") : t("cc.dndShort")}
           </span>
         </button>
 
         <button
           type="button"
           className="cc-tile-btn"
-          title="Dispositivos de salida y entrada de audio"
+          title={t("cc.audioDevicesTitle")}
           onClick={() => setActiveSubmenu("audio")}
           style={{
             height: 36,
@@ -1237,7 +1245,7 @@ export function ControlCenterContent({
           }}
         >
           <Headphones size={13.5} />
-          <span>Audio</span>
+          <span>{t("audio.title")}</span>
         </button>
 
         <button
@@ -1247,10 +1255,10 @@ export function ControlCenterContent({
           aria-pressed={micState.muted}
           title={
             !micState.available
-              ? "Micrófono no disponible"
+              ? t("cc.micUnavailable")
               : micState.muted
-              ? "Activar micrófono"
-              : "Silenciar micrófono"
+              ? t("audio.micUnmute")
+              : t("audio.micMute")
           }
           onClick={handleToggleMic}
           style={{
@@ -1271,13 +1279,13 @@ export function ControlCenterContent({
           }}
         >
           {micState.muted ? <MicOff size={13.5} /> : <Mic size={13.5} />}
-          <span>{micState.muted ? "Mic off" : "Micrófono"}</span>
+          <span>{micState.muted ? t("cc.micOff") : t("cc.mic")}</span>
         </button>
 
         <button
           type="button"
           className="cc-tile-btn"
-          title="Spotlight (Alt+Espacio)"
+          title={t("cc.spotlightTitle")}
           onClick={() => {
             void invoke("toggle_spotlight").catch(() => {});
             onClose();
@@ -1336,7 +1344,7 @@ export function ControlCenterContent({
               <Timer size={14} className={timerRunning ? "cc-timer-active-icon" : undefined} />
             </div>
             <div>
-              <div style={{ fontSize: 12.5, fontWeight: 650 }}>Temporizador</div>
+              <div style={{ fontSize: 12.5, fontWeight: 650 }}>{t("cc.timerTitle")}</div>
               <div
                 className="tabular-nums"
                 style={{ fontSize: 10.5, color: "rgba(255,255,255,0.65)" }}
@@ -1347,7 +1355,7 @@ export function ControlCenterContent({
                       .padStart(2, "0")}:${(timerRemainingSec % 60)
                       .toString()
                       .padStart(2, "0")}${timer.label ? ` · ${timer.label}` : ""}`
-                  : "Elige una duración (minutos)"}
+                  : t("cc.timerChoose")}
               </div>
             </div>
           </div>
@@ -1358,8 +1366,8 @@ export function ControlCenterContent({
                 type="button"
                 className="cal-nav-btn timer-pill-pop"
                 onClick={onToggleTimer}
-                title={timerRunning ? "Pausar" : "Reanudar"}
-                aria-label={timerRunning ? "Pausar temporizador" : "Reanudar temporizador"}
+                title={timerRunning ? t("cc.pause") : t("cc.timerResume")}
+                aria-label={timerRunning ? t("cc.timerPauseAria") : t("cc.timerResumeAria")}
               >
                 {timerRunning ? <Pause size={11} /> : <Play size={11} />}
               </button>
@@ -1368,8 +1376,8 @@ export function ControlCenterContent({
                 className="cal-nav-btn timer-pill-pop"
                 style={{ animationDelay: "40ms" }}
                 onClick={onResetTimer}
-                title="Cancelar"
-                aria-label="Cancelar temporizador"
+                title={t("cc.cancel")}
+                aria-label={t("cc.timerCancelAria")}
               >
                 <X size={11} />
               </button>
@@ -1427,7 +1435,7 @@ export function ControlCenterContent({
             color: "rgba(255,255,255,0.58)",
           }}
         >
-          VOLUMEN POR APP
+          {t("cc.appVolumeHeader")}
         </div>
         <div
           className="glass-scroll-hidden"
@@ -1442,7 +1450,7 @@ export function ControlCenterContent({
         >
           {appSessions.length === 0 ? (
             <div style={{ fontSize: 11, color: "rgba(255,255,255,0.5)", paddingTop: 4 }}>
-              Sin aplicaciones reproduciendo audio
+              {t("cc.noAppAudio")}
             </div>
           ) : (
             appSessions.map((sess, idx) => {
@@ -1496,8 +1504,8 @@ export function ControlCenterContent({
                       min={0}
                       max={100}
                       value={sess.muted ? 0 : pct}
-                      aria-label={`Volumen de ${sess.name}`}
-                      title={`Volumen de ${sess.name}: ${sess.muted ? 0 : pct}%`}
+                      aria-label={t("cc.appVolumeAria", { name: sess.name })}
+                      title={t("cc.appVolumeTitle", { name: sess.name, pct: sess.muted ? 0 : pct })}
                       onPointerDown={() => {
                         draggingSessionPidRef.current = sess.id;
                         setDraggingAppId(sess.id);
@@ -1550,8 +1558,12 @@ export function ControlCenterContent({
                         )
                         .catch(() => {});
                     }}
-                    title={sess.muted ? "Reactivar sonido" : "Silenciar app"}
-                    aria-label={sess.muted ? `Reactivar sonido de ${sess.name}` : `Silenciar ${sess.name}`}
+                    title={sess.muted ? t("cc.unmuteApp") : t("cc.muteApp")}
+                    aria-label={
+                      sess.muted
+                        ? t("cc.unmuteAppAria", { name: sess.name })
+                        : t("cc.muteAppAria", { name: sess.name })
+                    }
                   >
                     <AnimatedVolumeIcon
                       value={pct}

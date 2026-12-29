@@ -33,6 +33,12 @@ import {
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
 import {
+  createTranslator,
+  getIntlLocale,
+  useResolvedLanguage,
+} from "../../shared/i18n";
+import { APPS_I18N } from "../../shared/i18n/apps";
+import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
   type AppSettings,
@@ -218,6 +224,11 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const dockWindowId = isSecondary && monitorIndex >= 0 ? `dock-sec-${monitorIndex}` : "dock";
   const [items, setItems] = useState<DockItemDto[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
+  const lang = useResolvedLanguage(settings.language);
+  const t = createTranslator(APPS_I18N, lang);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const intlLocale = getIntlLocale(lang);
   const [sysStatus, setSysStatus] = useState<SystemStatusDto>(DEFAULT_SYS_STATUS);
   const [audio, setAudio] = useState<AudioStateDto>({ volume: 0.7, muted: false });
   const [activePanel, setActivePanel] = useState<PanelMode>(null);
@@ -951,7 +962,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                 if (existingNorm.has(d.path.toLowerCase())) return;
                 existingNorm.add(d.path.toLowerCase());
                 const fallbackName =
-                  d.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Carpeta";
+                  d.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || tRef.current("dock.defaultFolder");
                 added.push({
                   id: `stack-${stamp}-${idx}`,
                   name: d.name || fallbackName,
@@ -970,8 +981,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   if (!cancelled && saved) setSettings(saved);
                   showToast(
                     added.length === 1
-                      ? `Stack añadido: ${added[0].name}`
-                      : `${added.length} stacks añadidos`
+                      ? tRef.current("dock.stackAddedOne", { name: added[0].name })
+                      : tRef.current("dock.stackAddedMany", { count: added.length })
                   );
                 })
                 .catch(showToast);
@@ -2803,7 +2814,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       : null;
   const hoveredLabel =
     hoveredEntry?.kind === "launcher"
-      ? "Aplicaciones"
+      ? t("dock.appsLabel")
       : hoveredEntry?.kind === "app"
       ? hoveredEntry.item.name
       : null;
@@ -2812,12 +2823,12 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     hoveredIdx !== null ? iconRefs.current[hoveredIdx]?.getBoundingClientRect() : null;
 
   const use24h = settings.dockClock24h;
-  const timeStr = now.toLocaleTimeString(use24h ? "es-MX" : "en-US", {
+  const timeStr = now.toLocaleTimeString(intlLocale, {
     hour: use24h ? "2-digit" : "numeric",
     minute: "2-digit",
     hour12: !use24h,
   });
-  const dateStr = now.toLocaleDateString("es-MX", {
+  const dateStr = now.toLocaleDateString(intlLocale, {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -2874,6 +2885,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         <LaunchpadContent
           openSeq={openSeq}
           isOpen={activePanel === "launchpad"}
+          lang={lang}
           columns={settings.launchpadColumns || 9}
           showMetrics={settings.launchpadShowMetrics ?? true}
           powerSaverMode={settings.powerSaverMode}
@@ -2909,6 +2921,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           <ControlCenterContent
             openSeq={openSeq}
             isOpen={activePanel === "control-center"}
+            lang={lang}
             sysStatus={sysStatus}
             audio={audio}
             onAudioChange={setAudio}
@@ -2975,7 +2988,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   letterSpacing: "0.01em",
                 }}
               >
-                Segundo plano
+                {t("dock.backgroundApps")}
               </span>
               <button
                 type="button"
@@ -2985,8 +2998,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   fetchTrayOverflowApps();
                 }}
                 disabled={loadingTrayApps}
-                title="Actualizar"
-                aria-label="Actualizar apps en segundo plano"
+                title={t("dock.refresh")}
+                aria-label={t("dock.refreshBgAria")}
                 style={{ opacity: loadingTrayApps ? 0.5 : 1 }}
               >
                 <RefreshCw size={12} className={loadingTrayApps ? "spin-anim" : undefined} />
@@ -3006,7 +3019,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   padding: "0 8px",
                 }}
               >
-                {loadingTrayApps ? "Escaneando..." : "Sin apps ocultas"}
+                {loadingTrayApps ? t("dock.scanning") : t("dock.noHiddenApps")}
               </div>
             ) : (
               <div
@@ -3096,7 +3109,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                       <AppWindow size={20} color="rgba(255,255,255,0.82)" />
                     )}
                     {app.elevated && (
-                      <span className="tray-overflow-shield" title="Requiere privilegios elevados">
+                      <span className="tray-overflow-shield" title={t("dock.requiresElevation")}>
                         <Shield size={8} strokeWidth={2.5} />
                       </span>
                     )}
@@ -3149,7 +3162,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     void invoke("quit_app").catch(showToast);
                   }}
                 >
-                  <X size={12} /> Cerrar Lumina Glass
+                  <X size={12} /> {t("dock.quitApp")}
                 </button>
               ) : (
                 <>
@@ -3174,7 +3187,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         .catch(showToast);
                     }}
                   >
-                    <AppWindow size={12} /> Mostrar / Abrir
+                    <AppWindow size={12} /> {t("dock.showOrOpen")}
                   </button>
                   <button
                     type="button"
@@ -3197,7 +3210,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         .catch(showToast);
                     }}
                   >
-                    <X size={12} /> Cerrar
+                    <X size={12} /> {t("dock.close")}
                   </button>
                   <button
                     type="button"
@@ -3220,7 +3233,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         .catch(showToast);
                     }}
                   >
-                    <X size={12} /> Forzar cierre
+                    <X size={12} /> {t("dock.forceClose")}
                   </button>
                   {trayCtxMenu.app.exePath && (
                     <button
@@ -3237,7 +3250,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         void invoke("reveal_in_explorer", { path: exePath }).catch(showToast);
                       }}
                     >
-                      <FolderOpen size={12} /> Abrir ubicación
+                      <FolderOpen size={12} /> {t("dock.openLocation")}
                     </button>
                   )}
                 </>
@@ -3354,8 +3367,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
 
                   <button
                     type="button"
-                    aria-label={`Cerrar ${prev.title || previewPopover.item.name}`}
-                    title="Cerrar ventana"
+                    aria-label={t("dock.closeWindowAria", { name: prev.title || previewPopover.item.name })}
+                    title={t("dock.closeWindow")}
                     onClick={(e) => {
                       e.stopPropagation();
                       const targetAppId = previewPopover.item.id;
@@ -3448,7 +3461,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                           <AppWindow size={24} />
                         )}
                         <span style={{ fontSize: 9.5, fontWeight: 550 }}>
-                          {prev.minimized ? "Minimizada" : "Sin vista previa"}
+                          {prev.minimized ? t("dock.minimized") : t("dock.noPreview")}
                         </span>
                       </div>
                     )}
@@ -3520,8 +3533,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                 <button
                   type="button"
                   className="shelf-icon-btn"
-                  title={isList ? "Vista cuadrícula" : "Vista lista"}
-                  aria-label={isList ? "Vista cuadrícula" : "Vista lista"}
+                  title={isList ? t("dock.gridView") : t("dock.listView")}
+                  aria-label={isList ? t("dock.gridView") : t("dock.listView")}
                   onClick={() => handleToggleStackViewMode(activeStack.stack)}
                 >
                   {isList ? <LayoutGrid size={12.5} /> : <List size={12.5} />}
@@ -3529,8 +3542,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                 <button
                   type="button"
                   className="shelf-icon-btn"
-                  title="Abrir carpeta"
-                  aria-label="Abrir carpeta"
+                  title={t("dock.openFolder")}
+                  aria-label={t("dock.openFolder")}
                   onClick={() => {
                     const p = activeStack.stack.path;
                     setActiveStack(null);
@@ -3542,8 +3555,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                 <button
                   type="button"
                   className="shelf-icon-btn"
-                  title="Cerrar"
-                  aria-label="Cerrar stack"
+                  title={t("dock.close")}
+                  aria-label={t("dock.closeStackAria")}
                   onClick={() => setActiveStack(null)}
                 >
                   <X size={12.5} />
@@ -3562,7 +3575,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   color: "rgba(255,255,255,0.62)",
                 }}
               >
-                Cargando carpeta...
+                {t("dock.loadingFolder")}
               </div>
             ) : stackFiles.length === 0 ? (
               <div
@@ -3575,7 +3588,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   color: "rgba(255,255,255,0.58)",
                 }}
               >
-                Carpeta vacía
+                {t("dock.emptyFolder")}
               </div>
             ) : (
               <div
@@ -3596,7 +3609,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     key={file.path}
                     type="button"
                     className="tray-overflow-tile"
-                    title={`${file.name}${file.sizeLabel ? ` · ${file.sizeLabel}` : ""}\nClic: abrir · Clic derecho: mostrar en Explorador`}
+                    title={`${file.name}${file.sizeLabel ? ` · ${file.sizeLabel}` : ""}\n${t("dock.stackFileHint")}`}
                     onPointerDown={(e) => {
                       if (e.button === 0) {
                         stackSuppressClickRef.current = false;
@@ -3753,7 +3766,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
               void invoke("open_file_default", { path: p }).catch(showToast);
             }}
           >
-            <FolderOpen size={12} /> Abrir carpeta
+            <FolderOpen size={12} /> {t("dock.openFolder")}
           </button>
           <button
             type="button"
@@ -3762,11 +3775,11 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           >
             {stackCtxMenu.stack.viewMode === "list" ? (
               <>
-                <LayoutGrid size={12} /> Vista cuadrícula
+                <LayoutGrid size={12} /> {t("dock.gridView")}
               </>
             ) : (
               <>
-                <List size={12} /> Vista lista
+                <List size={12} /> {t("dock.listView")}
               </>
             )}
           </button>
@@ -3775,7 +3788,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             className="dock-menu-btn danger"
             onClick={() => handleRemoveStack(stackCtxMenu.stack.id)}
           >
-            <Trash2 size={12} /> Quitar stack
+            <Trash2 size={12} /> {t("dock.removeStack")}
           </button>
         </div>
       )}
@@ -3819,7 +3832,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             className="dock-menu-btn"
             onClick={() => handleActivate(contextMenu.item)}
           >
-            <AppWindow size={12} /> {contextMenu.item.running ? "Enfocar ventana" : "Abrir"}
+            <AppWindow size={12} /> {contextMenu.item.running ? t("dock.focusWindow") : t("dock.open")}
           </button>
 
           {contextMenu.item.exePath && (
@@ -3834,7 +3847,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   .catch(() => {});
               }}
             >
-              <ExternalLink size={12} /> Nueva ventana
+              <ExternalLink size={12} /> {t("dock.newWindow")}
             </button>
           )}
 
@@ -3850,7 +3863,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   .catch(() => {});
               }}
             >
-              <PinOff size={12} /> Quitar del Dock
+              <PinOff size={12} /> {t("lp.unpinFromDock")}
             </button>
           ) : (
             contextMenu.item.exePath && (
@@ -3865,7 +3878,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     .catch(() => {});
                 }}
               >
-                <Pin size={12} /> Fijar en el Dock
+                <Pin size={12} /> {t("dock.pinInDock")}
               </button>
             )
           )}
@@ -3882,7 +3895,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                   .catch(showToast);
               }}
             >
-              <X size={12} /> Cerrar ventana{contextMenu.item.windowCount > 1 ? "s" : ""}
+              <X size={12} />{" "}
+              {contextMenu.item.windowCount > 1 ? t("dock.closeWindows") : t("dock.closeWindow")}
             </button>
           )}
         </div>
@@ -3955,7 +3969,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             zIndex: 6,
           }}
         >
-          Centro de Control
+          {t("dock.controlCenter")}
         </div>
       )}
 
@@ -4205,8 +4219,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     <button
                       type="button"
                       className="dock-close-badge"
-                      title="Cerrar aplicación"
-                      aria-label={`Cerrar ${entry.item.name}`}
+                      title={t("dock.closeApp")}
+                      aria-label={t("dock.closeWindowAria", { name: entry.item.name })}
                       onMouseDown={(e) => {
                         e.stopPropagation();
                         e.preventDefault();
@@ -4254,8 +4268,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                 <button
                   type="button"
                   className={`dock-chevron-btn ${activePanel === "tray-overflow" ? "active" : ""}`}
-                  aria-label="Mostrar apps en segundo plano"
-                  title="Apps en segundo plano"
+                  aria-label={t("dock.showBgAppsAria")}
+                  title={t("dock.bgApps")}
                   aria-expanded={activePanel === "tray-overflow"}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -4304,7 +4318,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         type="button"
                         className={`dock-util-badge ${isOpenStack ? "active" : ""}`}
                         title={stack.name}
-                        aria-label={`Abrir stack ${stack.name}`}
+                        aria-label={t("dock.openStackAria", { name: stack.name })}
                         aria-expanded={isOpenStack}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -4386,7 +4400,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     </span>
 
                     {timer.running && (
-                      <span className="dock-timer-dot" title="Temporizador activo" />
+                      <span className="dock-timer-dot" title={t("dock.timerActive")} />
                     )}
 
                     {sysStatus.hasBattery && (() => {
@@ -4400,13 +4414,13 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                         : isLowBattery
                         ? "#f87171"
                         : "#34d399";
-                      const batteryTitle = `Batería ${sysStatus.batteryPct}%${
+                      const batteryTitle = `${t("dock.batteryTitle", { pct: sysStatus.batteryPct })}${
                         isEnergySaver
-                          ? " · Ahorro de energía"
+                          ? ` · ${t("dock.batteryEnergySaver")}`
                           : isLowBattery
-                          ? " · Batería baja"
+                          ? ` · ${t("dock.batteryLow")}`
                           : ""
-                      }${sysStatus.batteryCharging ? " · Cargando" : ""}`;
+                      }${sysStatus.batteryCharging ? ` · ${t("dock.batteryCharging")}` : ""}`;
 
                       return (
                         <div
