@@ -42,6 +42,14 @@ export interface WeatherDailyItem {
   precipProbMax: number;
 }
 
+export interface WeatherCityOptionDto {
+  name: string;
+  region: string;
+  country: string;
+  lat: number;
+  lon: number;
+}
+
 export interface WeatherStateDto {
   available: boolean;
   tempC: number;
@@ -54,6 +62,8 @@ export interface WeatherStateDto {
   updatedAtUnix?: number;
   hourly?: WeatherHourlyItem[];
   daily?: WeatherDailyItem[];
+  locationSource?: string;
+  locationPermissionNeeded?: boolean;
 }
 
 export const EMPTY_WEATHER: WeatherStateDto = {
@@ -154,10 +164,12 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
   const [refreshDoneLabel, setRefreshDoneLabel] = useState<string | null>(null);
   const [refreshPulseSeq, setRefreshPulseSeq] = useState(0);
   const [savingCity, setSavingCity] = useState(false);
+  const [cityOptions, setCityOptions] = useState<WeatherCityOptionDto[]>([]);
   const [cityError, setCityError] = useState<string | null>(null);
   const [cityBtnHover, setCityBtnHover] = useState(false);
   const [hoveredHour, setHoveredHour] = useState<number | null>(null);
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
+  const [showLocPermHint, setShowLocPermHint] = useState(false);
 
   const mountedRef = useRef(true);
   const refreshDoneTimerRef = useRef<number | null>(null);
@@ -272,8 +284,13 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
         onWeatherChange(result.value);
         setEditingCity(false);
         setCityQuery("");
+        setCityOptions([]);
         setRefreshPulseSeq((n) => n + 1);
-        setRefreshDoneLabel(t("weather.locationUpdated"));
+        const needPerm = Boolean(result.value.locationPermissionNeeded);
+        setShowLocPermHint(needPerm);
+        setRefreshDoneLabel(
+          needPerm ? t("weather.approxIpHint") : t("weather.locationUpdated")
+        );
         setRefreshDone(true);
         refreshDoneTimerRef.current = window.setTimeout(() => {
           refreshDoneTimerRef.current = null;
@@ -281,7 +298,7 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
             setRefreshDone(false);
             setRefreshDoneLabel(null);
           }
-        }, 1600);
+        }, 2000);
       } else if (result.status === "rejected") {
         const err = result.reason;
         const msg =
@@ -301,6 +318,56 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
     }
   };
 
+  useEffect(() => {
+    if (!editingCity) {
+      setCityOptions([]);
+      return;
+    }
+    const q = cityQuery.trim();
+    if (q.length < 2) {
+      setCityOptions([]);
+      return;
+    }
+    let cancelled = false;
+    const tid = window.setTimeout(() => {
+      void invoke<WeatherCityOptionDto[]>("search_weather_cities", { query: q })
+        .then((opts) => {
+          if (!cancelled && Array.isArray(opts)) {
+            setCityOptions(opts.slice(0, 4));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setCityOptions([]);
+        });
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(tid);
+    };
+  }, [editingCity, cityQuery]);
+
+  const handleSelectCityOption = async (opt: WeatherCityOptionDto) => {
+    setSavingCity(true);
+    setCityError(null);
+    setCityOptions([]);
+    try {
+      const updated = await invoke<WeatherStateDto>("set_weather_coordinates", {
+        lat: opt.lat,
+        lon: opt.lon,
+        city: opt.name,
+      });
+      if (updated) onWeatherChange(updated);
+      setShowLocPermHint(false);
+      setEditingCity(false);
+      setCityQuery("");
+    } catch (err) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
+      setCityError(msg || t("weather.cityNotFound"));
+    } finally {
+      setSavingCity(false);
+    }
+  };
+
   const handleSaveCity = async () => {
     const q = cityQuery.trim();
     if (!q) return;
@@ -309,6 +376,8 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
     try {
       const updated = await invoke<WeatherStateDto>("set_weather_city", { query: q });
       if (updated) onWeatherChange(updated);
+      setShowLocPermHint(false);
+      setCityOptions([]);
       setEditingCity(false);
       setCityQuery("");
     } catch (err) {
@@ -456,17 +525,21 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
           flexDirection: "column",
           justifyContent: "space-between",
           minWidth: 0,
-          overflow: "hidden",
+          overflow: "visible",
+          position: "relative",
+          zIndex: editingCity ? 8 : 1,
         }}
       >
         {/* City bar + refresh */}
         <div
           style={{
+            position: "relative",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             gap: 4,
             minHeight: 24,
+            zIndex: 4,
           }}
         >
           {editingCity ? (
@@ -476,7 +549,7 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                 e.preventDefault();
                 void handleSaveCity();
               }}
-              style={{ display: "flex", alignItems: "center", gap: 4, width: "100%" }}
+              style={{ position: "relative", display: "flex", alignItems: "center", gap: 4, width: "100%" }}
             >
               <input
                 type="text"
@@ -487,6 +560,7 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.stopPropagation();
+                    setCityOptions([]);
                     setEditingCity(false);
                     setCityError(null);
                   }
@@ -505,6 +579,78 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
                   userSelect: "text",
                 }}
               />
+              {cityOptions.length > 0 && (
+                <div
+                  style={{
+                    position: "absolute",
+                    top: 26,
+                    left: 0,
+                    right: 0,
+                    borderRadius: 10,
+                    background: "rgba(18, 22, 32, 0.96)",
+                    border: "1px solid rgba(255,255,255,0.16)",
+                    boxShadow: "0 12px 28px rgba(0,0,0,0.55)",
+                    padding: 3,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 2,
+                    zIndex: 20,
+                  }}
+                >
+                  {cityOptions.map((opt, idx) => {
+                    const sub = [
+                      opt.region.replace(/^Estado de /i, ""),
+                      opt.country,
+                    ]
+                      .filter(Boolean)
+                      .join(", ");
+                    return (
+                      <button
+                        key={`${opt.name}-${opt.lat}-${opt.lon}-${idx}`}
+                        type="button"
+                        onClick={() => void handleSelectCityOption(opt)}
+                        style={{
+                          appearance: "none",
+                          border: "none",
+                          background: "transparent",
+                          color: "#fff",
+                          textAlign: "left",
+                          borderRadius: 7,
+                          padding: "4px 6px",
+                          cursor: "pointer",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 1,
+                          fontFamily: "inherit",
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.background = "rgba(255,255,255,0.12)";
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.background = "transparent";
+                        }}
+                      >
+                        <span style={{ fontSize: 10.5, fontWeight: 660, lineHeight: 1.15 }}>
+                          {opt.name}
+                        </span>
+                        {sub && (
+                          <span
+                            style={{
+                              fontSize: 8.8,
+                              color: "rgba(255,255,255,0.62)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {sub}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={savingCity || !cityQuery.trim()}
@@ -628,6 +774,56 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
 
         {cityError && (
           <div style={{ fontSize: 9.5, color: "#fca5a5", marginTop: -2 }}>{cityError}</div>
+        )}
+
+        {!cityError && !editingCity && (showLocPermHint || weather.locationPermissionNeeded) && weather.locationSource === "ip" && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 4,
+              padding: "2px 6px",
+              borderRadius: 7,
+              background: "rgba(251, 191, 36, 0.14)",
+              border: "1px solid rgba(251, 191, 36, 0.28)",
+              fontSize: 8.6,
+              color: "#fde68a",
+            }}
+          >
+            <span
+              title={t("weather.enableWindowsLocationHint")}
+              style={{
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                minWidth: 0,
+              }}
+            >
+              {t("weather.approxIpHint")}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void invoke("open_system_uri", { uri: "ms-settings:privacy-location" }).catch(() => {});
+              }}
+              style={{
+                appearance: "none",
+                border: "none",
+                background: "rgba(251, 191, 36, 0.24)",
+                color: "#fff",
+                fontSize: 8.5,
+                fontWeight: 700,
+                padding: "1.5px 6px",
+                borderRadius: 999,
+                cursor: "pointer",
+                flexShrink: 0,
+                fontFamily: "inherit",
+              }}
+            >
+              {t("weather.enableWindowsLocationBtn")}
+            </button>
+          </div>
         )}
 
         {/* Hero Temp + Icon */}

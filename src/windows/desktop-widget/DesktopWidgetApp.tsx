@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Cpu,
   GripHorizontal,
+  LocateFixed,
   Lock,
   Music2,
   Pause,
@@ -268,6 +269,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   const [audioBands, setAudioBands] = useState<number[]>(ZERO_BANDS);
   const [weather, setWeather] = useState<WeatherStateDto>(EMPTY_WEATHER);
   const [weatherRefreshing, setWeatherRefreshing] = useState(false);
+  const [weatherLocating, setWeatherLocating] = useState(false);
   const [weatherError, setWeatherError] = useState<string | null>(null);
   const [todoItems, setTodoItems] = useState<TodoItem[]>(() =>
     kind === "todo" ? loadTodoItems(widgetId) : []
@@ -653,7 +655,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   };
 
   const handleWeatherRefresh = async () => {
-    if (weatherRefreshing) return;
+    if (weatherRefreshing || weatherLocating) return;
     setWeatherRefreshing(true);
     setWeatherError(null);
     const minSpin = new Promise<void>((resolve) => window.setTimeout(resolve, 480));
@@ -669,6 +671,26 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
       }
     } finally {
       setWeatherRefreshing(false);
+    }
+  };
+
+  const handleWeatherLocate = async () => {
+    if (weatherLocating || weatherRefreshing) return;
+    setWeatherLocating(true);
+    setWeatherError(null);
+    const minSpin = new Promise<void>((resolve) => window.setTimeout(resolve, 450));
+    try {
+      const [res] = await Promise.allSettled([
+        invoke<WeatherStateDto>("detect_weather_location"),
+        minSpin,
+      ]);
+      if (res.status === "fulfilled" && res.value) {
+        setWeather(res.value);
+      } else {
+        setWeatherError(t("widget.weatherRefreshError"));
+      }
+    } finally {
+      setWeatherLocating(false);
     }
   };
 
@@ -1412,17 +1434,30 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 >
                   {weather.available ? weather.city || t("widget.weatherTitle") : t("widget.weatherTitle")}
                 </span>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title={t("widget.weatherRefresh")}
-                  aria-label={t("widget.weatherRefresh")}
-                  disabled={weatherRefreshing}
-                  onClick={() => void handleWeatherRefresh()}
-                  style={{ width: 22, height: 22, flexShrink: 0 }}
-                >
-                  <RefreshCw size={12} className={weatherRefreshing ? "spin-anim" : undefined} />
-                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="shelf-icon-btn"
+                    title={t("widget.weatherLocate")}
+                    aria-label={t("widget.weatherLocate")}
+                    disabled={weatherLocating || weatherRefreshing}
+                    onClick={() => void handleWeatherLocate()}
+                    style={{ width: 22, height: 22, flexShrink: 0 }}
+                  >
+                    <LocateFixed size={11.5} className={weatherLocating ? "spin-anim" : undefined} />
+                  </button>
+                  <button
+                    type="button"
+                    className="shelf-icon-btn"
+                    title={t("widget.weatherRefresh")}
+                    aria-label={t("widget.weatherRefresh")}
+                    disabled={weatherRefreshing || weatherLocating}
+                    onClick={() => void handleWeatherRefresh()}
+                    style={{ width: 22, height: 22, flexShrink: 0 }}
+                  >
+                    <RefreshCw size={12} className={weatherRefreshing ? "spin-anim" : undefined} />
+                  </button>
+                </div>
               </div>
 
               {weather.available ? (

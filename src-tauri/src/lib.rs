@@ -1311,6 +1311,8 @@ pub fn run() {
             commands::system_cmds::get_weather_state,
             commands::system_cmds::refresh_weather,
             commands::system_cmds::detect_weather_location,
+            commands::system_cmds::search_weather_cities,
+            commands::system_cmds::set_weather_coordinates,
             commands::system_cmds::set_weather_city,
             commands::system_cmds::mark_overlay_ready,
             commands::system_cmds::set_backdrop_active,

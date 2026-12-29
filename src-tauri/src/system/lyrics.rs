@@ -91,11 +91,22 @@ fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
     Some(minutes * 60.0 + seconds + frac)
 }
 
+fn parse_lrc_offset_ms(tag: &str) -> Option<f64> {
+    let (key, val) = tag.split_once(':')?;
+    if !key.trim().eq_ignore_ascii_case("offset") {
+        return None;
+    }
+    let ms: f64 = val.trim().parse().ok()?;
+    ms.is_finite().then_some(ms)
+}
+
 /// Parses an LRC string into sorted `LyricLineDto` entries.
 /// Supports `[mm:ss.xx]`, `[mm:ss.xxx]`, multi-timestamp lines (`[00:12.00][01:02.50]Chorus`),
-/// and skips metadata tags (`[ar:]`, `[ti:]`, etc.).
+/// LRC `[offset:N]` tags (milliseconds: positive advances lyrics, negative delays them),
+/// and normalizes non-breaking spaces (`\u{00A0}`) to standard ASCII spaces.
 pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
     let mut lines = Vec::new();
+    let mut offset_ms = 0.0_f64;
 
     for raw_line in lrc.lines() {
         let mut rest = raw_line.trim();
@@ -109,6 +120,11 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
             if let Some(t) = parse_lrc_timestamp(inside) {
                 timestamps.push(t);
                 rest = &rest[close_idx + 1..];
+            } else if let Some(ms) = parse_lrc_offset_ms(inside) {
+                offset_ms = ms;
+                timestamps.clear();
+                rest = "";
+                break;
             } else {
                 // Metadata tag like [ar:Artist] or [ti:Title]
                 timestamps.clear();
@@ -117,7 +133,8 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
             }
         }
 
-        let text = rest.trim();
+        let normalized = rest.replace('\u{00A0}', " ");
+        let text = normalized.trim();
         if timestamps.is_empty() || text.is_empty() {
             continue;
         }
@@ -126,6 +143,14 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
                 time_sec,
                 text: text.to_string(),
             });
+        }
+    }
+
+    if offset_ms != 0.0 {
+        let shift_sec = offset_ms / 1000.0;
+        for line in &mut lines {
+            // Standard LRC spec: +offset displays lyrics earlier (subtract shift), -offset later.
+            line.time_sec = (line.time_sec - shift_sec).max(0.0);
         }
     }
 
@@ -238,5 +263,20 @@ mod tests {
         assert_eq!(parsed[2].text, "Chorus line");
         assert!((parsed[3].time_sec - 62.75).abs() < 1e-6);
         assert_eq!(parsed[3].text, "Chorus line");
+    }
+
+    #[test]
+    fn parse_lrc_applies_offset_and_normalizes_nbsp() {
+        let plus = "[offset:+500]\n[00:00.20]Early\u{00A0}word\n[00:10.00]Next\u{00A0}line";
+        let p = parse_lrc(plus);
+        assert_eq!(p.len(), 2);
+        assert!((p[0].time_sec - 0.0).abs() < 1e-6);
+        assert_eq!(p[0].text, "Early word");
+        assert!((p[1].time_sec - 9.5).abs() < 1e-6);
+        assert_eq!(p[1].text, "Next line");
+
+        let minus = "[offset:-250]\n[00:10.00]Delayed";
+        let m = parse_lrc(minus);
+        assert!((m[0].time_sec - 10.25).abs() < 1e-6);
     }
 }

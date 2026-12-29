@@ -23,3 +23,4 @@ pub mod usb_devices;
 pub mod user_profile;
 pub mod virtual_desktops;
 pub mod weather;
+pub mod weather_geo;

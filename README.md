@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.4.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.4.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.0-x64-setup.exe)
+[![Descargar v2.4.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.4.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.1-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,21 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.4.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.4.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.4.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.4.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.1-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.4.1
+
+| Música · Estética Apple Music sin bordes | Clima · Ubicación exacta (Windows GPS + Selector) |
+| :---: | :---: |
+| ![Música v2.4.1](docs/media/music-apple-lyrics-v241.png) | ![Clima San Buenaventura](docs/media/weather-exact-v241.png) |
+
+- **Música más limpia y sincronizada a 60 FPS:** se eliminó el texto de la fuente de audio (`IN.BITCHORD.DESKT` / `Spotify`), el recuadro de las letras y la barra de proveedores; ahora las letras flotan directamente sobre el **fondo uniforme animado de la carátula**, la carátula creció a **`84×84`** (`124×124` sin letras) con animación de escala play/pausa y pop al cambiar de pista, y un motor `requestAnimationFrame` impulsa el relleno progresivo y el desplazamiento suave a 60 FPS.
+- **Mejor sincronización y cambio automático de proveedor:** soporte de etiqueta LRC `[offset:N]`, normalización de espacios `\u{00A0}` y puntuación inteligente en LRCLIB `/api/search` (evita rips con prefijo de pista o duración distinta). El cambio entre **LRCLIB → NetEase → Lyrics.ovh** es 100% automático y silencioso.
+- **Ubicación exacta para Clima (Windows Location API):** integración nativa de `Windows.Devices.Geolocation.Geolocator` con *reverse geocoding* (`BigDataCloud` → `Nominatim`), aviso con enlace de 1 clic a *Configuración → Privacidad → Ubicación* si está desactivada, y buscador de ciudades con desambiguación (ej. *San Buenaventura · Coahuila, México*), tanto en el Notch como en el widget de escritorio.
 
 ---
 

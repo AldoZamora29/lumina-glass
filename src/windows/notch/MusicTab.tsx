@@ -11,10 +11,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
-import {
-  AppleLyricsPanel,
-  type LyricsProviderId,
-} from "./AppleLyricsPanel";
+import { AppleLyricsPanel } from "./AppleLyricsPanel";
 import type { MediaSessionInfoDto } from "./useNotchLiveActivities";
 import "./notch-live.css";
 import "./notch-music.css";
@@ -101,7 +98,6 @@ export function MusicTab({
   seekHint,
   trackSwapSeq = 0,
   trackSwapDir = 1,
-  sourceSwapSeq = 0,
   audioBands,
   showLyrics = true,
   sessions,
@@ -118,7 +114,6 @@ export function MusicTab({
   const [dragPct, setDragPct] = useState<number | null>(null);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
   const [lyricsOpen, setLyricsOpen] = useState<boolean>(showLyrics !== false);
-  const [lyricsProvider, setLyricsProvider] = useState<LyricsProviderId>("auto");
   const [lyrics, setLyrics] = useState<SyncedLyricsDto | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsError, setLyricsError] = useState(false);
@@ -133,9 +128,10 @@ export function MusicTab({
     media.hasSession && media.title.trim()
       ? `${media.title.trim()}|${media.artist.trim()}|${media.album.trim()}|${Math.round(
           media.durationSec || 0
-        )}|${lyricsProvider}`
+        )}`
       : "";
 
+  // Always queries in "auto" mode: backend seamlessly falls back LRCLIB -> NetEase -> Lyrics.ovh
   useEffect(() => {
     if (!lyricsOpen || !lyricsQueryKey) return;
     if (lastFetchedKeyRef.current === lyricsQueryKey) return;
@@ -147,7 +143,7 @@ export function MusicTab({
       artist: media.artist,
       album: media.album,
       durationSec: media.durationSec,
-      provider: lyricsProvider,
+      provider: "auto",
     })
       .then((res) => {
         if (cancelled) return;
@@ -166,15 +162,7 @@ export function MusicTab({
     return () => {
       cancelled = true;
     };
-  }, [
-    lyricsOpen,
-    lyricsQueryKey,
-    lyricsProvider,
-    media.title,
-    media.artist,
-    media.album,
-    media.durationSec,
-  ]);
+  }, [lyricsOpen, lyricsQueryKey, media.title, media.artist, media.album, media.durationSec]);
 
   useEffect(() => {
     if (!lyricsQueryKey) {
@@ -206,7 +194,7 @@ export function MusicTab({
       thumbTimerRef.current = window.setTimeout(() => {
         thumbTimerRef.current = null;
         setPrevThumb(null);
-      }, 320);
+      }, 360);
     } else {
       setPrevThumb(null);
     }
@@ -280,9 +268,10 @@ export function MusicTab({
   }
 
   const duration = Math.max(0, media.durationSec);
+  const scrubPos = dragPct !== null ? dragPct * duration : null;
   const effectivePos =
-    dragPct !== null
-      ? dragPct * duration
+    scrubPos !== null
+      ? scrubPos
       : Math.min(livePosition, duration || livePosition);
   const progressPct =
     duration > 0 ? Math.max(0, Math.min(100, (effectivePos / duration) * 100)) : 0;
@@ -295,17 +284,13 @@ export function MusicTab({
     return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   };
 
-  const eqHeights = hasLiveFft
-    ? [
-        Math.max(3, Math.round(((normalizedBands[0] + normalizedBands[1]) / 2) * 14)),
-        Math.max(3, Math.round(((normalizedBands[2] + normalizedBands[3]) / 2) * 14)),
-        Math.max(3, Math.round(((normalizedBands[4] + normalizedBands[5]) / 2) * 14)),
-        Math.max(3, Math.round(((normalizedBands[6] + normalizedBands[7]) / 2) * 14)),
-      ]
-    : null;
-
   const renderArtwork = (sizeClass: "lg" | "sm", iconSize: number) => (
-    <div className={`music-art-frame ${sizeClass} ${media.isPlaying ? "playing" : ""}`}>
+    <div
+      key={trackSwapSeq > 0 ? `art-${trackSwapSeq}` : "art"}
+      className={`music-art-frame ${sizeClass} ${media.isPlaying ? "playing" : ""} ${
+        trackSwapSeq > 0 ? "pop" : ""
+      }`}
+    >
       {prevThumb && <img src={prevThumb} alt="" draggable={false} />}
       {validThumb ? (
         <img
@@ -329,31 +314,37 @@ export function MusicTab({
       style={{
         display: "flex",
         alignItems: "flex-end",
-        gap: 3,
-        height: 14,
+        gap: 3.5,
+        height: 15,
         padding: "0 1px",
       }}
     >
       {normalizedBands.map((val, idx) => {
-        const h = hasLiveFft
-          ? Math.max(3, Math.round(3 + val * 11))
-          : media.isPlaying
-          ? 3 + ((idx * 3) % 5)
-          : 2.5;
+        if (hasLiveFft) {
+          const h = Math.max(3, Math.round(3 + val * 12));
+          return (
+            <span
+              key={idx}
+              className="music-wave-bar"
+              style={{
+                height: `${h}px`,
+                opacity: 0.52 + val * 0.48,
+              }}
+            />
+          );
+        }
         return (
           <span
             key={idx}
-            className="fft-bar"
-            style={{
-              flex: 1,
-              height: `${h}px`,
-              borderRadius: 999,
-              background: hasLiveFft
-                ? "linear-gradient(180deg, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0.34) 100%)"
-                : "rgba(255,255,255,0.2)",
-              opacity: hasLiveFft ? 0.55 + val * 0.45 : 0.4,
-              transition: "height 90ms linear, opacity 120ms ease",
-            }}
+            className={`music-wave-bar ${media.isPlaying ? "idle-wave" : "paused"}`}
+            style={
+              media.isPlaying
+                ? {
+                    animationDelay: `${((idx * 140) % 720)}ms`,
+                    animationDuration: `${1.05 + ((idx % 3) * 0.22)}s`,
+                  }
+                : undefined
+            }
           />
         );
       })}
@@ -388,7 +379,7 @@ export function MusicTab({
         </div>
       )}
 
-      {/* Ambient blurred album backdrop */}
+      {/* Uniform animated album-art backdrop covering the entire Music card */}
       {prevThumb && (
         <div
           className="music-ambient-layer"
@@ -398,7 +389,9 @@ export function MusicTab({
       {validThumb && (
         <div
           key={validThumb}
-          className={`music-ambient-layer ${prevThumb ? "media-art-swap" : ""}`}
+          className={`music-ambient-layer ${media.isPlaying ? "playing" : ""} ${
+            prevThumb ? "media-art-swap" : ""
+          }`}
           style={{ backgroundImage: `url("${validThumb}")` }}
         />
       )}
@@ -408,167 +401,50 @@ export function MusicTab({
         {/* Player column */}
         <div className={`music-player-col ${lyricsOpen ? "lyrics-open" : ""}`}>
           {lyricsOpen ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-              {renderArtwork("sm", 20)}
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 4,
-                  }}
-                >
-                  <span
-                    key={sourceSwapSeq}
-                    className={`music-source-pill ${sourceSwapSeq > 0 ? "media-source-pop" : ""}`}
-                  >
-                    {media.sourceApp || t("music.mediaFallback")}
-                  </span>
-                  <button
-                    type="button"
-                    className="music-lyrics-toggle active"
-                    title={t("music.hideLyrics")}
-                    aria-label={t("music.hideLyrics")}
-                    aria-pressed={lyricsOpen}
-                    onClick={() => setLyricsOpen(false)}
-                    style={{ padding: "2px 6px" }}
-                  >
-                    <AlignLeft size={10.5} />
-                  </button>
+            <div className="music-hero-row">
+              {renderArtwork("sm", 26)}
+              <div
+                key={trackSwapSeq}
+                className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
+                style={{ minWidth: 0, flex: 1, ["--swap-dir" as string]: trackSwapDir }}
+              >
+                <div className="music-track-title" title={media.title}>
+                  {media.title || t("music.unknownTrack")}
                 </div>
-                <div
-                  key={trackSwapSeq}
-                  className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
-                  style={{ minWidth: 0, marginTop: 4, ["--swap-dir" as string]: trackSwapDir }}
-                >
-                  <div
-                    title={media.title}
-                    style={{
-                      fontSize: 12.2,
-                      fontWeight: 700,
-                      color: "rgba(255, 255, 255, 0.96)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {media.title || t("music.unknownTrack")}
-                  </div>
-                  <div
-                    title={media.artist}
-                    style={{
-                      fontSize: 10.6,
-                      color: "rgba(255, 255, 255, 0.68)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {media.artist || media.album || t("music.unknownArtist")}
-                  </div>
+                <div className="music-track-artist" title={media.artist}>
+                  {media.artist || media.album || t("music.unknownArtist")}
                 </div>
               </div>
             </div>
           ) : (
-            renderArtwork("lg", 32)
+            renderArtwork("lg", 38)
           )}
 
-          {/* Controls stack */}
+          {/* Visualizer, scrubber & transport */}
           <div
             style={{
               flex: 1,
               minWidth: 0,
               display: "flex",
               flexDirection: "column",
-              justifyContent: lyricsOpen ? "flex-end" : "space-between",
+              justifyContent: lyricsOpen ? "flex-end" : "center",
               height: lyricsOpen ? undefined : "100%",
-              gap: lyricsOpen ? 7 : 6,
+              gap: lyricsOpen ? 7 : 10,
             }}
           >
             {!lyricsOpen && (
-              <>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                  }}
-                >
-                  <span
-                    key={sourceSwapSeq}
-                    className={`music-source-pill ${sourceSwapSeq > 0 ? "media-source-pop" : ""}`}
-                  >
-                    {media.sourceApp || t("music.mediaFallback")}
-                  </span>
-
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <button
-                      type="button"
-                      className="music-lyrics-toggle"
-                      title={t("music.showLyricsTooltip")}
-                      aria-label={t("music.lyricsAria")}
-                      aria-pressed={lyricsOpen}
-                      onClick={() => setLyricsOpen(true)}
-                    >
-                      <AlignLeft size={10.5} />
-                      {t("music.lyrics")}
-                    </button>
-                    <div className={`eq-bars ${media.isPlaying ? "" : "paused"}`}>
-                      {(eqHeights ?? [null, null, null, null]).map((h, i) => (
-                        <span
-                          key={i}
-                          className="eq-bar"
-                          style={
-                            h !== null
-                              ? {
-                                  height: `${h}px`,
-                                  animation: "none",
-                                  transition: "height 80ms linear",
-                                }
-                              : undefined
-                          }
-                        />
-                      ))}
-                    </div>
-                  </div>
+              <div
+                key={trackSwapSeq}
+                className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
+                style={{ minWidth: 0, ["--swap-dir" as string]: trackSwapDir }}
+              >
+                <div className="music-track-title lg" title={media.title}>
+                  {media.title || t("music.unknownTrack")}
                 </div>
-
-                <div
-                  key={trackSwapSeq}
-                  className={trackSwapSeq > 0 ? "media-track-swap" : undefined}
-                  style={{ minWidth: 0, ["--swap-dir" as string]: trackSwapDir }}
-                >
-                  <div
-                    title={media.title}
-                    style={{
-                      fontSize: 15,
-                      fontWeight: 720,
-                      letterSpacing: "-0.015em",
-                      color: "rgba(255, 255, 255, 0.98)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    {media.title || t("music.unknownTrack")}
-                  </div>
-                  <div
-                    title={media.artist}
-                    style={{
-                      fontSize: 11.8,
-                      color: "rgba(255, 255, 255, 0.7)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      marginTop: 1,
-                    }}
-                  >
-                    {media.artist || media.album || t("music.unknownArtist")}
-                  </div>
+                <div className="music-track-artist lg" title={media.artist}>
+                  {media.artist || media.album || t("music.unknownArtist")}
                 </div>
-              </>
+              </div>
             )}
 
             {fftStrip}
@@ -672,7 +548,7 @@ export function MusicTab({
                   justifyContent: "space-between",
                   alignItems: "center",
                   fontSize: 9.8,
-                  color: seekHint ? "#fbbf24" : "rgba(255, 255, 255, 0.56)",
+                  color: seekHint ? "#fbbf24" : "rgba(255, 255, 255, 0.6)",
                 }}
               >
                 {seekHint ? (
@@ -699,15 +575,8 @@ export function MusicTab({
               </div>
             </div>
 
-            {/* Transport controls */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: lyricsOpen ? 12 : 16,
-              }}
-            >
+            {/* Transport controls + sleek lyrics toggle icon */}
+            <div className="music-transport-row">
               <button
                 type="button"
                 className="media-btn"
@@ -720,14 +589,14 @@ export function MusicTab({
               <button
                 type="button"
                 className="media-play-btn"
-                style={lyricsOpen ? { width: 34, height: 34 } : { width: 38, height: 38 }}
+                style={lyricsOpen ? { width: 35, height: 35 } : { width: 40, height: 40 }}
                 onClick={onPlayPause}
                 title={media.isPlaying ? t("music.pause") : t("music.play")}
               >
                 {media.isPlaying ? (
-                  <Pause size={lyricsOpen ? 15 : 17} fill="currentColor" />
+                  <Pause size={lyricsOpen ? 15 : 18} fill="currentColor" />
                 ) : (
-                  <Play size={lyricsOpen ? 15 : 17} fill="currentColor" style={{ marginLeft: 2 }} />
+                  <Play size={lyricsOpen ? 15 : 18} fill="currentColor" style={{ marginLeft: 2 }} />
                 )}
               </button>
               <button
@@ -739,25 +608,31 @@ export function MusicTab({
               >
                 <SkipForward size={lyricsOpen ? 14 : 16} fill="currentColor" />
               </button>
+
+              <button
+                type="button"
+                className={`music-lyrics-icon-btn ${lyricsOpen ? "active" : ""}`}
+                title={lyricsOpen ? t("music.hideLyrics") : t("music.showLyricsTooltip")}
+                aria-label={lyricsOpen ? t("music.hideLyrics") : t("music.lyricsAria")}
+                aria-pressed={lyricsOpen}
+                onClick={() => setLyricsOpen((v) => !v)}
+              >
+                <AlignLeft size={13} />
+              </button>
             </div>
           </div>
         </div>
 
-        {/* Right panel: Apple Music-style synced lyrics */}
+        {/* Right panel: Borderless 60fps Apple Music synced lyrics over uniform artwork canvas */}
         {lyricsOpen && (
           <AppleLyricsPanel
             lang={lang}
             lyrics={lyrics}
             loading={lyricsLoading}
             error={lyricsError}
-            livePosition={effectivePos}
+            media={media}
+            scrubPos={scrubPos}
             canSeek={media.canSeek}
-            provider={lyricsProvider}
-            onProviderChange={(next) => {
-              if (next === lyricsProvider) return;
-              lastFetchedKeyRef.current = "";
-              setLyricsProvider(next);
-            }}
             onSeek={onSeek}
             onUnsupportedSeek={onUnsupportedSeek}
           />

@@ -323,6 +323,124 @@ fn parse_lrclib_entry(entry: &serde_json::Value, track_key: &str) -> Option<Sync
     None
 }
 
+fn has_track_number_prefix(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    let digit_count = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_count == 0 || digit_count > 3 {
+        return false;
+    }
+    let rest = trimmed[digit_count..].trim_start();
+    rest.starts_with('-') || rest.starts_with('.')
+}
+
+/// Scores all LRCLIB search candidates to pick the best synced match by title,
+/// artist, album, duration proximity, and avoiding track-number-prefixed rips.
+pub fn pick_best_lrclib_entry<'a>(
+    items: &'a [serde_json::Value],
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_sec: f64,
+) -> Option<&'a serde_json::Value> {
+    let target_title = norm_ascii_words(title);
+    let target_artist = norm_ascii_words(artist);
+    let target_album = norm_ascii_words(album);
+
+    let mut best: Option<(i32, &'a serde_json::Value)> = None;
+
+    for item in items {
+        let raw_track = item
+            .get("trackName")
+            .or_else(|| item.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let raw_artist = item
+            .get("artistName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let raw_album = item
+            .get("albumName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        let has_synced = item
+            .get("syncedLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_plain = item
+            .get("plainLyrics")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_synced && !has_plain {
+            continue;
+        }
+
+        let norm_track = norm_ascii_words(raw_track);
+        let norm_artist = norm_ascii_words(raw_artist);
+        let norm_album = norm_ascii_words(raw_album);
+
+        let mut score = 0i32;
+        if has_synced {
+            score += 35;
+        }
+        if !target_title.is_empty() {
+            if norm_track == target_title {
+                score += 65;
+            } else if !norm_track.is_empty()
+                && (norm_track.contains(&target_title) || target_title.contains(&norm_track))
+            {
+                score += 30;
+            }
+        }
+        if has_track_number_prefix(raw_track) {
+            score -= 25;
+        }
+        if !target_artist.is_empty() {
+            if norm_artist == target_artist {
+                score += 45;
+            } else if !norm_artist.is_empty()
+                && (norm_artist.contains(&target_artist) || target_artist.contains(&norm_artist))
+            {
+                score += 28;
+            } else if target_artist
+                .split_whitespace()
+                .any(|w| w.len() >= 3 && norm_artist.contains(w))
+            {
+                score += 12;
+            }
+        }
+        if !target_album.is_empty()
+            && !norm_album.is_empty()
+            && (norm_album == target_album || norm_album.contains(&target_album))
+        {
+            score += 12;
+        }
+        if duration_sec.is_finite() && duration_sec > 5.0 {
+            if let Some(dur) = item.get("duration").and_then(|v| v.as_f64()) {
+                let diff = (dur - duration_sec).abs();
+                if diff <= 1.5 {
+                    score += 45;
+                } else if diff <= 3.5 {
+                    score += 28;
+                } else if diff <= 7.0 {
+                    score += 10;
+                } else if diff > 15.0 {
+                    score -= 25;
+                }
+            }
+        }
+
+        match best {
+            Some((best_score, _)) if score <= best_score => {}
+            _ => best = Some((score, item)),
+        }
+    }
+
+    best.map(|(_, entry)| entry)
+}
+
 fn query_lrclib_pair(
     title: &str,
     artist: &str,
@@ -355,15 +473,10 @@ fn query_lrclib_pair(
         let search_path = format!("/api/search?q={}", url_encode(&search_q));
         if let Some(body) = winhttp_get_https_with_headers("lrclib.net", &search_path, &[]) {
             if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&body) {
-                for item in &items {
-                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
-                        if parsed.synced {
-                            return Some(parsed);
-                        }
-                    }
-                }
-                for item in &items {
-                    if let Some(parsed) = parse_lrclib_entry(item, track_key) {
+                if let Some(best_item) =
+                    pick_best_lrclib_entry(&items, title, artist, album, duration_sec)
+                {
+                    if let Some(parsed) = parse_lrclib_entry(best_item, track_key) {
                         return Some(parsed);
                     }
                 }
@@ -724,5 +837,44 @@ mod tests {
         assert_eq!(LyricsProvider::from_str_opt(Some("netease")), LyricsProvider::Netease);
         assert_eq!(LyricsProvider::from_str_opt(Some("lyrics.ovh")), LyricsProvider::LyricsOvh);
         assert_eq!(LyricsProvider::from_str_opt(Some("unknown")), LyricsProvider::Auto);
+    }
+
+    #[test]
+    fn ranks_lrclib_entries_to_avoid_track_number_rips_and_duration_mismatch() {
+        let items: Vec<serde_json::Value> = serde_json::from_str(r#"[
+            {
+                "id": 1,
+                "trackName": "03 - Sade - I Couldn't Love You More",
+                "artistName": "Sade",
+                "albumName": "Love Deluxe",
+                "duration": 229.358,
+                "syncedLyrics": "[00:00.07] Bad rip"
+            },
+            {
+                "id": 2,
+                "trackName": "I Couldn't Love You More",
+                "artistName": "Sade",
+                "albumName": "Love Deluxe",
+                "duration": 227.2,
+                "syncedLyrics": "[00:07.65] Exact match"
+            },
+            {
+                "id": 3,
+                "trackName": "I Couldn't Love You More",
+                "artistName": "Sade",
+                "albumName": "Live",
+                "duration": 265.0,
+                "syncedLyrics": "[00:15.00] Live version"
+            }
+        ]"#).expect("valid test json");
+        let picked = pick_best_lrclib_entry(
+            &items,
+            "I Couldn't Love You More",
+            "Sade",
+            "Love Deluxe",
+            227.0,
+        )
+        .expect("should pick best entry");
+        assert_eq!(picked.get("id").and_then(|v| v.as_u64()), Some(2));
     }
 }

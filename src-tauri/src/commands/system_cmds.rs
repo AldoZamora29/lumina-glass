@@ -201,6 +201,30 @@ pub async fn detect_weather_location(state: State<'_, AppState>) -> Result<Weath
 }
 
 #[tauri::command]
+pub async fn search_weather_cities(
+    query: String,
+) -> Result<Vec<crate::system::weather_geo::WeatherCityOptionDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::system::weather_geo::search_weather_cities(&query)
+    })
+    .await
+    .map_err(|e| format!("Weather city search task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn set_weather_coordinates(
+    lat: f64,
+    lon: f64,
+    city: String,
+    state: State<'_, AppState>,
+) -> Result<WeatherStateDto, String> {
+    let weather = Arc::clone(&state.weather);
+    tauri::async_runtime::spawn_blocking(move || weather.set_coordinates(lat, lon, &city))
+        .await
+        .map_err(|e| format!("Weather coordinates task failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn set_weather_city(
     query: String,
     state: State<'_, AppState>,

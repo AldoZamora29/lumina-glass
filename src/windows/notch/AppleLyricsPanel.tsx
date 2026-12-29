@@ -1,18 +1,10 @@
 import { Loader2 } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
-import type { LyricLineDto, SyncedLyricsDto } from "./MusicTab";
+import type { LyricLineDto, MediaState, SyncedLyricsDto } from "./MusicTab";
+import { computeLivePosition } from "./types";
 import "./notch-music.css";
-
-export type LyricsProviderId = "auto" | "lrclib" | "netease" | "lyrics.ovh";
-
-export const LYRICS_PROVIDERS: ReadonlyArray<{ id: LyricsProviderId; labelKey?: string; label: string; title?: string }> = [
-  { id: "auto", label: "Auto", title: "Auto (LRCLIB → NetEase → Lyrics.ovh)" },
-  { id: "lrclib", label: "LRCLIB", title: "LRCLIB" },
-  { id: "netease", label: "NetEase", title: "NetEase Cloud Music" },
-  { id: "lyrics.ovh", label: "OVH", title: "Lyrics.ovh" },
-];
 
 export interface AppleLyricsLineState {
   activeIdx: number;
@@ -32,13 +24,14 @@ export function computeAppleLyricsLineState(
     return { activeIdx: -1, lineProgress: 0, interlude: false };
   }
   const pos = Number.isFinite(livePosition) ? Math.max(0, livePosition) : 0;
-  if (pos + 0.14 < lines[0].timeSec) {
+  // Slight perceptual lead (+0.08s) so words illuminate right as vocals arrive
+  if (pos + 0.08 < lines[0].timeSec) {
     return { activeIdx: -1, lineProgress: 0, interlude: lines[0].timeSec >= 2.5 };
   }
 
   let activeIdx = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (pos + 0.14 >= lines[i].timeSec) {
+    if (pos + 0.08 >= lines[i].timeSec) {
       activeIdx = i;
     } else {
       break;
@@ -55,19 +48,6 @@ export function computeAppleLyricsLineState(
   return { activeIdx, lineProgress, interlude };
 }
 
-function formatProviderLabel(id: string | null | undefined): string {
-  switch ((id || "").toLowerCase()) {
-    case "lrclib":
-      return "LRCLIB";
-    case "netease":
-      return "NetEase";
-    case "lyrics.ovh":
-      return "Lyrics.ovh";
-    default:
-      return id || "";
-  }
-}
-
 function formatDuration(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
   const m = Math.floor(safe / 60);
@@ -80,10 +60,9 @@ export interface AppleLyricsPanelProps {
   lyrics: SyncedLyricsDto | null;
   loading: boolean;
   error: boolean;
-  livePosition: number;
+  media: MediaState;
+  scrubPos: number | null;
   canSeek: boolean;
-  provider: LyricsProviderId;
-  onProviderChange: (next: LyricsProviderId) => void;
   onSeek: (sec: number) => void;
   onUnsupportedSeek?: () => void;
 }
@@ -93,87 +72,148 @@ export function AppleLyricsPanel({
   lyrics,
   loading,
   error,
-  livePosition,
+  media,
+  scrubPos,
   canSeek,
-  provider,
-  onProviderChange,
   onSeek,
   onUnsupportedSeek,
 }: AppleLyricsPanelProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const activeElRef = useRef<HTMLButtonElement | null>(null);
+  const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const activeFillRef = useRef<HTMLSpanElement | null>(null);
   const userScrollUntilRef = useRef(0);
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+  const scrubPosRef = useRef(scrubPos);
+  scrubPosRef.current = scrubPos;
+  const lyricsRef = useRef(lyrics);
+  lyricsRef.current = lyrics;
+  const scrollTargetRef = useRef<number | null>(null);
+  const scrollFloatRef = useRef<number>(0);
 
-  const lineState = useMemo(() => {
-    if (!lyrics?.synced || !lyrics.lines.length) {
-      return { activeIdx: -1, lineProgress: 0, interlude: false };
-    }
-    return computeAppleLyricsLineState(lyrics.lines, livePosition);
-  }, [lyrics, livePosition]);
+  const [displayState, setDisplayState] = useState<{
+    activeIdx: number;
+    interlude: boolean;
+  }>({ activeIdx: -1, interlude: false });
+  const displayStateRef = useRef(displayState);
+  displayStateRef.current = displayState;
 
+  // Reset refs when track lyrics change
   useEffect(() => {
-    if (!lyrics?.synced || lineState.activeIdx < 0) return;
-    if (performance.now() < userScrollUntilRef.current) return;
-    const container = scrollRef.current;
-    const activeEl = activeElRef.current;
-    if (!container || !activeEl) return;
-    // Apple Music centers the active line around 36% from top for strong lookahead
-    const targetTop =
-      activeEl.offsetTop - container.clientHeight * 0.36 + activeEl.offsetHeight / 2;
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-  }, [lyrics?.synced, lineState.activeIdx]);
+    lineRefs.current = [];
+    scrollTargetRef.current = null;
+    if (lyrics?.synced && lyrics.lines.length > 0) {
+      const pos = scrubPosRef.current ?? computeLivePosition(mediaRef.current, Date.now());
+      const st = computeAppleLyricsLineState(lyrics.lines, pos);
+      const next = { activeIdx: st.activeIdx, interlude: st.interlude };
+      displayStateRef.current = next;
+      setDisplayState(next);
+      if (scrollRef.current) {
+        scrollFloatRef.current = scrollRef.current.scrollTop;
+      }
+    } else {
+      const empty = { activeIdx: -1, interlude: false };
+      displayStateRef.current = empty;
+      setDisplayState(empty);
+    }
+  }, [lyrics]);
+
+  // 60fps rAF sync engine: drives horizontal word fill + damped Apple Music scroll directly in DOM
+  useEffect(() => {
+    if (!lyrics?.synced || lyrics.lines.length === 0) return;
+
+    let rafId = 0;
+    let lastMs = performance.now();
+    let disposed = false;
+
+    const tick = (nowMs: number) => {
+      if (disposed) return;
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
+      lastMs = nowMs;
+
+      const curLyrics = lyricsRef.current;
+      if (!curLyrics?.synced || curLyrics.lines.length === 0) return;
+
+      const pos =
+        scrubPosRef.current !== null
+          ? scrubPosRef.current
+          : computeLivePosition(mediaRef.current, Date.now());
+      const st = computeAppleLyricsLineState(curLyrics.lines, pos);
+
+      // Only trigger React re-render when the active line or interlude state changes
+      if (
+        st.activeIdx !== displayStateRef.current.activeIdx ||
+        st.interlude !== displayStateRef.current.interlude
+      ) {
+        const next = { activeIdx: st.activeIdx, interlude: st.interlude };
+        displayStateRef.current = next;
+        setDisplayState(next);
+      }
+
+      // Direct 60fps DOM update for progressive horizontal fill on active line
+      if (activeFillRef.current) {
+        const pct = Math.min(100, Math.max(0, st.lineProgress * 100));
+        activeFillRef.current.style.setProperty("--line-fill", `${pct.toFixed(2)}%`);
+      }
+
+      // Critically-damped exponential scroll glide toward ~38% viewport height
+      let scrolling = false;
+      const container = scrollRef.current;
+      if (container && st.activeIdx >= 0 && nowMs >= userScrollUntilRef.current) {
+        const el = lineRefs.current[st.activeIdx];
+        if (el) {
+          const target = Math.max(
+            0,
+            Math.min(
+              container.scrollHeight - container.clientHeight,
+              el.offsetTop - container.clientHeight * 0.38 + el.offsetHeight / 2
+            )
+          );
+          if (scrollTargetRef.current === null) {
+            scrollFloatRef.current = container.scrollTop;
+          }
+          scrollTargetRef.current = target;
+          const diff = target - scrollFloatRef.current;
+          if (Math.abs(diff) > 0.4) {
+            scrollFloatRef.current += diff * (1 - Math.exp(-8.5 * dt));
+            container.scrollTop = scrollFloatRef.current;
+            scrolling = true;
+          } else {
+            scrollFloatRef.current = target;
+            container.scrollTop = target;
+          }
+        }
+      }
+
+      if (mediaRef.current.isPlaying || scrubPosRef.current !== null || scrolling) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      disposed = true;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+    };
+  }, [
+    lyrics,
+    media.isPlaying,
+    media.anchorPositionSec,
+    media.anchorUpdatedUnixMs,
+    media.playbackRate,
+    scrubPos,
+  ]);
 
   const handleWheel = () => {
     userScrollUntilRef.current = performance.now() + 3500;
+    if (scrollRef.current) {
+      scrollFloatRef.current = scrollRef.current.scrollTop;
+    }
   };
-
-  const nextProviderId: LyricsProviderId =
-    provider === "auto"
-      ? "netease"
-      : provider === "lrclib"
-      ? "netease"
-      : provider === "netease"
-      ? "lyrics.ovh"
-      : "lrclib";
-
-  const activeProviderBadge = lyrics?.found
-    ? formatProviderLabel(lyrics.provider)
-    : "";
 
   return (
     <div className="apple-lyrics-panel" data-wheel-capture="true">
-      <div className="apple-lyrics-header">
-        <div
-          className="apple-provider-pills"
-          role="tablist"
-          aria-label={t("music.providerLabel")}
-        >
-          {LYRICS_PROVIDERS.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              role="tab"
-              aria-selected={provider === p.id}
-              title={p.title || p.label}
-              className={`apple-provider-pill ${provider === p.id ? "active" : ""}`}
-              onClick={() => onProviderChange(p.id)}
-            >
-              {p.id === "auto" ? t("music.providerAuto") : p.label}
-            </button>
-          ))}
-        </div>
-
-        {activeProviderBadge && provider === "auto" && (
-          <span
-            className={`apple-provider-badge ${lyrics?.synced ? "synced" : ""}`}
-            title={t("music.lyricsSourceBadge", { provider: activeProviderBadge })}
-          >
-            {lyrics?.synced ? activeProviderBadge : t("music.lyricsPlain")}
-          </span>
-        )}
-      </div>
-
       <div
         ref={scrollRef}
         className="apple-lyrics-scroll"
@@ -182,12 +222,12 @@ export function AppleLyricsPanel({
       >
         {loading ? (
           <div className="apple-lyrics-state">
-            <Loader2 size={14} className="spin-anim" />
+            <Loader2 size={16} className="spin-anim" />
             <span>{t("music.lyricsLoading")}</span>
           </div>
         ) : lyrics?.synced && lyrics.lines.length > 0 ? (
           <>
-            {lineState.interlude && lineState.activeIdx < 0 && (
+            {displayState.interlude && displayState.activeIdx < 0 && (
               <div className="apple-interlude-dots" aria-hidden="true">
                 <span className="apple-interlude-dot" />
                 <span className="apple-interlude-dot" />
@@ -195,11 +235,11 @@ export function AppleLyricsPanel({
               </div>
             )}
             {lyrics.lines.map((line, idx) => {
-              const isActive = idx === lineState.activeIdx;
-              const isPast = lineState.activeIdx >= 0 && idx < lineState.activeIdx;
+              const isActive = idx === displayState.activeIdx;
+              const isPast = displayState.activeIdx >= 0 && idx < displayState.activeIdx;
               const dist =
-                lineState.activeIdx >= 0
-                  ? Math.abs(idx - lineState.activeIdx)
+                displayState.activeIdx >= 0
+                  ? Math.abs(idx - displayState.activeIdx)
                   : idx;
               const stateCls = isActive
                 ? "active"
@@ -212,14 +252,13 @@ export function AppleLyricsPanel({
                 : dist === 2
                 ? "dist-2"
                 : "dist-far";
-              const fillPct = isActive
-                ? Math.round(Math.min(100, Math.max(4, lineState.lineProgress * 100)))
-                : 100;
 
               return (
                 <button
                   key={`${line.timeSec}-${idx}`}
-                  ref={isActive ? activeElRef : undefined}
+                  ref={(el) => {
+                    lineRefs.current[idx] = el;
+                  }}
                   type="button"
                   className={`apple-lyric-line ${stateCls}`}
                   onClick={() => {
@@ -239,8 +278,8 @@ export function AppleLyricsPanel({
                 >
                   {isActive ? (
                     <span
+                      ref={activeFillRef}
                       className="apple-lyric-text-fill"
-                      style={{ ["--line-fill" as string]: `${fillPct}%` }}
                     >
                       {line.text || "♪"}
                     </span>
@@ -250,19 +289,15 @@ export function AppleLyricsPanel({
                 </button>
               );
             })}
+            {displayState.interlude && displayState.activeIdx >= 0 && (
+              <div className="apple-interlude-dots" aria-hidden="true" style={{ display: "none" }} />
+            )}
           </>
         ) : lyrics?.plainText ? (
           <div className="apple-lyrics-plain">{lyrics.plainText}</div>
         ) : (
           <div className="apple-lyrics-state">
             <span>{error ? t("music.lyricsError") : t("music.lyricsEmpty")}</span>
-            <button
-              type="button"
-              className="apple-lyrics-retry-btn"
-              onClick={() => onProviderChange(nextProviderId)}
-            >
-              {t("music.tryAnotherProvider")} ({formatProviderLabel(nextProviderId)})
-            </button>
           </div>
         )}
       </div>

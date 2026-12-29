@@ -1,6 +1,6 @@
 [package]
 name = "lumina-glass"
-version = "2.4.0"
+version = "2.4.1"
 description = "Lumina Glass — Liquid Glass Notch & Right-Edge Control HUD for Windows"
 authors = ["Lumina Glass"]
 license = "GPL-3.0-only"
@@ -23,6 +23,7 @@ windows = { version = "0.58", features = [
     "implement",
     "ApplicationModel",
     "Devices_Enumeration",
+    "Devices_Geolocation",
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
