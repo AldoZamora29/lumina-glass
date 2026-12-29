@@ -1,4 +1,4 @@
-# Lumina Glass v2.0.1
+# Lumina Glass
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música).
 
