@@ -38,6 +38,9 @@ jobs:
       - name: Typecheck TypeScript
         run: npx tsc --noEmit
 
+      - name: Run frontend unit tests
+        run: npm test
+
       - name: Build frontend bundle
         run: npm run build
 

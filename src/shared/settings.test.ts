@@ -1,0 +1,47 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { applyAccentColor, DEFAULT_APP_SETTINGS } from "./settings";
+
+const originalDocument = globalThis.document;
+
+afterEach(() => {
+  if (originalDocument === undefined) {
+    delete (globalThis as { document?: Document }).document;
+  } else {
+    globalThis.document = originalDocument;
+  }
+});
+
+describe("AppSettings defaults & accent color", () => {
+  it("exposes valid defaults without deprecated captureMode", () => {
+    expect(DEFAULT_APP_SETTINGS.autoCheckUpdates).toBe(true);
+    expect(DEFAULT_APP_SETTINGS.accentColor).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(DEFAULT_APP_SETTINGS.edgeBandTop).toBeLessThan(DEFAULT_APP_SETTINGS.edgeBandBottom);
+    expect(["island", "notch"]).toContain(DEFAULT_APP_SETTINGS.notchVisualStyle);
+    expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.notchDisplayMode);
+    expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.dockDisplayMode);
+    expect(["floating", "notch", "full-width"]).toContain(DEFAULT_APP_SETTINGS.dockVisualStyle);
+    expect("captureMode" in DEFAULT_APP_SETTINGS).toBe(false);
+  });
+
+  it("applies valid hex accent colors and falls back on invalid values", () => {
+    const props: Record<string, string> = {};
+    globalThis.document = {
+      documentElement: {
+        style: {
+          setProperty: (k: string, v: string) => {
+            props[k] = v;
+          },
+        },
+      },
+    } as unknown as Document;
+
+    applyAccentColor("#ff6600");
+    expect(props["--accent"]).toBe("#ff6600");
+    expect(props["--accent-soft"]).toBe("rgba(255, 102, 0, 0.18)");
+    expect(props["--accent-border"]).toBe("rgba(255, 102, 0, 0.45)");
+    expect(props["--accent-glow"]).toBe("rgba(255, 102, 0, 0.36)");
+
+    applyAccentColor("invalid-color");
+    expect(props["--accent"]).toBe(DEFAULT_APP_SETTINGS.accentColor);
+  });
+});

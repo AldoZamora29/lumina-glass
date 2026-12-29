@@ -129,7 +129,7 @@ export function hexToRgb01(hex: string): [number, number, number] {
 
 export const OPTICS_STORAGE_KEY = "lumina-glass-optics-v1";
 
-function sanitizeOptics(parsed?: Partial<GlassOptics> | null): GlassOptics {
+export function sanitizeOptics(parsed?: Partial<GlassOptics> | null): GlassOptics {
   if (!parsed || typeof parsed !== "object") return { ...DEFAULT_OPTICS };
   return {
     blur:

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/global.css";
@@ -22,6 +23,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryStat
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[Lumina ErrorBoundary]", error, info);
+    void invoke("log_frontend_error", {
+      source: "ErrorBoundary",
+      message: `${error?.message || "Unknown"} | ${info.componentStack?.slice(0, 300) ?? ""}`,
+    }).catch(() => {});
   }
 
   render() {

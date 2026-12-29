@@ -29,6 +29,10 @@ use system::file_shelf::{
     ShelfFileInfo,
 };
 use system::lan_drop::{LanDropServer, LanDropSessionDto};
+use system::logger::{
+    default_export_dir, get_logs_dir, init_logger, log_error, log_info, log_warn,
+    open_logs_folder as open_logs_folder_impl, write_diagnostic_report,
+};
 use system::lyrics::{LyricsCache, SyncedLyricsDto};
 use system::media_smtc::{MediaController, MediaState};
 use system::metrics::{MetricsController, SystemMetrics};
@@ -2011,6 +2015,7 @@ fn restore_windows_taskbar(app: tauri::AppHandle, state: State<AppState>) -> Res
 }
 
 fn perform_graceful_shutdown(app: &tauri::AppHandle, state: &AppState) {
+    log_info("lifecycle", "Graceful shutdown executed");
     cloak_and_hide_all_windows(app);
     state.lan_drop.stop();
     state.top_appbar.shutdown();
@@ -2047,7 +2052,23 @@ async fn check_for_updates(
     let updater = Arc::clone(&state.updater);
     let result = tauri::async_runtime::spawn_blocking(move || updater.check_for_updates())
         .await
-        .map_err(|e| format!("Tarea de búsqueda de actualizaciones falló: {e}"))??;
+        .map_err(|e| format!("Tarea de búsqueda de actualizaciones falló: {e}"))?;
+    let result = match result {
+        Ok(res) => {
+            log_info(
+                "updater",
+                &format!(
+                    "Checked updates: current={} latest={} available={} source={}",
+                    res.current_version, res.latest_version, res.update_available, res.source
+                ),
+            );
+            res
+        }
+        Err(err) => {
+            log_warn("updater", &format!("Update check failed: {err}"));
+            return Err(err);
+        }
+    };
     let _ = app.emit("updater:status", &result);
     Ok(result)
 }
@@ -2057,15 +2078,20 @@ async fn download_and_install_update(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    log_info("updater", "Starting update download");
     let updater = Arc::clone(&state.updater);
     let app_prog = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let dl_res = tauri::async_runtime::spawn_blocking(move || {
         updater.download_update(|prog| {
             let _ = app_prog.emit("updater:progress", &prog);
         })
     })
     .await
-    .map_err(|e| format!("Tarea de descarga falló: {e}"))??;
+    .map_err(|e| format!("Tarea de descarga falló: {e}"))?;
+    if let Err(err) = dl_res {
+        log_error("updater", &format!("Update download failed: {err}"));
+        return Err(err);
+    }
 
     let _ = app.emit(
         "updater:progress",
@@ -2079,7 +2105,11 @@ async fn download_and_install_update(
     );
 
     perform_graceful_shutdown(&app, &state);
-    state.updater.launch_downloaded_installer()?;
+    if let Err(err) = state.updater.launch_downloaded_installer() {
+        log_error("updater", &format!("Failed launching installer: {err}"));
+        return Err(err);
+    }
+    log_info("updater", "Installer launched; exiting Lumina Glass");
     std::thread::sleep(Duration::from_millis(120));
     app.exit(0);
     Ok(())
@@ -2088,6 +2118,65 @@ async fn download_and_install_update(
 #[tauri::command]
 fn open_release_page(url: String) -> Result<(), String> {
     open_updater_release_page(&url)
+}
+
+#[tauri::command]
+fn log_frontend_error(source: String, message: String) {
+    log_error(&format!("ui:{source}"), &message);
+}
+
+#[tauri::command]
+fn open_logs_folder() -> Result<(), String> {
+    open_logs_folder_impl()
+}
+
+#[tauri::command]
+fn export_diagnostic_report(state: State<'_, AppState>) -> Result<String, String> {
+    let diag = state.backdrop.diagnostics();
+    let monitors = list_monitors_impl();
+    let s = state.settings.get();
+    let summary = format!(
+        "Backend DXGI: {}\nGPU Adapter: {}\nPrimary Resolution: {}x{}\nActive Regions: {}\nMonitors ({}):\n{}\nSettings Snapshot:\n  powerSaverMode={}\n  notchDisplayMode={}\n  dockDisplayMode={}\n  dockVisualStyle={}\n  musicReactiveGlass={}\n  autoCheckUpdates={}\n  spotlightEnabled={}",
+        diag.backend,
+        diag.adapter_name,
+        diag.monitor_width,
+        diag.monitor_height,
+        diag.active_regions,
+        monitors.len(),
+        monitors
+            .iter()
+            .map(|m| format!(
+                "  - [{}] {} ({}x{} @ {},{} scale={:.2}{})",
+                m.index,
+                m.label,
+                m.w,
+                m.h,
+                m.x,
+                m.y,
+                m.scale,
+                if m.is_primary { " primary" } else { "" }
+            ))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        s.power_saver_mode,
+        s.notch_display_mode,
+        s.dock_display_mode,
+        s.dock_visual_style,
+        s.music_reactive_glass,
+        s.auto_check_updates,
+        s.spotlight_enabled,
+    );
+    let logs_dir = get_logs_dir();
+    let out_path = write_diagnostic_report(
+        &default_export_dir(),
+        &summary,
+        logs_dir.as_deref(),
+        250,
+    )?;
+    let path_str = out_path.to_string_lossy().to_string();
+    log_info("diag", &format!("Exported diagnostic report to {path_str}"));
+    let _ = reveal_in_explorer_impl(&path_str);
+    Ok(path_str)
 }
 
 #[tauri::command]
@@ -2197,6 +2286,15 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("lumina-glass"));
+            init_logger(app_data_dir.join("logs"));
+            log_info(
+                "startup",
+                &format!(
+                    "Lumina Glass v{} starting (data={})",
+                    CURRENT_VERSION,
+                    app_data_dir.display()
+                ),
+            );
             let settings = SettingsStore::load_or_default(app_data_dir.clone());
             let widgets = WidgetManager::load_or_default(app_data_dir.clone());
             let taskbar = TaskbarGuard::new(app_data_dir.clone());
@@ -2209,6 +2307,7 @@ pub fn run() {
             let top_appbar_panic = Arc::clone(&top_appbar);
             let bottom_appbar_panic = Arc::clone(&bottom_appbar);
             std::panic::set_hook(Box::new(move |info| {
+                log_error("panic", &format!("{info}"));
                 hide_all_registered_hwnds_immediate();
                 top_appbar_panic.shutdown();
                 bottom_appbar_panic.shutdown();
@@ -2352,6 +2451,7 @@ pub fn run() {
             let timer_panic = Arc::clone(&timer);
             let notif_panic = Arc::clone(&notifications);
             std::panic::set_hook(Box::new(move |info| {
+                log_error("panic", &format!("{info}"));
                 hide_all_registered_hwnds_immediate();
                 timer_panic.shutdown();
                 notif_panic.shutdown();
@@ -3309,6 +3409,9 @@ pub fn run() {
             check_for_updates,
             download_and_install_update,
             open_release_page,
+            log_frontend_error,
+            open_logs_folder,
+            export_diagnostic_report,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

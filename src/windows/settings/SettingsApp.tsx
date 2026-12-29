@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Folder,
   LayoutGrid,
   Lock,
@@ -294,7 +295,8 @@ export function SettingsApp({
   const [stackPathDraft, setStackPathDraft] = useState("");
   const [stackViewModeDraft, setStackViewModeDraft] = useState<"grid" | "list">("grid");
   const [profileBusy, setProfileBusy] = useState(false);
-  const [appVersion, setAppVersion] = useState("2.0.0");
+  const [exportingDiag, setExportingDiag] = useState(false);
+  const [appVersion, setAppVersion] = useState("2.0.1");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -2958,6 +2960,33 @@ export function SettingsApp({
                       }}
                     >
                       <RefreshCw size={11.5} /> Recargar DXGI y monitores
+                    </button>
+                    <button
+                      type="button"
+                      className="shelf-seg-btn"
+                      disabled={exportingDiag}
+                      onClick={() => {
+                        setExportingDiag(true);
+                        void invoke<string>("export_diagnostic_report")
+                          .then(() => {
+                            flashStatus("Diagnóstico exportado (.txt)");
+                          })
+                          .catch(() => {
+                            flashStatus("No se pudo exportar el diagnóstico");
+                          })
+                          .finally(() => setExportingDiag(false));
+                      }}
+                    >
+                      <FileText size={11.5} /> {exportingDiag ? "Exportando…" : "Exportar diagnóstico (.txt)"}
+                    </button>
+                    <button
+                      type="button"
+                      className="shelf-seg-btn"
+                      onClick={() => {
+                        void invoke("open_logs_folder").catch(() => {});
+                      }}
+                    >
+                      <Folder size={11.5} /> Abrir logs
                     </button>
                   </div>
                 </div>

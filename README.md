@@ -1,17 +1,18 @@
-# Lumina Glass v2.0.0
+# Lumina Glass v2.0.1
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música).
 
-[![Descargar v2.0.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.0.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.0-x64-setup.exe)
+[![Descargar v2.0.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.0.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.1-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
+[![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
-![Vista general de Lumina Glass v2.0.0](docs/media/overview.png)
+![Vista general de Lumina Glass v2.0.1](docs/media/overview.png)
 
 ---
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.0.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.0.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.0.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.0.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.1-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
 
@@ -92,6 +93,9 @@ npm install
 # Ejecutar en modo desarrollo
 npm run tauri dev
 
+# Ejecutar pruebas unitarias del frontend (Vitest)
+npm test
+
 # Ejecutar pruebas unitarias del backend (Rust)
 cargo test --manifest-path src-tauri/Cargo.toml --lib
 
@@ -102,8 +106,13 @@ npm run tauri build
 El instalador NSIS se genera en:
 
 ```text
-src-tauri/target/release/bundle/nsis/Lumina Glass_2.0.0_x64-setup.exe
+src-tauri/target/release/bundle/nsis/Lumina Glass_2.0.1_x64-setup.exe
 ```
+
+## Logs y diagnóstico
+
+- Los registros persistentes con rotación automática (máx. 2 archivos × 1.5 MiB = 3 MiB) se guardan en `%APPDATA%\com.luminaglass.app\logs\lumina-glass.log`.
+- Desde **Ajustes → Sistema y Diagnóstico** puedes **abrir la carpeta de logs** o **exportar un reporte `.txt`** con el estado de DXGI, monitores, configuración y las últimas líneas de log.
 
 ## Actualizaciones automáticas
 
@@ -125,3 +134,7 @@ Para firmar localmente los binarios con Authenticode en tu equipo:
 ```powershell
 scripts/sign-local.ps1
 ```
+
+## Licencia
+
+Distribuido bajo la licencia **GNU General Public License v3.0 (GPL-3.0-only)**. Consulta el archivo [LICENSE](LICENSE) para más detalles.
