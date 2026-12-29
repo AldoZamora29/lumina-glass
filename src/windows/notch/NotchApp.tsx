@@ -844,6 +844,18 @@ export function NotchApp() {
         applyNotificationsState(ev.payload);
       }
     });
+    const unlistenEdgeWake = listen("notch:edge-wake", () => {
+      if (cancelled) return;
+      if (smartHideTimerRef.current !== null) {
+        window.clearTimeout(smartHideTimerRef.current);
+        smartHideTimerRef.current = null;
+      }
+      clearCollapseTimer();
+      smartHiddenRef.current = false;
+      setSmartHidden(false);
+      isHoveredRef.current = true;
+      setIsHovered(true);
+    });
     const unlistenMediaSessions = listen<MediaSessionInfoDto[]>("media:sessions", (ev) => {
       if (!cancelled && Array.isArray(ev.payload)) {
         setMediaSessions(ev.payload);
@@ -1014,6 +1026,7 @@ export function NotchApp() {
       unlistenBt,
       unlistenTimer,
       unlistenNotifications,
+      unlistenEdgeWake,
       unlistenMediaSessions,
       unlistenDragDrop,
     ];
@@ -1226,7 +1239,8 @@ export function NotchApp() {
         x: (WIN_W - peekW) / 2,
         y: 0,
         w: peekW,
-        h: 18,
+        h: 4,
+        smartHidden: true,
       }).catch(() => {});
       return;
     }
@@ -1242,13 +1256,15 @@ export function NotchApp() {
     const baseH = hasToast ? target.h + 8 + Math.ceil(toastHeightRef.current) + 12 : target.h;
     const x = Math.max(0, (WIN_W - baseW) / 2 - filletPad);
     const w = Math.min(WIN_W, baseW + filletPad * 2);
+    const anchorTopEdge = settings.notchDisplayMode === "smart" && !isMacNotch;
     void invoke("set_notch_hit_rect", {
       x,
-      y: isMacNotch ? 0 : COMPACT_Y,
+      y: isMacNotch || anchorTopEdge ? 0 : COMPACT_Y,
       w,
-      h: baseH,
+      h: anchorTopEdge ? baseH + COMPACT_Y : baseH,
+      smartHidden: false,
     }).catch(() => {});
-  }, [expanded, smartHidden, isMacNotch, expandedTarget, compactDims, notifToast, renderedToast, activeLiveActivity, renderedLive]);
+  }, [expanded, smartHidden, isMacNotch, settings.notchDisplayMode, expandedTarget, compactDims, notifToast, renderedToast, activeLiveActivity, renderedLive]);
 
   // Wheel scroll switches tabs when Notch is expanded (respecting sliders and scrollable lists)
   useEffect(() => {

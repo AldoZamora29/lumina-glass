@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod brightness;
+pub mod bt_audio;
 pub mod bt_live;
 pub mod clipboard;
 pub mod connectivity;

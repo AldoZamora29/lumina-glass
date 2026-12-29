@@ -78,6 +78,45 @@ describe("Notch Live Activities queue & helpers", () => {
     expect(st.queue).toHaveLength(0);
   });
 
+  it("updates active Bluetooth activity in-place when delayed battery arrives", () => {
+    const first: LiveActivityItem = {
+      key: "bt-buds-initial",
+      kind: "bluetooth",
+      createdAt: 100,
+      durationMs: 4200,
+      payload: {
+        id: "bt-buds",
+        name: "realme Buds Air 5 Pro",
+        category: "Communication.Headset.Bluetooth",
+        connected: true,
+        batteryPct: null,
+        isAudio: true,
+      },
+    };
+    const update: LiveActivityItem = {
+      key: "bt-buds-battery",
+      kind: "bluetooth",
+      createdAt: 1800,
+      durationMs: 4200,
+      payload: {
+        id: "bt-buds",
+        name: "realme Buds Air 5 Pro",
+        category: "Communication.Headset.Bluetooth",
+        connected: true,
+        batteryPct: 40,
+        isAudio: true,
+      },
+    };
+    let st = enqueueLiveActivity({ active: null, queue: [] }, first);
+    st = enqueueLiveActivity(st, update);
+    expect(st.active?.kind).toBe("bluetooth");
+    expect(st.active?.key).toBe("bt-buds-initial");
+    if (st.active?.kind === "bluetooth") {
+      expect(st.active.payload.batteryPct).toBe(40);
+    }
+    expect(st.queue).toHaveLength(0);
+  });
+
   it("formats removable drive capacities cleanly", () => {
     const gb = 1024 * 1024 * 1024;
     expect(formatDriveCapacity(32 * gb, 12 * gb)).toBe("12 / 32 GB");

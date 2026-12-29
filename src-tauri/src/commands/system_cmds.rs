@@ -438,6 +438,7 @@ pub fn set_notch_hit_rect(
     y: f64,
     w: f64,
     h: f64,
+    smart_hidden: Option<bool>,
     window: WebviewWindow,
     state: State<AppState>,
 ) {
@@ -450,6 +451,9 @@ pub fn set_notch_hit_rect(
     state
         .interaction
         .set_notch_hit_rect((phys_x, phys_y, phys_w, phys_h));
+    if let Some(hidden) = smart_hidden {
+        state.interaction.set_notch_smart_hidden(hidden);
+    }
 }
 
 #[tauri::command]

@@ -1,13 +1,16 @@
+use crate::system::bt_audio::{
+    read_audio_container_maps, set_bluetooth_device_connected_on_mta, BtAudioEndpointWatcher,
+};
+use crate::system::logger::log_warn;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::Emitter;
-use windows::core::{implement, Error, IInspectable, Interface, GUID, HSTRING, PCWSTR, PWSTR};
+use windows::core::{implement, Error, IInspectable, Interface, GUID, HSTRING, PCWSTR};
 use windows::Devices::Enumeration::{
     DeviceInformation, DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher,
 };
@@ -17,15 +20,7 @@ use windows::Foundation::{
     AsyncOperationCompletedHandler, AsyncStatus, EventRegistrationToken, IAsyncOperation,
     IPropertyValue, TypedEventHandler,
 };
-use windows::Win32::Devices::Properties::DEVPKEY_Device_ContainerId;
 use windows::Win32::Foundation::{E_BOUNDS, HANDLE, S_FALSE, S_OK};
-use windows::Win32::Media::Audio::{
-    eAll, IConnector, IDeviceTopology, IMMDeviceEnumerator, IPart, MMDeviceEnumerator,
-    DEVICE_STATE, DEVICE_STATEMASK_ALL, DEVICE_STATE_ACTIVE, DEVICE_STATE_UNPLUGGED,
-};
-use windows::Win32::Media::KernelStreaming::{
-    IKsControl, KSIDENTIFIER, KSIDENTIFIER_0, KSIDENTIFIER_0_0, KSPROPERTY_TYPE_GET,
-};
 use windows::Win32::NetworkManagement::WiFi::{
     dot11_BSS_type_infrastructure, wlan_connection_mode_profile, WlanCloseHandle, WlanConnect,
     WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList,
@@ -36,25 +31,22 @@ use windows::Win32::NetworkManagement::WiFi::{
     WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST,
     WLAN_PROFILE_INFO_LIST, WLAN_PROFILE_USER,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED, STGM_READ,
-};
-use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-const BT_AUDIO_PROP_SET: GUID = GUID::from_u128(0x7fa06c40_b8f6_4c7e_8556_e8c33a12e54d);
-const BT_AEP_AQS_FILTER: &str = r#"System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True AND (System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" OR System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}")"#;
-const BT_AEP_PROPS: [&str; 4] = [
+// Must include IssueInquiry:=False so Windows returns paired endpoints from cache (~12-35ms)
+// instead of running an active RF discovery scan that stalls for 30+ seconds.
+const BT_AEP_AQS_FILTER: &str = r#"System.Devices.DevObjectType:=5 AND (System.Devices.Aep.ProtocolId:="{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" OR System.Devices.Aep.ProtocolId:="{bb7bb05e-5972-42b5-94fc-76eaa7084d49}") AND (System.Devices.Aep.IsPaired:=System.StructuredQueryType.Boolean#True OR System.Devices.Aep.Bluetooth.IssueInquiry:=System.StructuredQueryType.Boolean#False)"#;
+const BT_AEP_PROPS: [&str; 5] = [
     "System.Devices.Aep.ContainerId",
     "System.Devices.Aep.IsConnected",
     "System.Devices.Aep.IsPresent",
+    "System.Devices.Aep.IsPaired",
     "System.Devices.Aep.Category",
 ];
 const BT_TOGGLE_GRACE: Duration = Duration::from_secs(5);
+const BT_RECENT_CONNECT_BATTERY_WINDOW: Duration = Duration::from_secs(8);
 const BT_WATCHER_DEBOUNCE_MS: u64 = 350;
-const VT_BSTR: u16 = 8;
-const VT_LPWSTR: u16 = 31;
-const VT_CLSID: u16 = 72;
+const BT_AUDIO_WATCHER_DEBOUNCE_MS: u64 = 250;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,18 +147,6 @@ impl<T> Drop for WlanMemGuard<T> {
     }
 }
 
-struct CoTaskPwstrGuard(PWSTR);
-
-impl Drop for CoTaskPwstrGuard {
-    fn drop(&mut self) {
-        if !self.0 .0.is_null() {
-            unsafe {
-                CoTaskMemFree(Some(self.0 .0 as *const c_void));
-            }
-        }
-    }
-}
-
 #[implement(IIterable<HSTRING>)]
 struct StringListIterable {
     items: Vec<HSTRING>,
@@ -238,7 +218,7 @@ fn utf16_z_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end]).trim().to_string()
 }
 
-fn format_guid_lower(g: &GUID) -> String {
+pub(crate) fn format_guid_lower(g: &GUID) -> String {
     format!(
         "{{{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}}}",
         g.data1,
@@ -255,7 +235,7 @@ fn format_guid_lower(g: &GUID) -> String {
     )
 }
 
-fn normalize_container_id(raw: &str) -> String {
+pub(crate) fn normalize_container_id(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
         return String::new();
@@ -828,75 +808,6 @@ fn read_prop_u8(props: &windows::Foundation::Collections::IMapView<HSTRING, wind
     pv.GetUInt8().ok().map(|v| v.min(100))
 }
 
-fn read_audio_container_maps() -> (HashSet<String>, HashSet<String>) {
-    let mut all_set = HashSet::new();
-    let mut active_set = HashSet::new();
-    let pkey = PROPERTYKEY {
-        fmtid: DEVPKEY_Device_ContainerId.fmtid,
-        pid: DEVPKEY_Device_ContainerId.pid,
-    };
-
-    unsafe {
-        let Ok(enumerator) =
-            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-        else {
-            return (all_set, active_set);
-        };
-        let Ok(collection) =
-            enumerator.EnumAudioEndpoints(eAll, DEVICE_STATE(DEVICE_STATEMASK_ALL))
-        else {
-            return (all_set, active_set);
-        };
-        let Ok(count) = collection.GetCount() else {
-            return (all_set, active_set);
-        };
-        for i in 0..count {
-            let Ok(device) = collection.Item(i) else {
-                continue;
-            };
-            let is_active = device.GetState().ok() == Some(DEVICE_STATE_ACTIVE);
-            let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
-                continue;
-            };
-            let Ok(pv) = store.GetValue(&pkey) else {
-                continue;
-            };
-            if let Some(cid) = propvariant_to_container_id(&pv) {
-                if is_active {
-                    active_set.insert(cid.clone());
-                }
-                all_set.insert(cid);
-            }
-        }
-    }
-    (all_set, active_set)
-}
-
-fn propvariant_to_container_id(pv: &windows::core::PROPVARIANT) -> Option<String> {
-    unsafe {
-        let raw = pv.as_raw();
-        let vt = raw.Anonymous.Anonymous.vt;
-        if vt == VT_CLSID {
-            let ptr = raw.Anonymous.Anonymous.Anonymous.puuid;
-            if !ptr.is_null() {
-                let g = *ptr;
-                return Some(format_guid_lower(&GUID::from_values(
-                    g.data1, g.data2, g.data3, g.data4,
-                )));
-            }
-            return None;
-        }
-        if vt == VT_LPWSTR || vt == VT_BSTR {
-            let s = pv.to_string();
-            let norm = normalize_container_id(&s);
-            if !norm.is_empty() {
-                return Some(norm);
-            }
-        }
-    }
-    None
-}
-
 fn read_bt_battery_map() -> HashMap<String, u8> {
     let mut map = HashMap::new();
     let battery_key = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
@@ -1060,9 +971,14 @@ fn fetch_bluetooth_state_on_mta(
         &props,
         DeviceInformationKind::AssociationEndpoint,
     )
-    .map_err(|e| format!("Bluetooth enumeration failed: {e}"))?;
-    let collection = await_async_op(op, Duration::from_secs(5))
-        .map_err(|e| format!("Bluetooth enumeration result failed: {e}"))?;
+    .map_err(|e| {
+        log_warn("bluetooth", &format!("BT FindAllAsync failed: {e}"));
+        format!("Bluetooth enumeration failed: {e}")
+    })?;
+    let collection = await_async_op(op, Duration::from_secs(5)).map_err(|e| {
+        log_warn("bluetooth", &format!("BT enumeration wait failed: {e}"));
+        format!("Bluetooth enumeration result failed: {e}")
+    })?;
     let count = collection.Size().unwrap_or(0);
 
     let mut raw_devices = Vec::new();
@@ -1081,6 +997,9 @@ fn fetch_bluetooth_state_on_mta(
         let Ok(p) = info.Properties() else {
             continue;
         };
+        if !read_prop_bool(&p, "System.Devices.Aep.IsPaired") {
+            continue;
+        }
         let container_id =
             read_prop_guid_str(&p, "System.Devices.Aep.ContainerId").unwrap_or_default();
         let aep_connected = read_prop_bool(&p, "System.Devices.Aep.IsConnected");
@@ -1123,140 +1042,6 @@ pub fn set_bluetooth_radio(enabled: bool) -> Result<bool, String> {
     with_mta(move || set_radio_state(RadioKind::Bluetooth, enabled))
 }
 
-fn friendly_bt_connect_error(err: &windows::core::Error, connect: bool) -> String {
-    match err.code().0 as u32 {
-        0x8007_0003 | 0x8007_0490 | 0x8007_0002 => {
-            if connect {
-                "El dispositivo Bluetooth no está presente o está fuera de alcance.".to_string()
-            } else {
-                "El dispositivo Bluetooth ya no está conectado o no está disponible.".to_string()
-            }
-        }
-        0x8007_0015 | 0x8007_001F => {
-            "El dispositivo Bluetooth está ocupado o fuera de alcance.".to_string()
-        }
-        0x8007_0005 => {
-            "Windows denegó el acceso para cambiar la conexión Bluetooth.".to_string()
-        }
-        _ => {
-            if connect {
-                "No se pudo conectar el dispositivo Bluetooth. Comprueba que esté encendido y cerca.".to_string()
-            } else {
-                "No se pudo desconectar el dispositivo Bluetooth.".to_string()
-            }
-        }
-    }
-}
-
-fn set_bluetooth_device_connected_on_mta(target: &str, connect: bool) -> Result<(), String> {
-    unsafe {
-        let pkey = PROPERTYKEY {
-            fmtid: DEVPKEY_Device_ContainerId.fmtid,
-            pid: DEVPKEY_Device_ContainerId.pid,
-        };
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|_| "No se pudo acceder al subsistema de audio de Windows.".to_string())?;
-        let collection = enumerator
-            .EnumAudioEndpoints(
-                eAll,
-                DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0),
-            )
-            .map_err(|_| "No se pudieron enumerar los dispositivos de audio.".to_string())?;
-        let count = collection
-            .GetCount()
-            .map_err(|_| "No se pudo leer la lista de dispositivos de audio.".to_string())?;
-
-        let mut matched_any = false;
-        let mut succeeded_any = false;
-        let mut last_err: Option<windows::core::Error> = None;
-        let mut seen_topo_dev_ids: HashSet<String> = HashSet::new();
-
-        for i in 0..count {
-            let Ok(device) = collection.Item(i) else {
-                continue;
-            };
-            let Ok(store) = device.OpenPropertyStore(STGM_READ) else {
-                continue;
-            };
-            let Ok(pv) = store.GetValue(&pkey) else {
-                continue;
-            };
-            let Some(cid) = propvariant_to_container_id(&pv) else {
-                continue;
-            };
-            if cid != target {
-                continue;
-            }
-            matched_any = true;
-
-            let step = (|| -> windows::core::Result<()> {
-                let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None)?;
-                let connector: IConnector = topology.GetConnector(0)?;
-                let dev_id_pwstr = CoTaskPwstrGuard(match connector.GetDeviceIdConnectedTo() {
-                    Ok(pw) => pw,
-                    Err(_) => {
-                        let connected_to: IConnector = connector.GetConnectedTo()?;
-                        let part: IPart = connected_to.cast()?;
-                        let bt_topology: IDeviceTopology = part.GetTopologyObject()?;
-                        bt_topology.GetDeviceId()?
-                    }
-                });
-                let topo_dev_id = dev_id_pwstr
-                    .0
-                    .to_string()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_lowercase();
-                if topo_dev_id.is_empty() || !seen_topo_dev_ids.insert(topo_dev_id) {
-                    return Ok(());
-                }
-
-                let bt_device = enumerator.GetDevice(PCWSTR(dev_id_pwstr.0 .0))?;
-                let ks: IKsControl = bt_device.Activate(CLSCTX_ALL, None)?;
-
-                let prop = KSIDENTIFIER {
-                    Anonymous: KSIDENTIFIER_0 {
-                        Anonymous: KSIDENTIFIER_0_0 {
-                            Set: BT_AUDIO_PROP_SET,
-                            Id: if connect { 0 } else { 1 },
-                            Flags: KSPROPERTY_TYPE_GET,
-                        },
-                    },
-                };
-                let mut bytes_returned = 0u32;
-                ks.KsProperty(
-                    &prop,
-                    size_of::<KSIDENTIFIER>() as u32,
-                    std::ptr::null_mut(),
-                    0,
-                    &mut bytes_returned,
-                )?;
-                Ok(())
-            })();
-
-            match step {
-                Ok(()) => succeeded_any = true,
-                Err(e) => last_err = Some(e),
-            }
-        }
-
-        if succeeded_any {
-            Ok(())
-        } else if !matched_any {
-            Err("El dispositivo Bluetooth no está presente o está fuera de alcance.".to_string())
-        } else if let Some(err) = last_err {
-            Err(friendly_bt_connect_error(&err, connect))
-        } else {
-            Err(if connect {
-                "No se pudo conectar el dispositivo Bluetooth.".to_string()
-            } else {
-                "No se pudo desconectar el dispositivo Bluetooth.".to_string()
-            })
-        }
-    }
-}
-
 pub fn set_bluetooth_device_connected(container_id: &str, connect: bool) -> Result<(), String> {
     let target = normalize_container_id(container_id);
     if target.is_empty() {
@@ -1270,6 +1055,7 @@ struct BluetoothCache {
     snapshot: Option<BluetoothMenuStateDto>,
     last_refresh_at: Option<Instant>,
     refresh_in_flight: bool,
+    recent_connects: HashMap<String, Instant>,
 }
 
 enum ConnectivityCmd {
@@ -1429,19 +1215,69 @@ fn store_bt_snapshot_and_emit(
     cache: &Arc<Mutex<BluetoothCache>>,
     next: BluetoothMenuStateDto,
     force_emit: bool,
-) {
-    let (should_emit, live_events) = {
+) -> bool {
+    let (should_emit, live_events, newly_connected) = {
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        guard
+            .recent_connects
+            .retain(|_, ts| now.saturating_duration_since(*ts) <= BT_RECENT_CONNECT_BATTERY_WINDOW);
+        let active_recent_keys: HashSet<String> = guard.recent_connects.keys().cloned().collect();
+
         let changed = guard.snapshot.as_ref() != Some(&next);
         let events = guard
             .snapshot
             .as_ref()
-            .map(|prev| crate::system::bt_live::diff_bt_connections(&prev.devices, &next.devices))
+            .map(|prev| {
+                crate::system::bt_live::diff_bt_live_events(
+                    &prev.devices,
+                    &next.devices,
+                    &active_recent_keys,
+                )
+            })
             .unwrap_or_default();
+
+        let mut any_new_connect = false;
+        let mut newly_conn_keys: Vec<String> = Vec::new();
+        let mut disc_keys: Vec<String> = Vec::new();
+        if let Some(prev) = guard.snapshot.as_ref() {
+            for dev in &next.devices {
+                let key = if !dev.container_id.is_empty() {
+                    dev.container_id.as_str()
+                } else {
+                    dev.id.as_str()
+                };
+                let was_connected = prev
+                    .devices
+                    .iter()
+                    .find(|d| {
+                        let dk = if !d.container_id.is_empty() {
+                            d.container_id.as_str()
+                        } else {
+                            d.id.as_str()
+                        };
+                        dk == key
+                    })
+                    .is_some_and(|d| d.connected);
+                if dev.connected && !was_connected {
+                    newly_conn_keys.push(key.to_string());
+                    any_new_connect = true;
+                } else if !dev.connected {
+                    disc_keys.push(key.to_string());
+                }
+            }
+        }
+        for key in newly_conn_keys {
+            guard.recent_connects.insert(key, now);
+        }
+        for key in disc_keys {
+            guard.recent_connects.remove(&key);
+        }
+
         guard.snapshot = Some(next.clone());
-        guard.last_refresh_at = Some(Instant::now());
+        guard.last_refresh_at = Some(now);
         guard.refresh_in_flight = false;
-        (changed || force_emit, events)
+        (changed || force_emit, events, any_new_connect)
     };
     if should_emit {
         let _ = app.emit("bluetooth:changed", next);
@@ -1449,6 +1285,7 @@ fn store_bt_snapshot_and_emit(
     for ev in live_events {
         let _ = app.emit("live:bluetooth-device", ev);
     }
+    newly_connected
 }
 
 fn schedule_delayed_bt_refreshes(
@@ -1508,6 +1345,7 @@ impl ConnectivityController {
         let worker_shutdown = Arc::clone(&shutdown_flag);
         let refresh_gen = Arc::new(AtomicU64::new(0));
         let last_toggle_at = Arc::new(Mutex::new(None));
+        let worker_refresh_gen = Arc::clone(&refresh_gen);
         let worker_last_toggle = Arc::clone(&last_toggle_at);
 
         thread::Builder::new()
@@ -1517,6 +1355,25 @@ impl ConnectivityController {
                 let mut bt_sub = subscribe_bt_radio_state_changed(worker_tx.clone());
                 let mut bt_watcher =
                     subscribe_bt_device_watcher(worker_tx.clone(), Arc::clone(&worker_shutdown));
+                let audio_last_emit_ms = Arc::new(AtomicU64::new(0));
+                let audio_tx = worker_tx.clone();
+                let audio_shutdown = Arc::clone(&worker_shutdown);
+                let _bt_audio_watcher = BtAudioEndpointWatcher::register(move || {
+                    if audio_shutdown.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let now = unix_now_ms();
+                    let prev = audio_last_emit_ms.load(Ordering::Acquire);
+                    if should_debounce_watcher_event(now, prev, BT_AUDIO_WATCHER_DEBOUNCE_MS) {
+                        return;
+                    }
+                    if audio_last_emit_ms
+                        .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let _ = audio_tx.send(ConnectivityCmd::RefreshBluetoothSilent);
+                    }
+                });
                 let mut warmed_up = false;
                 let mut pending_cmd: Option<ConnectivityCmd> = None;
 
@@ -1532,10 +1389,15 @@ impl ConnectivityController {
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => None,
                         }
-                    } else if bt_watcher.is_none()
-                        && read_grace_context(&worker_cache, &worker_last_toggle).1
-                    {
-                        match rx.recv_timeout(Duration::from_secs(6)) {
+                    } else if read_grace_context(&worker_cache, &worker_last_toggle).1 {
+                        // Gentle safety poll when radio is on in case Windows DeviceWatcher goes
+                        // quiet after sleep/resume or driver resets.
+                        let poll_wait = if bt_watcher.is_none() {
+                            Duration::from_secs(6)
+                        } else {
+                            Duration::from_secs(8)
+                        };
+                        match rx.recv_timeout(poll_wait) {
                             Ok(cmd) => Some(cmd),
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 Some(ConnectivityCmd::RefreshBluetoothSilent)
@@ -1563,12 +1425,23 @@ impl ConnectivityController {
                             let res =
                                 fetch_bluetooth_state_on_mta(prev_available, within_toggle_grace);
                             if let Ok(ref dto) = res {
-                                store_bt_snapshot_and_emit(
+                                let newly_connected = store_bt_snapshot_and_emit(
                                     &worker_app,
                                     &worker_cache,
                                     dto.clone(),
                                     false,
                                 );
+                                if newly_connected {
+                                    let next_gen =
+                                        worker_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                    schedule_delayed_bt_refreshes(
+                                        worker_tx.clone(),
+                                        Arc::clone(&worker_refresh_gen),
+                                        next_gen,
+                                        Arc::clone(&worker_shutdown),
+                                        &[1600, 3600],
+                                    );
+                                }
                             } else {
                                 worker_cache
                                     .lock()
@@ -1600,12 +1473,23 @@ impl ConnectivityController {
                             match fetch_bluetooth_state_on_mta(prev_available, within_toggle_grace)
                             {
                                 Ok(dto) => {
-                                    store_bt_snapshot_and_emit(
+                                    let newly_connected = store_bt_snapshot_and_emit(
                                         &worker_app,
                                         &worker_cache,
                                         dto,
                                         false,
                                     );
+                                    if newly_connected {
+                                        let next_gen =
+                                            worker_refresh_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                                        schedule_delayed_bt_refreshes(
+                                            worker_tx.clone(),
+                                            Arc::clone(&worker_refresh_gen),
+                                            next_gen,
+                                            Arc::clone(&worker_shutdown),
+                                            &[1600, 3600],
+                                        );
+                                    }
                                 }
                                 Err(_) => {
                                     let mut guard =
@@ -1797,7 +1681,7 @@ impl ConnectivityController {
             })
             .map_err(|e| format!("Failed to spawn Bluetooth device thread: {e}"))?;
 
-        let result = match reply_rx.recv_timeout(Duration::from_secs(10)) {
+        let result = match reply_rx.recv_timeout(Duration::from_secs(15)) {
             Ok(res) => res,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 let _ = self.tx.send(ConnectivityCmd::RefreshBluetoothSilent);
@@ -1818,7 +1702,7 @@ impl ConnectivityController {
                 Arc::clone(&self.refresh_gen),
                 next_gen,
                 Arc::clone(&self.shutdown_flag),
-                &[800, 2000, 3800, 6000],
+                &[500, 1500, 3200, 5500],
             );
         }
         result
@@ -1990,5 +1874,20 @@ mod tests {
         assert!(should_debounce_watcher_event(1349, 1000, 350));
         assert!(!should_debounce_watcher_event(1350, 1000, 350));
         assert!(!should_debounce_watcher_event(2000, 1000, 350));
+    }
+
+    #[test]
+    #[ignore = "Live Windows Bluetooth hardware probe"]
+    fn live_bluetooth_state_enumerates_fast() {
+        let start = Instant::now();
+        let res = get_bluetooth_state();
+        let elapsed = start.elapsed();
+        println!("live_bluetooth_state elapsed={elapsed:?} res={res:?}");
+        let state = res.expect("get_bluetooth_state should succeed");
+        assert!(
+            elapsed < Duration::from_millis(2000),
+            "expected fast Bluetooth enumeration (<2000ms), got {elapsed:?}"
+        );
+        assert!(state.radio_available, "expected Bluetooth radio available");
     }
 }

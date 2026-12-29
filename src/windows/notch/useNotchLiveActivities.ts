@@ -112,6 +112,16 @@ export function enqueueLiveActivity(
     return { active: incoming, queue };
   }
 
+  // Update visible Bluetooth pill in-place when delayed HFP battery percentage arrives.
+  if (
+    active.kind === "bluetooth" &&
+    incoming.kind === "bluetooth" &&
+    active.payload.id === incoming.payload.id &&
+    active.payload.connected === incoming.payload.connected
+  ) {
+    return { active: { ...incoming, key: active.key }, queue };
+  }
+
   const incomingPrio = getLiveActivityPriority(incoming.kind);
   const activePrio = getLiveActivityPriority(active.kind);
 

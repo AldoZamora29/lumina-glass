@@ -1,6 +1,6 @@
 use crate::system::connectivity::BluetoothDeviceDto;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +86,57 @@ pub fn diff_bt_connections(
     events
 }
 
+fn bt_device_key(dev: &BluetoothDeviceDto) -> &str {
+    if !dev.container_id.is_empty() {
+        dev.container_id.as_str()
+    } else {
+        dev.id.as_str()
+    }
+}
+
+/// Extends `diff_bt_connections` to also emit an in-place update event when a device that
+/// connected recently (`recent_connect_keys`) receives its delayed HFP battery percentage.
+/// Outside that short window, battery-only changes remain suppressed to prevent toast spam.
+pub fn diff_bt_live_events(
+    prev: &[BluetoothDeviceDto],
+    next: &[BluetoothDeviceDto],
+    recent_connect_keys: &HashSet<String>,
+) -> Vec<BluetoothLiveEventDto> {
+    let mut events = diff_bt_connections(prev, next);
+    if recent_connect_keys.is_empty() {
+        return events;
+    }
+
+    let mut prev_map: HashMap<&str, &BluetoothDeviceDto> = HashMap::with_capacity(prev.len());
+    for dev in prev {
+        prev_map.insert(bt_device_key(dev), dev);
+    }
+
+    for dev in next {
+        if !dev.connected || dev.battery_pct.is_none() {
+            continue;
+        }
+        let key = bt_device_key(dev);
+        if !recent_connect_keys.contains(key) {
+            continue;
+        }
+        if let Some(old) = prev_map.get(key) {
+            if old.connected && old.battery_pct != dev.battery_pct {
+                events.push(BluetoothLiveEventDto {
+                    id: dev.id.clone(),
+                    name: dev.name.clone(),
+                    category: dev.category.clone(),
+                    connected: true,
+                    battery_pct: dev.battery_pct,
+                    is_audio: dev.is_audio,
+                });
+            }
+        }
+    }
+
+    events
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,5 +194,22 @@ mod tests {
         let prev = vec![];
         let next = vec![dev("x", "cid-x", "Idle Keyboard", false, None)];
         assert!(diff_bt_connections(&prev, &next).is_empty());
+    }
+
+    #[test]
+    fn emits_delayed_battery_only_for_recent_connects() {
+        let prev = vec![dev("a", "cid-a", "realme Buds Air 5 Pro", true, None)];
+        let next = vec![dev("a", "cid-a", "realme Buds Air 5 Pro", true, Some(40))];
+
+        let empty: HashSet<String> = HashSet::new();
+        assert!(diff_bt_live_events(&prev, &next, &empty).is_empty());
+
+        let mut recent: HashSet<String> = HashSet::new();
+        recent.insert("cid-a".to_string());
+        let evs = diff_bt_live_events(&prev, &next, &recent);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].name, "realme Buds Air 5 Pro");
+        assert!(evs[0].connected);
+        assert_eq!(evs[0].battery_pct, Some(40));
     }
 }

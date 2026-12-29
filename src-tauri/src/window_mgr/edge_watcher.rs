@@ -54,6 +54,7 @@ pub struct InteractionInner {
     pub monitor: MonitorRect,
     pub notch_hit_rect: (i32, i32, i32, i32),
     pub notch_visible: bool,
+    pub notch_smart_hidden: bool,
     pub hud_panel_rect: (i32, i32, i32, i32),
     pub side_hud_open: bool,
     pub side_hud_dragging: bool,
@@ -91,6 +92,7 @@ impl InteractionState {
                 monitor,
                 notch_hit_rect,
                 notch_visible: true,
+                notch_smart_hidden: false,
                 hud_panel_rect,
                 side_hud_open: false,
                 side_hud_dragging: false,
@@ -151,6 +153,13 @@ impl InteractionState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .notch_hit_rect = rect;
+    }
+
+    pub fn set_notch_smart_hidden(&self, hidden: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .notch_smart_hidden = hidden;
     }
 
     pub fn set_dock_hit_rect(&self, rect: (i32, i32, i32, i32)) {
@@ -286,6 +295,20 @@ pub fn is_cursor_in_right_trigger_band(
         && cy <= band_bottom
 }
 
+pub fn is_cursor_in_notch_top_trigger_band(
+    cx: i32,
+    cy: i32,
+    notch_hit_rect: (i32, i32, i32, i32),
+    scale: f64,
+    margin_px: i32,
+) -> bool {
+    let safe_scale = scale.clamp(0.75, 4.0);
+    let pad_x = (16.0 * safe_scale).round() as i32;
+    let margin = margin_px.clamp(2, 6);
+    let (rx, ry, rw, _) = notch_hit_rect;
+    rw > 0 && cx >= rx - pad_x && cx <= rx + rw + pad_x && cy >= ry - 2 && cy <= ry + margin
+}
+
 pub fn is_cursor_in_dock_wake_strip(cx: i32, cy: i32, mon: MonitorRect, scale: f64) -> bool {
     let safe_scale = scale.clamp(0.75, 4.0);
     let center_x = mon.x + mon.w / 2;
@@ -342,6 +365,7 @@ pub fn spawn_edge_watcher(
             let mut last_mon_scale = (last_display_snapshot.0, last_display_snapshot.2);
             let mut current_hud_mon = last_display_snapshot.0;
             let mut edge_dwell_start: Option<Instant> = None;
+            let mut notch_top_dwell_start: Option<Instant> = None;
             let mut exit_start: Option<Instant> = None;
             let mut pending_disable_cursor_at: Option<Instant> = None;
             let mut pending_fullscreen_cloak_at: Option<Instant> = None;
@@ -629,6 +653,7 @@ pub fn spawn_edge_watcher(
                         }
                     }
                     edge_dwell_start = None;
+                    notch_top_dwell_start = None;
                     exit_start = None;
                     prev_lbutton_down = false;
                     continue;
@@ -688,8 +713,35 @@ pub fn spawn_edge_watcher(
                     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 };
 
                 // 1. Dynamic click-through + cursor-leave / outside-click events for Notch
-                let in_notch =
-                    snap.notch_visible && point_in_rect_padded(pt.x, pt.y, snap.notch_hit_rect, 4);
+                //    In Smart mode when hidden, keep Notch strictly click-through and wake only
+                //    when the cursor dwells right on the top screen edge (matching the right HUD).
+                let scale = last_mon_scale.1 as f64 / 1000.0;
+                if snap.notch_visible && snap.notch_smart_hidden {
+                    if !lbutton_down
+                        && is_cursor_in_notch_top_trigger_band(
+                            pt.x,
+                            pt.y,
+                            snap.notch_hit_rect,
+                            scale,
+                            snap.edge_config.trigger_margin_px,
+                        )
+                    {
+                        let started = *notch_top_dwell_start.get_or_insert_with(Instant::now);
+                        if started.elapsed() >= Duration::from_millis(snap.edge_config.dwell_ms) {
+                            notch_top_dwell_start = None;
+                            state.set_notch_smart_hidden(false);
+                            let _ = app.emit_to("notch", "notch:edge-wake", ());
+                        }
+                    } else {
+                        notch_top_dwell_start = None;
+                    }
+                } else {
+                    notch_top_dwell_start = None;
+                }
+
+                let in_notch = snap.notch_visible
+                    && !snap.notch_smart_hidden
+                    && point_in_rect_padded(pt.x, pt.y, snap.notch_hit_rect, 4);
                 let desired_ignore = !in_notch;
                 if last_notch_ignore != Some(desired_ignore) {
                     if let Some(notch) = app.get_webview_window("notch") {
@@ -706,7 +758,6 @@ pub fn spawn_edge_watcher(
                 prev_lbutton_down = lbutton_down;
 
                 // 2. Dynamic click-through + wake strip + cursor-leave for Liquid Glass Dock
-                let scale = last_mon_scale.1 as f64 / 1000.0;
                 let in_dock = snap.dock_enabled
                     && (point_in_rect_padded(pt.x, pt.y, snap.dock_hit_rect, 6)
                         || snap
@@ -966,5 +1017,21 @@ mod tests {
         // 1.5x scale widens half_w to 165 and strip_h to 12
         assert!(is_cursor_in_dock_wake_strip(1120, 1068, mon, 1.5));
         assert!(!is_cursor_in_dock_wake_strip(1120, 1067, mon, 1.5));
+    }
+
+    #[test]
+    fn notch_top_trigger_band_requires_exact_top_edge_and_center() {
+        let rect = (900, 0, 120, 4);
+        assert!(is_cursor_in_notch_top_trigger_band(960, 0, rect, 1.0, 3));
+        assert!(is_cursor_in_notch_top_trigger_band(960, 3, rect, 1.0, 3));
+        assert!(!is_cursor_in_notch_top_trigger_band(960, 8, rect, 1.0, 3));
+        assert!(!is_cursor_in_notch_top_trigger_band(800, 0, rect, 1.0, 3));
+        assert!(!is_cursor_in_notch_top_trigger_band(1100, 0, rect, 1.0, 3));
+
+        // Secondary monitor offset vertically
+        let sec_rect = (1920 + 600, 200, 140, 4);
+        assert!(is_cursor_in_notch_top_trigger_band(2590, 200, sec_rect, 1.5, 3));
+        assert!(is_cursor_in_notch_top_trigger_band(2590, 203, sec_rect, 1.5, 3));
+        assert!(!is_cursor_in_notch_top_trigger_band(2590, 210, sec_rect, 1.5, 3));
     }
 }

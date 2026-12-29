@@ -508,13 +508,14 @@ export function ConnectivitySubmenu({
         setBusyDeviceId(null);
         setPendingConnectTarget(null);
       }
-    }, 4500);
+    }, 12_000);
 
     try {
       await invoke("toggle_bluetooth_device", {
         containerId: dev.containerId,
         connect: nextConnect,
       });
+      onStatusChanged?.();
     } catch (err) {
       clearPendingConnect();
       if (!mountedRef.current) return;

@@ -11,7 +11,6 @@ import type { MediaState } from "./MusicTab";
 import type { SystemStatusDto } from "./NotchControlTab";
 import { renderWeatherIcon, type WeatherStateDto } from "./NotchWeatherTab";
 import {
-  WIN_W,
   formatDownloadSpeed,
   type DownloadsStateDto,
   type NotchCapsuleTarget,
@@ -583,11 +582,9 @@ export function NotchCompactView({
   lang,
   compactPillRef,
   compactDims,
-  smartPeekTarget,
   isMacNotch,
   expanded,
   smartHidden,
-  isFullscreen,
   isMediaPulsing,
   onMouseEnter,
   onMouseLeave,
@@ -598,25 +595,6 @@ export function NotchCompactView({
 
   return (
     <>
-      {!expanded && smartHidden && !isFullscreen && (
-        <div
-          aria-label={t("compact.showNotch")}
-          onMouseEnter={onMouseEnter}
-          onMouseLeave={onMouseLeave}
-          onClick={onExpand}
-          style={{
-            position: "absolute",
-            left: (WIN_W - (smartPeekTarget.w + 28)) / 2,
-            top: 0,
-            width: smartPeekTarget.w + 28,
-            height: 18,
-            zIndex: 3,
-            cursor: "pointer",
-            background: "transparent",
-          }}
-        />
-      )}
-
       {/* Compact Live-Activity Pill (GPU transform + opacity ONLY during expand/collapse) */}
       <div
         ref={compactPillRef}
@@ -636,6 +614,7 @@ export function NotchCompactView({
           zIndex: 2,
           display: "flex",
           flexDirection: "column",
+          pointerEvents: smartHidden && !expanded ? "none" : "auto",
         }}
       >
         <div
