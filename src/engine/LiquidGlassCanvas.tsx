@@ -213,10 +213,97 @@ export interface LiquidGlassCanvasProps {
   opticsRef: MutableRefObject<GlassOptics>;
   dockBulgeRef?: MutableRefObject<[number, number, number, number]>;
   musicReactiveRef?: MutableRefObject<[number, number, number, number]>;
+  musicBandsRef?: MutableRefObject<[number, number, number, number]>;
+  adaptiveTintRef?: MutableRefObject<[number, number, number, number]>;
   onTelemetry?: (t: FrameTelemetry) => void;
   powerSaver?: boolean;
   animatingRef?: MutableRefObject<boolean>;
   requestRenderRef?: MutableRefObject<(() => void) | null>;
+}
+
+const dominantColorCache = new Map<string, [number, number, number]>();
+const DOMINANT_COLOR_CACHE_MAX = 24;
+
+export async function extractDominantColor(
+  dataUrl: string
+): Promise<[number, number, number] | null> {
+  if (!dataUrl) return null;
+  const cached = dominantColorCache.get(dataUrl);
+  if (cached) return cached;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image load failed"));
+      el.src = dataUrl;
+    });
+
+    const size = 16;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.drawImage(img, 0, 0, size, size);
+    const { data } = ctx.getImageData(0, 0, size, size);
+
+    let vibR = 0;
+    let vibG = 0;
+    let vibB = 0;
+    let vibWeight = 0;
+
+    let avgR = 0;
+    let avgG = 0;
+    let avgB = 0;
+    let avgCount = 0;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 128) continue;
+      const r = data[i] / 255;
+      const g = data[i + 1] / 255;
+      const b = data[i + 2] / 255;
+
+      avgR += r;
+      avgG += g;
+      avgB += b;
+      avgCount += 1;
+
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max === 0 ? 0 : (max - min) / max;
+      if (sat > 0.18 && max > 0.12 && max < 0.96) {
+        const w = 0.5 + sat;
+        vibR += r * w;
+        vibG += g * w;
+        vibB += b * w;
+        vibWeight += w;
+      }
+    }
+
+    let result: [number, number, number] | null = null;
+    if (vibWeight > 0) {
+      result = [vibR / vibWeight, vibG / vibWeight, vibB / vibWeight];
+    } else if (avgCount > 0) {
+      result = [avgR / avgCount, avgG / avgCount, avgB / avgCount];
+    }
+
+    if (result) {
+      if (dominantColorCache.size >= DOMINANT_COLOR_CACHE_MAX) {
+        const oldestKey = dominantColorCache.keys().next().value;
+        if (oldestKey !== undefined) {
+          dominantColorCache.delete(oldestKey);
+        }
+      }
+      dominantColorCache.set(dataUrl, result);
+    }
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 const EMPTY_PIXEL = new Uint8Array(4);
@@ -226,7 +313,9 @@ function computeCapsuleFingerprint(
   caps: GlassCapsule[],
   count: number,
   bulge?: [number, number, number, number],
-  music?: [number, number, number, number]
+  music?: [number, number, number, number],
+  musicBands?: [number, number, number, number],
+  adaptiveTint?: [number, number, number, number]
 ): string {
   let fp = count === 0 ? "0" : String(count);
   for (let i = 0; i < count; i++) {
@@ -236,8 +325,26 @@ function computeCapsuleFingerprint(
   if (bulge && (bulge[2] > 0.05 || bulge[1] > 0.05)) {
     fp += `|B:${Math.round(bulge[0] * 10)},${Math.round(bulge[1] * 10)},${Math.round(bulge[2] * 10)},${Math.round(bulge[3] * 10)}`;
   }
-  if (music && music[3] > 0.001 && (music[0] > 0.002 || music[1] > 0.002)) {
+  const hasMusicReactive =
+    Boolean(music && music[3] > 0.001 && (music[0] > 0.002 || music[1] > 0.002));
+  const hasMusicBands =
+    Boolean(
+      music &&
+        music[3] > 0.001 &&
+        musicBands &&
+        (musicBands[0] > 0.002 ||
+          musicBands[1] > 0.002 ||
+          musicBands[2] > 0.002 ||
+          musicBands[3] > 0.002)
+    );
+  if (hasMusicReactive && music) {
     fp += `|M:${Math.round(music[0] * 100)},${Math.round(music[1] * 100)},${Math.round(music[2] * 50)},${Math.round(music[3] * 100)}`;
+  }
+  if (hasMusicBands && musicBands) {
+    fp += `|MB:${Math.round(musicBands[0] * 100)},${Math.round(musicBands[1] * 100)},${Math.round(musicBands[2] * 100)},${Math.round(musicBands[3] * 100)}`;
+  }
+  if (adaptiveTint && Math.abs(adaptiveTint[3]) > 0.001) {
+    fp += `|AT:${Math.round(adaptiveTint[0] * 100)},${Math.round(adaptiveTint[1] * 100)},${Math.round(adaptiveTint[2] * 100)},${Math.round(adaptiveTint[3] * 100)}`;
   }
   return fp;
 }
@@ -282,6 +389,8 @@ export function LiquidGlassCanvas({
   opticsRef,
   dockBulgeRef,
   musicReactiveRef,
+  musicBandsRef,
+  adaptiveTintRef,
   onTelemetry,
   powerSaver = false,
   animatingRef,
@@ -298,6 +407,14 @@ export function LiquidGlassCanvas({
     musicReactiveRef
   );
   musicReactivePropRef.current = musicReactiveRef;
+  const musicBandsPropRef = useRef<MutableRefObject<[number, number, number, number]> | undefined>(
+    musicBandsRef
+  );
+  musicBandsPropRef.current = musicBandsRef;
+  const adaptiveTintPropRef = useRef<MutableRefObject<[number, number, number, number]> | undefined>(
+    adaptiveTintRef
+  );
+  adaptiveTintPropRef.current = adaptiveTintRef;
   const telemetryRef = useRef(onTelemetry);
   telemetryRef.current = onTelemetry;
   const powerSaverRef = useRef(Boolean(powerSaver));
@@ -363,6 +480,8 @@ export function LiquidGlassCanvas({
       gBottomFillets: WebGLUniformLocation | null;
       gDockBulge: WebGLUniformLocation | null;
       gMusicReactive: WebGLUniformLocation | null;
+      gMusicBands: WebGLUniformLocation | null;
+      gAdaptiveTint: WebGLUniformLocation | null;
       gRectCount: WebGLUniformLocation | null;
       gSmoothK: WebGLUniformLocation | null;
       gBlur: WebGLUniformLocation | null;
@@ -439,6 +558,8 @@ export function LiquidGlassCanvas({
           gBottomFillets: gl.getUniformLocation(glassProg, "uBottomFillets"),
           gDockBulge: gl.getUniformLocation(glassProg, "uDockBulge"),
           gMusicReactive: gl.getUniformLocation(glassProg, "uMusicReactive"),
+          gMusicBands: gl.getUniformLocation(glassProg, "uMusicBands"),
+          gAdaptiveTint: gl.getUniformLocation(glassProg, "uAdaptiveTint"),
           gRectCount: gl.getUniformLocation(glassProg, "uRectCount"),
           gSmoothK: gl.getUniformLocation(glassProg, "uSmoothK"),
           gBlur: gl.getUniformLocation(glassProg, "uBlur"),
@@ -821,7 +942,16 @@ export function LiquidGlassCanvas({
       const isAnimating = animatingPropRef.current?.current === true;
       const bulge = dockBulgePropRef.current?.current;
       const music = musicReactivePropRef.current?.current;
-      const capsFp = computeCapsuleFingerprint(caps, count, bulge, music);
+      const musicBands = musicBandsPropRef.current?.current;
+      const adaptiveTint = adaptiveTintPropRef.current?.current;
+      const capsFp = computeCapsuleFingerprint(
+        caps,
+        count,
+        bulge,
+        music,
+        musicBands,
+        adaptiveTint
+      );
       const opticsFp = computeOpticsFingerprint(optics);
 
       if (capsFp !== lastCapsFingerprint) {
@@ -910,6 +1040,22 @@ export function LiquidGlassCanvas({
             m ? m[1] : 0,
             m ? m[2] : 0,
             m ? m[3] : 0
+          );
+          const mb = musicBandsPropRef.current?.current;
+          gl.uniform4f(
+            res.gMusicBands,
+            mb ? mb[0] : 0,
+            mb ? mb[1] : 0,
+            mb ? mb[2] : 0,
+            mb ? mb[3] : 0
+          );
+          const at = adaptiveTintPropRef.current?.current;
+          gl.uniform4f(
+            res.gAdaptiveTint,
+            at ? at[0] : 0,
+            at ? at[1] : 0,
+            at ? at[2] : 0,
+            at ? at[3] : 0
           );
           gl.uniform1i(res.gRectCount, count);
           gl.uniform1f(res.gSmoothK, optics.smoothK);

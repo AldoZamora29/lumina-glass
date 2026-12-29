@@ -68,6 +68,8 @@ uniform int uRectCount;
 uniform float uSmoothK;
 uniform vec4 uDockBulge; // (cx, radius, height, smoothK) in CSS px
 uniform vec4 uMusicReactive; // (level 0..1, beat 0..1, phase radians, strength 0..1)
+uniform vec4 uMusicBands;    // (bass, mid, treble, beat) 0..1
+uniform vec4 uAdaptiveTint;  // (r, g, b, modeStrength): >0 album art, <0 live wallpaper blur
 
 // Liquid Glass optical parameters
 uniform float uBlur;          // 0.1..2.8 (default 1.35)
@@ -176,8 +178,17 @@ float sceneSdf(vec2 pxPos) {
       di = sminPoly(di, dBulge, bK);
     }
 
-    // Music-reactive organic liquid contour wave on primary capsule
-    if (i == 0 && uMusicReactive.w > 0.001 && (uMusicReactive.x > 0.002 || uMusicReactive.y > 0.002)) {
+    // Music-reactive organic liquid contour wave on primary capsule (driven by bass/mid/treble bands)
+    if (
+      i == 0 &&
+      uMusicReactive.w > 0.001 &&
+      (uMusicReactive.x > 0.002 ||
+        uMusicReactive.y > 0.002 ||
+        uMusicBands.x > 0.002 ||
+        uMusicBands.y > 0.002 ||
+        uMusicBands.z > 0.002 ||
+        uMusicBands.w > 0.002)
+    ) {
       float u = clamp((pxPos.x - r.x) / max(r.z, 1.0), 0.0, 1.0);
       float edgeMask = sin(u * 3.14159265);
       float flushGuard = 1.0;
@@ -189,13 +200,16 @@ float sceneSdf(vec2 pxPos) {
       }
       float tPhase = uMusicReactive.z;
       float mLevel = uMusicReactive.x;
-      float mBeat = uMusicReactive.y;
+      float mBeat = max(uMusicReactive.y, uMusicBands.w);
       float mStr = uMusicReactive.w;
-      float w1 = sin(u * 12.56637 + tPhase * 3.4);
-      float w2 = sin(u * 21.99115 - tPhase * 4.9 + 1.25) * 0.55;
-      float w3 = cos(u * 6.283185 + tPhase * 2.0) * 0.4;
+      float bandBass = max(mLevel, uMusicBands.x);
+      float bandMid = max(mLevel, uMusicBands.y);
+      float bandTreble = uMusicBands.z;
+      float w1 = sin(u * 12.56637 + tPhase * 3.4) * bandBass;
+      float w2 = sin(u * 21.99115 - tPhase * 4.9 + 1.25) * 0.55 * bandMid;
+      float w3 = cos(u * 6.283185 + tPhase * 2.0) * 0.40 * bandTreble;
       float ripple = w1 * 0.52 + w2 * 0.34 + w3 * 0.30;
-      float ampPx = (mLevel * 3.0 + mBeat * 4.6) * mStr * uDpr;
+      float ampPx = (3.0 + mBeat * 4.6) * mStr * uDpr;
       float breathePx = mBeat * 2.2 * mStr * uDpr;
       di -= (ripple * ampPx + breathePx) * edgeMask * flushGuard;
     }
@@ -266,10 +280,11 @@ void main() {
   float lensCurve = pow(edgeT, 2.0);
   float caCurve = pow(edgeT, 1.35);
 
-  // Subtle beat-driven boost to refraction and chromatic dispersion
-  float musicBeatFx = clamp(uMusicReactive.y, 0.0, 1.0) * clamp(uMusicReactive.w, 0.0, 1.0);
+  // Subtle beat-driven boost to refraction and chromatic dispersion (+ treble shimmer)
+  float mStrClamp = clamp(uMusicReactive.w, 0.0, 1.0);
+  float musicBeatFx = clamp(max(uMusicReactive.y, uMusicBands.w), 0.0, 1.0) * mStrClamp;
   float dynRefraction = uRefraction * (1.0 + musicBeatFx * 0.28);
-  float dynChromatic = uChromatic + musicBeatFx * 0.32;
+  float dynChromatic = uChromatic + musicBeatFx * 0.32 + clamp(uMusicBands.z, 0.0, 1.0) * 0.22 * mStrClamp;
 
   // Snell-style refractive UV displacement + physical RGB chromatic dispersion
   vec2 uvTopLeft = vec2(vUv.x, 1.0 - vUv.y);
@@ -316,6 +331,23 @@ void main() {
   float alpha = clamp(uTintAlpha + adaptiveBoost, 0.25, 0.88);
   float edgeAlpha = alpha * (1.0 - lensCurve * 0.32);
   vec3 tintColor = uTintColor;
+  vec3 rimColor = vec3(0.86, 0.91, 1.0);
+  if (uAdaptiveTint.w > 0.001) {
+    float tMix = clamp(uAdaptiveTint.w, 0.0, 0.45);
+    tintColor = mix(tintColor, uAdaptiveTint.rgb * 0.42, tMix);
+    rimColor = mix(rimColor, clamp(uAdaptiveTint.rgb * 1.15, 0.0, 1.0), clamp(uAdaptiveTint.w * 0.9, 0.0, 0.42));
+  } else if (uAdaptiveTint.w < -0.001) {
+    float wMix = clamp(-uAdaptiveTint.w, 0.0, 0.45);
+    vec3 wpSample = (
+      sampleBlur(vec2(0.25, 0.5)) +
+      sampleBlur(vec2(0.5, 0.5)) +
+      sampleBlur(vec2(0.75, 0.5))
+    ) / 3.0;
+    float wpLum = dot(wpSample, vec3(0.2126, 0.7152, 0.0722));
+    vec3 wpSat = clamp(mix(vec3(wpLum), wpSample, 1.35), 0.0, 1.0);
+    tintColor = mix(tintColor, wpSat * 0.42, wMix);
+    rimColor = mix(rimColor, clamp(wpSat * 1.15, 0.0, 1.0), clamp(wMix * 0.9, 0.0, 0.42));
+  }
   vec3 color = mix(glassBg, tintColor, edgeAlpha);
 
   // Directional Fresnel specular rim highlight + prismatic RGB dispersion proportional to dynChromatic
@@ -347,8 +379,8 @@ void main() {
   float rimMask = mix(1.0, smoothstep(0.0, 4.0 * uDpr, pxPos.y), hasTopFlush)
     * mix(1.0, smoothstep(0.0, 4.0 * uDpr, uResolution.y - pxPos.y), hasBottomFlush);
 
-  // Cool white specular highlight + prismatic dispersion
-  color += (vec3(0.86, 0.91, 1.0) * rimCombined + prismTint * prismEdge) * rimMask;
+  // Cool white specular highlight (adaptively tinted when active) + prismatic dispersion
+  color += (rimColor * rimCombined + prismTint * prismEdge) * rimMask;
 
   // Micro-dither to eliminate 8-bit gradient banding on dark glass
   float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;

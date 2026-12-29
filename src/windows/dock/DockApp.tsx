@@ -5,13 +5,17 @@ import {
   AppWindow,
   ChevronUp,
   ExternalLink,
+  Folder,
   FolderOpen,
   Grip,
+  LayoutGrid,
   Leaf,
+  List,
   Pin,
   PinOff,
   RefreshCw,
   Shield,
+  Trash2,
   Volume2,
   VolumeX,
   Wifi,
@@ -22,12 +26,20 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LiquidGlassCanvas,
+  extractDominantColor,
   loadSavedOptics,
   saveOptics,
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
-import { DEFAULT_APP_SETTINGS, applyAccentColor, type AppSettings } from "../../shared/settings";
+import {
+  DEFAULT_APP_SETTINGS,
+  applyAccentColor,
+  type AppSettings,
+  type DockStackConfig,
+} from "../../shared/settings";
+import type { MediaState } from "../notch/MusicTab";
+import type { ShelfFileInfo } from "../notch/ShelfTab";
 import { ControlCenterContent } from "./ControlCenterContent";
 import { LaunchpadContent } from "./LaunchpadContent";
 
@@ -91,6 +103,38 @@ export interface AudioStateDto {
   muted: boolean;
 }
 
+export interface AppWindowPreviewDto {
+  hwnd: number;
+  title: string;
+  minimized: boolean;
+  active: boolean;
+  thumbnailDataUrl?: string | null;
+}
+
+export interface DockAppProps {
+  isSecondary?: boolean;
+  monitorIndex?: number;
+}
+
+interface PreviewPopoverState {
+  item: DockItemDto;
+  centerX: number;
+  anchorY: number;
+  previews: AppWindowPreviewDto[];
+}
+
+interface ActiveStackState {
+  stack: DockStackConfig;
+  centerX: number;
+  anchorY: number;
+}
+
+interface StackContextMenuState {
+  stack: DockStackConfig;
+  centerX: number;
+  anchorY: number;
+}
+
 type PanelMode = "launchpad" | "control-center" | "tray-overflow" | null;
 
 const DEFAULT_SYS_STATUS: SystemStatusDto = {
@@ -134,8 +178,44 @@ const TRAY_MENU_W = 176;
 const DOCK_WAKE_STRIP_W = 220;
 const DOCK_WAKE_STRIP_H = 8;
 const FULL_WIDTH_PAD_X = 16;
+const PREVIEW_CARD_W = 196;
+const PREVIEW_CARD_GAP = 8;
+const PREVIEW_POPOVER_PAD = 10;
+const PREVIEW_POPOVER_H = 148;
+const STACK_MENU_W = 190;
+const STACK_MENU_H = 118;
 
-export function DockApp() {
+function computePreviewPopoverGeom(
+  state: PreviewPopoverState,
+  winW: number
+): { x: number; y: number; w: number; h: number } {
+  const count = Math.max(1, state.previews.length);
+  const rawW =
+    PREVIEW_POPOVER_PAD * 2 + count * PREVIEW_CARD_W + Math.max(0, count - 1) * PREVIEW_CARD_GAP;
+  const w = Math.min(Math.max(200, winW - 24), rawW);
+  const h = PREVIEW_POPOVER_H;
+  const x = Math.round(Math.max(12, Math.min(winW - w - 12, state.centerX - w * 0.5)));
+  const y = Math.round(Math.max(10, state.anchorY - h - 12));
+  return { x, y, w, h };
+}
+
+function computeStackPopoverGeom(
+  state: ActiveStackState,
+  fileCount: number,
+  winW: number
+): { x: number; y: number; w: number; h: number } {
+  const isList = state.stack.viewMode === "list";
+  const count = Math.max(1, fileCount);
+  const w = isList ? Math.min(308, Math.max(220, winW - 24)) : Math.min(376, Math.max(240, winW - 24));
+  const rawH = isList ? 56 + count * 42 : 58 + Math.ceil(count / 4) * 86;
+  const h = isList ? Math.min(360, Math.max(146, rawH)) : Math.min(344, Math.max(168, rawH));
+  const x = Math.round(Math.max(12, Math.min(winW - w - 12, state.centerX - w * 0.5)));
+  const y = Math.round(Math.max(10, state.anchorY - h - 12));
+  return { x, y, w, h };
+}
+
+export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps = {}) {
+  const dockWindowId = isSecondary && monitorIndex >= 0 ? `dock-sec-${monitorIndex}` : "dock";
   const [items, setItems] = useState<DockItemDto[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [sysStatus, setSysStatus] = useState<SystemStatusDto>(DEFAULT_SYS_STATUS);
@@ -169,10 +249,21 @@ export function DockApp() {
   } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastExiting, setToastExiting] = useState(false);
+  const [previewPopover, setPreviewPopover] = useState<PreviewPopoverState | null>(null);
+  const [hoveredPreviewHwnd, setHoveredPreviewHwnd] = useState<number | null>(null);
+  const [activeStack, setActiveStack] = useState<ActiveStackState | null>(null);
+  const [stackFiles, setStackFiles] = useState<ShelfFileInfo[]>([]);
+  const [stackLoading, setStackLoading] = useState(false);
+  const [stackCtxMenu, setStackCtxMenu] = useState<StackContextMenuState | null>(null);
   const appsFetchedRef = useRef(false);
   const bounceTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const toastExitTimerRef = useRef<number | null>(null);
+  const previewOpenTimerRef = useRef<number | null>(null);
+  const previewCloseTimerRef = useRef<number | null>(null);
+  const previewHoveredItemIdRef = useRef<string | null>(null);
+  const stackDragStartRef = useRef<{ x: number; y: number; path: string } | null>(null);
+  const stackSuppressClickRef = useRef(false);
   const extraTimersRef = useRef<Set<number>>(new Set());
 
   const [winSize, setWinSize] = useState(() => ({
@@ -185,6 +276,12 @@ export function DockApp() {
   const capsulesRef = useRef<GlassCapsule[]>([]);
   const dockBulgeRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicBandsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicBandsTargetRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const adaptiveTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const adaptiveTargetTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const mediaThumbUrlRef = useRef<string | null>(null);
+  const adaptiveSeqRef = useRef(0);
   const musicTargetRef = useRef({ level: 0, beat: 0 });
   const musicPhaseRef = useRef(0);
   const animatingRef = useRef(true);
@@ -239,6 +336,14 @@ export function DockApp() {
   openSeqRef.current = openSeq;
   const contextMenuRef = useRef(contextMenu);
   contextMenuRef.current = contextMenu;
+  const previewPopoverRef = useRef(previewPopover);
+  previewPopoverRef.current = previewPopover;
+  const activeStackRef = useRef(activeStack);
+  activeStackRef.current = activeStack;
+  const stackFilesCountRef = useRef(stackFiles.length);
+  stackFilesCountRef.current = stackFiles.length;
+  const stackCtxMenuRef = useRef(stackCtxMenu);
+  stackCtxMenuRef.current = stackCtxMenu;
   const mouseXRef = useRef(mouseX);
   mouseXRef.current = mouseX;
 
@@ -285,10 +390,82 @@ export function DockApp() {
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  const setDockBackdropActive = useCallback((active: boolean) => {
-    if (lastBackdropActiveRef.current === active) return;
-    lastBackdropActiveRef.current = active;
-    void invoke("set_backdrop_active", { windowId: "dock", active }).catch(() => {});
+  const setDockBackdropActive = useCallback(
+    (active: boolean) => {
+      if (lastBackdropActiveRef.current === active) return;
+      lastBackdropActiveRef.current = active;
+      void invoke("set_backdrop_active", { windowId: dockWindowId, active }).catch(() => {});
+    },
+    [dockWindowId]
+  );
+
+  const updateAdaptiveTint = useCallback((mode?: AppSettings["adaptiveGlassColor"]) => {
+    const resolvedMode = mode ?? settingsRef.current.adaptiveGlassColor ?? "off";
+    const seq = ++adaptiveSeqRef.current;
+    if (resolvedMode === "media") {
+      const thumbUrl = mediaThumbUrlRef.current;
+      if (!thumbUrl) {
+        adaptiveTargetTintRef.current = [0, 0, 0, 0];
+        wakeDockLoopRef.current();
+        return;
+      }
+      void extractDominantColor(thumbUrl).then((rgb) => {
+        if (adaptiveSeqRef.current !== seq) return;
+        if (rgb) {
+          adaptiveTargetTintRef.current = [rgb[0], rgb[1], rgb[2], 0.36];
+        } else {
+          adaptiveTargetTintRef.current = [0, 0, 0, 0];
+        }
+        wakeDockLoopRef.current();
+      });
+    } else if (resolvedMode === "wallpaper") {
+      adaptiveTargetTintRef.current = [0, 0, 0, -0.32];
+      wakeDockLoopRef.current();
+    } else {
+      adaptiveTargetTintRef.current = [0, 0, 0, 0];
+      wakeDockLoopRef.current();
+    }
+  }, []);
+
+  const clearPreviewTimers = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+      previewCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const hidePreviewImmediately = useCallback(() => {
+    clearPreviewTimers();
+    previewHoveredItemIdRef.current = null;
+    setHoveredPreviewHwnd(null);
+    setPreviewPopover(null);
+  }, [clearPreviewTimers]);
+
+  const schedulePreviewClose = useCallback(() => {
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+      previewOpenTimerRef.current = null;
+    }
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+    }
+    previewCloseTimerRef.current = window.setTimeout(() => {
+      previewCloseTimerRef.current = null;
+      previewHoveredItemIdRef.current = null;
+      setHoveredPreviewHwnd(null);
+      setPreviewPopover(null);
+    }, 140);
+  }, []);
+
+  const cancelPreviewClose = useCallback(() => {
+    if (previewCloseTimerRef.current !== null) {
+      window.clearTimeout(previewCloseTimerRef.current);
+      previewCloseTimerRef.current = null;
+    }
   }, []);
 
   const refreshSystemStatus = useCallback(() => {
@@ -347,6 +524,14 @@ export function DockApp() {
       if (toastExitTimerRef.current !== null) {
         window.clearTimeout(toastExitTimerRef.current);
         toastExitTimerRef.current = null;
+      }
+      if (previewOpenTimerRef.current !== null) {
+        window.clearTimeout(previewOpenTimerRef.current);
+        previewOpenTimerRef.current = null;
+      }
+      if (previewCloseTimerRef.current !== null) {
+        window.clearTimeout(previewCloseTimerRef.current);
+        previewCloseTimerRef.current = null;
       }
       timers.forEach((tid) => window.clearTimeout(tid));
       timers.clear();
@@ -457,10 +642,12 @@ export function DockApp() {
     activePanelRef.current = null;
     setActivePanel(null);
     if (wasOpen) {
-      void invoke("set_dock_panel_active", { active: false }).catch(() => {});
+      if (!isSecondary) {
+        void invoke("set_dock_panel_active", { active: false }).catch(() => {});
+      }
       void invoke("set_dock_panel_hit_rect", { rect: null }).catch(() => {});
     }
-  }, []);
+  }, [isSecondary]);
 
   const ensureInstalledAppsLoaded = useCallback(() => {
     if (appsFetchedRef.current) return;
@@ -485,12 +672,15 @@ export function DockApp() {
       .finally(() => setLoadingApps(false));
   }, []);
 
-  const sendBackdropRoi = useCallback((roi: [number, number, number, number] | null) => {
-    const key = roi === null ? "full" : `${roi[0]},${roi[1]},${roi[2]},${roi[3]}`;
-    if (lastRoiKeyRef.current === key) return;
-    lastRoiKeyRef.current = key;
-    void invoke("set_backdrop_roi", { windowId: "dock", roi }).catch(() => {});
-  }, []);
+  const sendBackdropRoi = useCallback(
+    (roi: [number, number, number, number] | null) => {
+      const key = roi === null ? "full" : `${roi[0]},${roi[1]},${roi[2]},${roi[3]}`;
+      if (lastRoiKeyRef.current === key) return;
+      lastRoiKeyRef.current = key;
+      void invoke("set_backdrop_roi", { windowId: dockWindowId, roi }).catch(() => {});
+    },
+    [dockWindowId]
+  );
 
   useEffect(() => {
     if (activePanel !== null || !settings.powerSaverMode) return;
@@ -517,6 +707,9 @@ export function DockApp() {
       }
       setTrayCtxMenu(null);
       setContextMenu(null);
+      setActiveStack(null);
+      setStackCtxMenu(null);
+      hidePreviewImmediately();
 
       const prev = activePanelRef.current;
       const curRendered = renderedPanelRef.current;
@@ -556,9 +749,18 @@ export function DockApp() {
       setRenderedPanel(mode);
       setOpenSeq(nextSeq);
       wakeDockLoopRef.current();
-      void invoke("set_dock_panel_active", { active: true }).catch(() => {});
+      if (!isSecondary) {
+        void invoke("set_dock_panel_active", { active: true }).catch(() => {});
+      }
     },
-    [clearSmartHideTimer, ensureInstalledAppsLoaded, sendBackdropRoi, setDockBackdropActive]
+    [
+      clearSmartHideTimer,
+      ensureInstalledAppsLoaded,
+      hidePreviewImmediately,
+      isSecondary,
+      sendBackdropRoi,
+      setDockBackdropActive,
+    ]
   );
 
   const togglePanel = useCallback(
@@ -601,18 +803,22 @@ export function DockApp() {
         setTimer(ev.payload);
       }
     });
-    const unlistenTogglePanel = listen<string>("dock:toggle-panel", (ev) => {
-      if (
-        ev.payload === "launchpad" ||
-        ev.payload === "control-center" ||
-        ev.payload === "tray-overflow"
-      ) {
-        togglePanel(ev.payload);
-      }
-    });
-    const unlistenClosePanel = listen("dock:close-panel", () => {
-      closePanel();
-    });
+    const unlistenTogglePanel = isSecondary
+      ? Promise.resolve(() => {})
+      : listen<string>("dock:toggle-panel", (ev) => {
+          if (
+            ev.payload === "launchpad" ||
+            ev.payload === "control-center" ||
+            ev.payload === "tray-overflow"
+          ) {
+            togglePanel(ev.payload);
+          }
+        });
+    const unlistenClosePanel = isSecondary
+      ? Promise.resolve(() => {})
+      : listen("dock:close-panel", () => {
+          closePanel();
+        });
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
       setSettings(ev.payload);
       applyAccentColor(ev.payload.accentColor);
@@ -621,16 +827,27 @@ export function DockApp() {
         opticsRef.current = { ...ev.payload.glassOptics };
         saveOptics(ev.payload.glassOptics);
       }
+      updateAdaptiveTint(ev.payload.adaptiveGlassColor);
       if (!ev.payload.dockEnabled) {
         clearSmartHideTimer();
         smartHiddenRef.current = false;
         setSmartHidden(false);
         setContextMenu(null);
+        setActiveStack(null);
+        setStackCtxMenu(null);
+        hidePreviewImmediately();
         closePanel();
       } else if (ev.payload.dockDisplayMode !== "smart") {
         clearSmartHideTimer();
         smartHiddenRef.current = false;
         setSmartHidden(false);
+      }
+    });
+    const unlistenMedia = listen<MediaState>("media:changed", (ev) => {
+      if (cancelled) return;
+      mediaThumbUrlRef.current = ev.payload?.thumbnailDataUrl ?? null;
+      if (settingsRef.current.adaptiveGlassColor === "media") {
+        updateAdaptiveTint("media");
       }
     });
     const unlistenBottomOccupied = listen<boolean>("dock:bottom-occupied", (ev) => {
@@ -666,11 +883,39 @@ export function DockApp() {
       beat: number;
       left: number;
       right: number;
+      bass?: number;
+      mid?: number;
+      treble?: number;
+      bands?: number[];
     }>("audio:reactive", (ev) => {
       if (cancelled || !ev.payload) return;
       if (!settingsRef.current.musicReactiveGlass) return;
-      musicTargetRef.current.level = Math.max(0, Math.min(1, ev.payload.level || 0));
-      musicTargetRef.current.beat = Math.max(0, Math.min(1, ev.payload.beat || 0));
+      const clamp01 = (v: number | undefined) =>
+        typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+      const level = clamp01(ev.payload.level);
+      const beat = clamp01(ev.payload.beat);
+      musicTargetRef.current.level = level;
+      musicTargetRef.current.beat = beat;
+      const b = ev.payload.bands;
+      const bass =
+        typeof ev.payload.bass === "number"
+          ? clamp01(ev.payload.bass)
+          : Array.isArray(b) && b.length >= 2
+          ? clamp01((b[0] + b[1]) * 0.5)
+          : level;
+      const mid =
+        typeof ev.payload.mid === "number"
+          ? clamp01(ev.payload.mid)
+          : Array.isArray(b) && b.length >= 5
+          ? clamp01((b[2] + b[3] + b[4]) / 3)
+          : level * 0.7;
+      const treble =
+        typeof ev.payload.treble === "number"
+          ? clamp01(ev.payload.treble)
+          : Array.isArray(b) && b.length >= 8
+          ? clamp01((b[5] + b[6] + b[7]) / 3)
+          : level * 0.45;
+      musicBandsTargetRef.current = [bass, mid, treble, beat];
       wakeDockLoopRef.current();
     });
     const unlistenReposition = listen("dock:reposition", () => {
@@ -680,13 +925,58 @@ export function DockApp() {
     });
     const unlistenDrop = getCurrentWebview().onDragDropEvent((ev) => {
       if (ev.payload.type === "drop" && ev.payload.paths.length > 0) {
+        const otherPaths: string[] = [];
         for (const p of ev.payload.paths) {
           const low = p.toLowerCase();
           if (low.endsWith(".exe") || low.endsWith(".lnk")) {
             void invoke<DockItemDto[]>("dock_pin_item", { path: p, name: null })
               .then(setItems)
               .catch(() => {});
+          } else {
+            otherPaths.push(p);
           }
+        }
+        if (otherPaths.length > 0) {
+          void invoke<ShelfFileInfo[]>("inspect_shelf_paths", { paths: otherPaths })
+            .then((infos) => {
+              if (cancelled || !Array.isArray(infos)) return;
+              const dirs = infos.filter((info) => info.isDir && info.exists);
+              if (dirs.length === 0) return;
+              const curSettings = settingsRef.current;
+              const existingStacks = curSettings.dockStacks ?? [];
+              const existingNorm = new Set(existingStacks.map((s) => s.path.toLowerCase()));
+              const added: DockStackConfig[] = [];
+              const stamp = Date.now();
+              dirs.forEach((d, idx) => {
+                if (existingNorm.has(d.path.toLowerCase())) return;
+                existingNorm.add(d.path.toLowerCase());
+                const fallbackName =
+                  d.path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Carpeta";
+                added.push({
+                  id: `stack-${stamp}-${idx}`,
+                  name: d.name || fallbackName,
+                  path: d.path,
+                  viewMode: "grid",
+                });
+              });
+              if (added.length === 0) return;
+              const nextSettings: AppSettings = {
+                ...curSettings,
+                dockStacks: [...existingStacks, ...added],
+              };
+              setSettings(nextSettings);
+              void invoke<AppSettings>("update_app_settings", { settings: nextSettings })
+                .then((saved) => {
+                  if (!cancelled && saved) setSettings(saved);
+                  showToast(
+                    added.length === 1
+                      ? `Stack añadido: ${added[0].name}`
+                      : `${added.length} stacks añadidos`
+                  );
+                })
+                .catch(showToast);
+            })
+            .catch(() => {});
         }
       }
     });
@@ -742,6 +1032,12 @@ export function DockApp() {
 
     invokeWithRetry<SystemStatusDto>("get_system_status", setSysStatus);
     invokeWithRetry<AudioStateDto>("get_audio_state", setAudio);
+    invokeWithRetry<MediaState>("get_media_state", (m) => {
+      mediaThumbUrlRef.current = m?.thumbnailDataUrl ?? null;
+      if (settingsRef.current.adaptiveGlassColor === "media") {
+        updateAdaptiveTint("media");
+      }
+    });
     invokeWithRetry<TimerStateDto>("get_timer_state", (st) => {
       if (st && typeof st.totalSec === "number") {
         setTimer(st);
@@ -770,6 +1066,7 @@ export function DockApp() {
           if (s.glassOptics) {
             saveOptics(s.glassOptics);
           }
+          updateAdaptiveTint(s.adaptiveGlassColor);
         })
         .catch(() => {
           if (cancelled || attempt >= settingsRetryDelays.length) return;
@@ -804,6 +1101,7 @@ export function DockApp() {
       void unlistenTogglePanel.then((f) => f());
       void unlistenClosePanel.then((f) => f());
       void unlistenSettings.then((f) => f());
+      void unlistenMedia.then((f) => f());
       void unlistenBottomOccupied.then((f) => f());
       void unlistenCursorLeft.then((f) => f());
       void unlistenFullscreen.then((f) => f());
@@ -812,7 +1110,52 @@ export function DockApp() {
       void unlistenReposition.then((f) => f());
       void unlistenDrop.then((f) => f());
     };
-  }, [clearSmartHideTimer, togglePanel, closePanel]);
+  }, [clearSmartHideTimer, togglePanel, closePanel, hidePreviewImmediately, isSecondary, showToast, updateAdaptiveTint]);
+
+  useEffect(() => {
+    updateAdaptiveTint(settings.adaptiveGlassColor);
+  }, [settings.adaptiveGlassColor, updateAdaptiveTint]);
+
+  const previewAppId = previewPopover?.item.id ?? null;
+  useEffect(() => {
+    if (!previewAppId) return;
+    const id = window.setInterval(() => {
+      if (
+        activePanelRef.current !== null ||
+        contextMenuRef.current !== null ||
+        activeStackRef.current !== null ||
+        smartHiddenRef.current
+      ) {
+        hidePreviewImmediately();
+        return;
+      }
+      void invoke<AppWindowPreviewDto[]>("get_app_window_previews", { appId: previewAppId })
+        .then((previews) => {
+          if (previewPopoverRef.current?.item.id !== previewAppId) return;
+          if (!Array.isArray(previews) || previews.length === 0) {
+            hidePreviewImmediately();
+            return;
+          }
+          setPreviewPopover((cur) =>
+            cur && cur.item.id === previewAppId ? { ...cur, previews } : cur
+          );
+        })
+        .catch(() => {});
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [previewAppId, hidePreviewImmediately]);
+
+  useEffect(() => {
+    const clearDrag = () => {
+      stackDragStartRef.current = null;
+    };
+    window.addEventListener("pointerup", clearDrag);
+    window.addEventListener("pointercancel", clearDrag);
+    return () => {
+      window.removeEventListener("pointerup", clearDrag);
+      window.removeEventListener("pointercancel", clearDrag);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -828,6 +1171,9 @@ export function DockApp() {
         metaTapRef.current = false;
         setContextMenu(null);
         setTrayCtxMenu(null);
+        setStackCtxMenu(null);
+        setActiveStack(null);
+        hidePreviewImmediately();
         if (activePanelRef.current) {
           closePanel();
         }
@@ -854,7 +1200,7 @@ export function DockApp() {
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [closePanel]);
+  }, [closePanel, hidePreviewImmediately]);
 
   const pinnedItems = useMemo(() => items.filter((i) => i.pinned), [items]);
   const runningUnpinned = useMemo(() => items.filter((i) => !i.pinned), [items]);
@@ -897,6 +1243,7 @@ export function DockApp() {
   const isFullWidth = dockStyle === "full-width";
   const filletPad = isNotchStyle ? 14 : 0;
 
+  const dockStacks = settings.dockStacks ?? [];
   const trayWidth = settings.dockShowStatusTray ? measuredTrayWidth : 0;
   const trayDividerWidth = settings.dockShowStatusTray ? TRAY_DIVIDER_W : 0;
   const baseSize = Math.max(36, Math.min(64, settings.dockIconSize || 46));
@@ -905,11 +1252,17 @@ export function DockApp() {
   const dividerCount = orderedEntries.filter((e) => e.dividerBefore).length;
   const slotCount = orderedEntries.length;
   const appSlotCount = Math.max(0, slotCount - 1);
+  const stackBtnSize = Math.max(30, Math.min(40, Math.round(baseSize * 0.78)));
+  const stacksClusterW =
+    dockStacks.length > 0
+      ? 1 + 6 + dockStacks.length * stackBtnSize + Math.max(0, dockStacks.length - 1) * 5 + 6
+      : 0;
   const maxSafeWidth = Math.max(320, winSize.w - 24);
   const availableForIcons =
     maxSafeWidth -
     (isFullWidth ? FULL_WIDTH_PAD_X * 2 + 24 : PILL_PAD_X * 2) -
     chevronExtraW -
+    stacksClusterW -
     trayDividerWidth -
     trayWidth -
     dividerCount * DIVIDER_W -
@@ -918,6 +1271,11 @@ export function DockApp() {
     28,
     Math.min(baseSize, Math.floor(availableForIcons / Math.max(1, slotCount)))
   );
+  const effectiveStackSize = Math.max(28, Math.min(38, Math.round(effectiveBaseSize * 0.8)));
+  const effectiveStacksW =
+    dockStacks.length > 0
+      ? 1 + 6 + dockStacks.length * effectiveStackSize + Math.max(0, dockStacks.length - 1) * 5 + 6
+      : 0;
   const pillH = effectiveBaseSize + 18;
   const pillR = isFullWidth ? 0 : isNotchStyle ? 20 : pillH / 2;
   const bottomMargin =
@@ -934,7 +1292,7 @@ export function DockApp() {
     dividerCount * DIVIDER_W;
   const staticPillW = isFullWidth
     ? winSize.w
-    : PILL_PAD_X * 2 + staticIconsW + chevronExtraW + trayDividerWidth + trayWidth;
+    : PILL_PAD_X * 2 + staticIconsW + chevronExtraW + effectiveStacksW + trayDividerWidth + trayWidth;
   const staticPillX = isFullWidth ? 0 : (winSize.w - staticPillW) / 2;
 
   const currentPillWRef = useRef(staticPillW);
@@ -945,7 +1303,7 @@ export function DockApp() {
     (mode: Exclude<PanelMode, null>, pillXPos: number, pillWPos: number) => {
       if (mode === "control-center") {
         const tw = Math.min(364, Math.max(300, winSize.w - 24));
-        const th = Math.min(466, Math.max(340, winSize.h - pillH - 36));
+        const th = Math.min(504, Math.max(380, winSize.h - pillH - 36));
         const tx = Math.round(
           Math.max(12, Math.min(winSize.w - tw - 12, pillXPos + pillWPos - tw))
         );
@@ -959,7 +1317,7 @@ export function DockApp() {
         const rawH = 44 + 12 + rows * 46 + Math.max(0, rows - 1) * 8;
         const th = Math.max(128, Math.min(288, rawH));
         const rightEdge = isFullWidth ? winSize.w - FULL_WIDTH_PAD_X : pillXPos + pillWPos;
-        const ax = rightEdge - trayDividerWidth - trayWidth - CHEVRON_W * 0.5 - 3;
+        const ax = rightEdge - trayDividerWidth - trayWidth - effectiveStacksW - CHEVRON_W * 0.5 - 3;
         const tx = Math.round(Math.max(12, Math.min(winSize.w - tw - 12, ax - tw * 0.5)));
         const ty = Math.round(Math.max(10, pillY - 14 - th));
         const ay = pillY + pillH * 0.48;
@@ -983,6 +1341,7 @@ export function DockApp() {
       pillY,
       trayWidth,
       trayDividerWidth,
+      effectiveStacksW,
       effectiveBaseSize,
       trayAppCount,
       isFullWidth,
@@ -1013,6 +1372,9 @@ export function DockApp() {
       hoveredDock ||
       activePanel !== null ||
       contextMenu !== null ||
+      activeStack !== null ||
+      stackCtxMenu !== null ||
+      previewPopover !== null ||
       isFullscreen
     ) {
       smartHiddenRef.current = false;
@@ -1033,11 +1395,15 @@ export function DockApp() {
         !hoveredDockRef.current &&
         activePanelRef.current === null &&
         contextMenuRef.current === null &&
+        activeStackRef.current === null &&
+        stackCtxMenuRef.current === null &&
+        previewPopoverRef.current === null &&
         !isFullscreenRef.current
       ) {
         setMouseX(null);
         setHoveredIdx(null);
         setStatusHovered(false);
+        hidePreviewImmediately();
         smartHiddenRef.current = true;
         setSmartHidden(true);
       }
@@ -1050,8 +1416,12 @@ export function DockApp() {
     hoveredDock,
     activePanel,
     contextMenu,
+    activeStack,
+    stackCtxMenu,
+    previewPopover,
     isFullscreen,
     clearSmartHideTimer,
+    hidePreviewImmediately,
     setDockBackdropActive,
   ]);
 
@@ -1061,7 +1431,10 @@ export function DockApp() {
       if (
         smartHiddenRef.current &&
         activePanelRef.current === null &&
-        contextMenuRef.current === null
+        contextMenuRef.current === null &&
+        activeStackRef.current === null &&
+        stackCtxMenuRef.current === null &&
+        previewPopoverRef.current === null
       ) {
         const wakeW = isFullWidth ? winSize.w : DOCK_WAKE_STRIP_W;
         const wakeX = isFullWidth ? 0 : (winSize.w - wakeW) / 2;
@@ -1140,11 +1513,51 @@ export function DockApp() {
         void invoke("set_dock_panel_hit_rect", {
           rect: [rectX, rectY, Math.max(1, rectMaxX - rectX), Math.max(1, rectMaxY - rectY)],
         }).catch(() => {});
+      } else if (activeStack) {
+        const g = computeStackPopoverGeom(activeStack, stackFiles.length, winSize.w);
+        let rectX = g.x;
+        let rectY = g.y;
+        let rectMaxX = g.x + g.w;
+        let rectMaxY = g.y + g.h;
+        if (stackCtxMenu) {
+          const sx = Math.max(8, Math.min(winSize.w - STACK_MENU_W - 8, stackCtxMenu.centerX - STACK_MENU_W * 0.5));
+          const sy = Math.max(8, stackCtxMenu.anchorY - STACK_MENU_H - 10);
+          rectX = Math.min(rectX, sx);
+          rectY = Math.min(rectY, sy);
+          rectMaxX = Math.max(rectMaxX, sx + STACK_MENU_W);
+          rectMaxY = Math.max(rectMaxY, sy + STACK_MENU_H);
+        }
+        void invoke("set_dock_panel_hit_rect", {
+          rect: [rectX, rectY, Math.max(1, rectMaxX - rectX), Math.max(1, rectMaxY - rectY)],
+        }).catch(() => {});
+      } else if (previewPopover) {
+        const g = computePreviewPopoverGeom(previewPopover, winSize.w);
+        void invoke("set_dock_panel_hit_rect", {
+          rect: [g.x, g.y - 6, g.w, g.h + 18],
+        }).catch(() => {});
+      } else if (stackCtxMenu) {
+        const sx = Math.max(8, Math.min(winSize.w - STACK_MENU_W - 8, stackCtxMenu.centerX - STACK_MENU_W * 0.5));
+        const sy = Math.max(8, stackCtxMenu.anchorY - STACK_MENU_H - 10);
+        void invoke("set_dock_panel_hit_rect", {
+          rect: [sx, sy, STACK_MENU_W, STACK_MENU_H],
+        }).catch(() => {});
       } else {
         void invoke("set_dock_panel_hit_rect", { rect: null }).catch(() => {});
       }
     },
-    [winSize.w, activePanel, renderedPanel, trayCtxMenu, panelGeometry, sendPillHitRect, isFullWidth]
+    [
+      winSize.w,
+      activePanel,
+      renderedPanel,
+      trayCtxMenu,
+      activeStack,
+      stackFiles.length,
+      stackCtxMenu,
+      previewPopover,
+      panelGeometry,
+      sendPillHitRect,
+      isFullWidth,
+    ]
   );
 
   const syncHitRectsToRustRef = useRef(syncHitRectsToRust);
@@ -1157,10 +1570,15 @@ export function DockApp() {
     syncHitRectsToRust,
     slotCount,
     effectiveBaseSize,
+    effectiveStacksW,
     trayWidth,
     settings,
     contextMenu,
     trayCtxMenu,
+    activeStack,
+    stackFiles.length,
+    stackCtxMenu,
+    previewPopover,
     renderedPanel,
     smartHidden,
     isHoveringIcon,
@@ -1179,7 +1597,14 @@ export function DockApp() {
   }, [winSize.w, winSize.h, staticPillW, pillY, sendBackdropRoi, isFullWidth, filletPad]);
 
   useEffect(() => {
-    if (activePanel !== null || renderedPanel !== null || contextMenu !== null) {
+    if (
+      activePanel !== null ||
+      renderedPanel !== null ||
+      contextMenu !== null ||
+      activeStack !== null ||
+      stackCtxMenu !== null ||
+      previewPopover !== null
+    ) {
       sendBackdropRoi(null);
       return;
     }
@@ -1191,6 +1616,9 @@ export function DockApp() {
     activePanel,
     renderedPanel,
     contextMenu,
+    activeStack,
+    stackCtxMenu,
+    previewPopover,
     smartHidden,
     isFullscreen,
     sendBackdropRoi,
@@ -1220,7 +1648,10 @@ export function DockApp() {
         smartHiddenRef.current &&
         renderedPanelRef.current === null &&
         targetPanel === null &&
-        contextMenuRef.current === null;
+        contextMenuRef.current === null &&
+        activeStackRef.current === null &&
+        stackCtxMenuRef.current === null &&
+        previewPopoverRef.current === null;
       const isFsHidden = isFullscreenRef.current;
       const shown = settingsRef.current.dockEnabled && !isSmartHidden && !isFsHidden;
 
@@ -1359,7 +1790,7 @@ export function DockApp() {
         : liquidDeform
         ? Math.min(
             winSize.w - 14,
-            PILL_PAD_X * 2 + dynamicIconsW + chevronExtraW + trayDividerWidth + trayWidth
+            PILL_PAD_X * 2 + dynamicIconsW + chevronExtraW + effectiveStacksW + trayDividerWidth + trayWidth
           )
         : staticPillW;
       const pillX = isFullWidth ? 0 : (winSize.w - pillW) / 2;
@@ -1942,6 +2373,41 @@ export function DockApp() {
           radius: 14,
         });
       }
+      const stCtx = stackCtxMenuRef.current;
+      if (stCtx) {
+        const sx = Math.max(8, Math.min(winSize.w - STACK_MENU_W - 8, stCtx.centerX - STACK_MENU_W * 0.5));
+        const sy = Math.max(8, stCtx.anchorY - STACK_MENU_H - 10);
+        caps.push({
+          x: sx,
+          y: sy,
+          w: STACK_MENU_W,
+          h: STACK_MENU_H,
+          radius: 14,
+        });
+      }
+      const stPop = activeStackRef.current;
+      if (stPop && !renPanel) {
+        const gStack = computeStackPopoverGeom(stPop, stackFilesCountRef.current, winSize.w);
+        caps.push({
+          x: gStack.x,
+          y: gStack.y,
+          w: gStack.w,
+          h: gStack.h,
+          radius: 18,
+        });
+      } else {
+        const pv = previewPopoverRef.current;
+        if (pv && !renPanel && !cm && !stCtx) {
+          const gPrev = computePreviewPopoverGeom(pv, winSize.w);
+          caps.push({
+            x: gPrev.x,
+            y: gPrev.y,
+            w: gPrev.w,
+            h: gPrev.h,
+            radius: 16,
+          });
+        }
+      }
       if (isSmartHidden && capSettled && morphSettled) {
         capsulesRef.current = [];
         if (!dockFullyHiddenRef.current) {
@@ -1980,9 +2446,38 @@ export function DockApp() {
         m[0] = 0;
         m[1] = 0;
       }
+      const mBands = musicBandsRef.current;
+      const bt = musicBandsTargetRef.current;
+      let bandsSettled = true;
+      for (let i = 0; i < 4; i++) {
+        const tgt = musicActive ? bt[i] : 0;
+        const rate = tgt > mBands[i] ? 22 : 8;
+        mBands[i] += (tgt - mBands[i]) * Math.min(1, dt * rate);
+        if (Math.abs(tgt - mBands[i]) <= 0.003) {
+          mBands[i] = tgt;
+        } else {
+          bandsSettled = false;
+        }
+      }
+
+      const aTint = adaptiveTintRef.current;
+      const aTgt = adaptiveTargetTintRef.current;
+      let adaptiveSettled = true;
+      const aStep = Math.min(1, dt * 5.0);
+      for (let i = 0; i < 4; i++) {
+        aTint[i] += (aTgt[i] - aTint[i]) * aStep;
+        if (Math.abs(aTgt[i] - aTint[i]) <= 0.002) {
+          aTint[i] = aTgt[i];
+        } else {
+          adaptiveSettled = false;
+        }
+      }
+
       const musicSettled =
         Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
-        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
+        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003)) &&
+        bandsSettled &&
+        adaptiveSettled;
 
       const fullySettled =
         mx === null &&
@@ -2005,7 +2500,10 @@ export function DockApp() {
           !isFsHidden &&
           activePanelRef.current === null &&
           renderedPanelRef.current === null &&
-          contextMenuRef.current === null
+          contextMenuRef.current === null &&
+          activeStackRef.current === null &&
+          stackCtxMenuRef.current === null &&
+          previewPopoverRef.current === null
         ) {
           sendNormalDockRoi();
         }
@@ -2030,7 +2528,10 @@ export function DockApp() {
         if (
           activePanelRef.current === null &&
           renderedPanelRef.current === null &&
-          contextMenuRef.current === null
+          contextMenuRef.current === null &&
+          activeStackRef.current === null &&
+          stackCtxMenuRef.current === null &&
+          previewPopoverRef.current === null
         ) {
           sendNormalDockRoi();
         }
@@ -2063,6 +2564,7 @@ export function DockApp() {
     winSize.h,
     trayWidth,
     trayDividerWidth,
+    effectiveStacksW,
     chevronExtraW,
     staticPillW,
     staticPillX,
@@ -2081,6 +2583,7 @@ export function DockApp() {
     if (!settings.musicReactiveGlass) {
       musicTargetRef.current.level = 0;
       musicTargetRef.current.beat = 0;
+      musicBandsTargetRef.current = [0, 0, 0, 0];
     }
     wakeDockLoopRef.current();
   }, [settings.musicReactiveGlass]);
@@ -2098,6 +2601,10 @@ export function DockApp() {
     dockBottomOccupied,
     isFullscreen,
     contextMenu,
+    activeStack,
+    stackFiles.length,
+    stackCtxMenu,
+    previewPopover,
     items,
     settings,
     winSize,
@@ -2118,6 +2625,9 @@ export function DockApp() {
 
   const handleActivate = (item: DockItemDto) => {
     setContextMenu(null);
+    setActiveStack(null);
+    setStackCtxMenu(null);
+    hidePreviewImmediately();
     if (activePanelRef.current) {
       closePanel();
     }
@@ -2131,6 +2641,7 @@ export function DockApp() {
 
   const handleMiddleClose = (item: DockItemDto) => {
     setContextMenu(null);
+    hidePreviewImmediately();
     if (!item.running || item.hwnds.length === 0) return;
     invoke<DockItemDto[]>("dock_close_item", { id: item.id })
       .then(setItems)
@@ -2140,6 +2651,9 @@ export function DockApp() {
   const handleOpenContextMenu = (e: React.MouseEvent, item: DockItemDto) => {
     e.preventDefault();
     e.stopPropagation();
+    hidePreviewImmediately();
+    setActiveStack(null);
+    setStackCtxMenu(null);
     sendBackdropRoi(null);
     const rect = e.currentTarget.getBoundingClientRect();
     setContextMenu({
@@ -2147,6 +2661,137 @@ export function DockApp() {
       centerX: rect.left + rect.width / 2,
       anchorY: pillY,
     });
+  };
+
+  const schedulePreviewOpen = (item: DockItemDto, el: HTMLDivElement | null) => {
+    cancelPreviewClose();
+    if (
+      !item.running ||
+      item.windowCount <= 0 ||
+      activePanelRef.current !== null ||
+      contextMenuRef.current !== null ||
+      activeStackRef.current !== null ||
+      stackCtxMenuRef.current !== null ||
+      smartHiddenRef.current
+    ) {
+      return;
+    }
+    previewHoveredItemIdRef.current = item.id;
+    if (previewPopoverRef.current?.item.id === item.id) return;
+    if (previewOpenTimerRef.current !== null) {
+      window.clearTimeout(previewOpenTimerRef.current);
+    }
+    previewOpenTimerRef.current = window.setTimeout(() => {
+      previewOpenTimerRef.current = null;
+      if (
+        previewHoveredItemIdRef.current !== item.id ||
+        activePanelRef.current !== null ||
+        contextMenuRef.current !== null ||
+        activeStackRef.current !== null ||
+        stackCtxMenuRef.current !== null ||
+        smartHiddenRef.current
+      ) {
+        return;
+      }
+      const rect = el?.getBoundingClientRect();
+      const centerX = rect ? rect.left + rect.width * 0.5 : winSize.w * 0.5;
+      void invoke<AppWindowPreviewDto[]>("get_app_window_previews", { appId: item.id })
+        .then((previews) => {
+          if (
+            previewHoveredItemIdRef.current !== item.id ||
+            activePanelRef.current !== null ||
+            contextMenuRef.current !== null ||
+            activeStackRef.current !== null ||
+            stackCtxMenuRef.current !== null ||
+            smartHiddenRef.current
+          ) {
+            return;
+          }
+          if (!Array.isArray(previews) || previews.length === 0) return;
+          sendBackdropRoi(null);
+          setPreviewPopover({
+            item,
+            centerX,
+            anchorY: pillY,
+            previews,
+          });
+        })
+        .catch(() => {});
+    }, 260);
+  };
+
+  const handleToggleStack = (stack: DockStackConfig, el: HTMLButtonElement) => {
+    setContextMenu(null);
+    setStackCtxMenu(null);
+    hidePreviewImmediately();
+    if (activePanelRef.current) {
+      closePanel();
+    }
+    if (activeStackRef.current?.stack.id === stack.id) {
+      setActiveStack(null);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    sendBackdropRoi(null);
+    setActiveStack({
+      stack,
+      centerX: rect.left + rect.width * 0.5,
+      anchorY: pillY,
+    });
+    setStackFiles([]);
+    setStackLoading(true);
+    void invoke<ShelfFileInfo[]>("list_stack_files", { path: stack.path })
+      .then((list) => {
+        if (activeStackRef.current?.stack.id !== stack.id) return;
+        setStackFiles(Array.isArray(list) ? list : []);
+      })
+      .catch(showToast)
+      .finally(() => {
+        if (activeStackRef.current?.stack.id === stack.id) {
+          setStackLoading(false);
+        }
+      });
+  };
+
+  const handleRemoveStack = (stackId: string) => {
+    setStackCtxMenu(null);
+    if (activeStackRef.current?.stack.id === stackId) {
+      setActiveStack(null);
+    }
+    const cur = settingsRef.current;
+    const nextStacks = (cur.dockStacks ?? []).filter((s) => s.id !== stackId);
+    const nextSettings: AppSettings = { ...cur, dockStacks: nextStacks };
+    setSettings(nextSettings);
+    void invoke<AppSettings>("update_app_settings", { settings: nextSettings })
+      .then((saved) => {
+        if (saved) setSettings(saved);
+      })
+      .catch(showToast);
+  };
+
+  const handleToggleStackViewMode = (stack: DockStackConfig) => {
+    const nextMode = stack.viewMode === "list" ? "grid" : "list";
+    const cur = settingsRef.current;
+    const nextStacks = (cur.dockStacks ?? []).map((s) =>
+      s.id === stack.id ? { ...s, viewMode: nextMode } : s
+    );
+    const nextSettings: AppSettings = { ...cur, dockStacks: nextStacks };
+    setSettings(nextSettings);
+    setActiveStack((prev) =>
+      prev && prev.stack.id === stack.id
+        ? { ...prev, stack: { ...prev.stack, viewMode: nextMode } }
+        : prev
+    );
+    setStackCtxMenu((prev) =>
+      prev && prev.stack.id === stack.id
+        ? { ...prev, stack: { ...prev.stack, viewMode: nextMode } }
+        : prev
+    );
+    void invoke<AppSettings>("update_app_settings", { settings: nextSettings })
+      .then((saved) => {
+        if (saved) setSettings(saved);
+      })
+      .catch(showToast);
   };
 
   const hoveredEntry = hoveredIdx !== null ? orderedEntries[hoveredIdx] : null;
@@ -2189,15 +2834,20 @@ export function DockApp() {
       onClick={() => {
         if (contextMenu) setContextMenu(null);
         if (trayCtxMenu) setTrayCtxMenu(null);
+        if (stackCtxMenu) setStackCtxMenu(null);
+        if (activeStack) setActiveStack(null);
+        if (previewPopover) hidePreviewImmediately();
       }}
     >
       <LiquidGlassCanvas
-        windowId="dock"
+        windowId={dockWindowId}
         active={settings.dockEnabled && !dockFullyHidden && (!isFullscreen || fsCanvasGrace)}
         powerSaver={settings.powerSaverMode}
         capsulesRef={capsulesRef}
         dockBulgeRef={dockBulgeRef}
         musicReactiveRef={musicReactiveRef}
+        musicBandsRef={musicBandsRef}
+        adaptiveTintRef={adaptiveTintRef}
         opticsRef={opticsRef}
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}
@@ -2597,6 +3247,539 @@ export function DockApp() {
         </div>
       )}
 
+      {/* Live Window Previews Popover on Hover */}
+      {previewPopover && !renderedPanel && !activeStack && !contextMenu && !stackCtxMenu && (() => {
+        const pg = computePreviewPopoverGeom(previewPopover, winSize.w);
+        return (
+          <div
+            className="dock-preview-popover"
+            onMouseEnter={cancelPreviewClose}
+            onMouseLeave={schedulePreviewClose}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              left: pg.x,
+              top: pg.y,
+              width: pg.w,
+              height: pg.h,
+              padding: PREVIEW_POPOVER_PAD,
+              borderRadius: 16,
+              display: "flex",
+              alignItems: "stretch",
+              gap: PREVIEW_CARD_GAP,
+              overflowX: "auto",
+              overflowY: "hidden",
+              zIndex: 6,
+            }}
+          >
+            {previewPopover.previews.map((prev) => {
+              const isHoveredCard = hoveredPreviewHwnd === prev.hwnd;
+              return (
+                <div
+                  key={prev.hwnd}
+                  role="button"
+                  tabIndex={0}
+                  onMouseEnter={() => setHoveredPreviewHwnd(prev.hwnd)}
+                  onMouseLeave={() =>
+                    setHoveredPreviewHwnd((cur) => (cur === prev.hwnd ? null : cur))
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    hidePreviewImmediately();
+                    void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      hidePreviewImmediately();
+                      void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
+                    }
+                  }}
+                  title={prev.title || previewPopover.item.name}
+                  style={{
+                    position: "relative",
+                    width: PREVIEW_CARD_W,
+                    flexShrink: 0,
+                    height: "100%",
+                    borderRadius: 11,
+                    padding: 6,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 5,
+                    cursor: "pointer",
+                    background: isHoveredCard
+                      ? "rgba(255, 255, 255, 0.14)"
+                      : "rgba(255, 255, 255, 0.06)",
+                    border: prev.active
+                      ? "1.5px solid var(--accent-border)"
+                      : "1px solid rgba(255, 255, 255, 0.12)",
+                    boxShadow: prev.active ? "0 0 12px var(--accent-glow)" : "none",
+                    transition:
+                      "background 140ms ease, border-color 140ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1)",
+                    transform: isHoveredCard ? "translateY(-1px)" : "none",
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 5,
+                      minWidth: 0,
+                      paddingRight: 18,
+                    }}
+                  >
+                    {previewPopover.item.iconDataUrl ? (
+                      <img
+                        src={previewPopover.item.iconDataUrl}
+                        alt=""
+                        draggable={false}
+                        style={{ width: 13, height: 13, objectFit: "contain", flexShrink: 0 }}
+                      />
+                    ) : (
+                      <AppWindow size={12} color="rgba(255,255,255,0.78)" />
+                    )}
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: prev.active ? 680 : 580,
+                        color: "rgba(255,255,255,0.92)",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {prev.title || previewPopover.item.name}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-label={`Cerrar ${prev.title || previewPopover.item.name}`}
+                    title="Cerrar ventana"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const targetAppId = previewPopover.item.id;
+                      void invoke("close_window_hwnd", { hwnd: prev.hwnd })
+                        .then(() =>
+                          invoke<AppWindowPreviewDto[]>("get_app_window_previews", {
+                            appId: targetAppId,
+                          })
+                        )
+                        .then((nextPreviews) => {
+                          if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
+                            hidePreviewImmediately();
+                          } else {
+                            setPreviewPopover((cur) =>
+                              cur && cur.item.id === targetAppId
+                                ? { ...cur, previews: nextPreviews }
+                                : cur
+                            );
+                          }
+                        })
+                        .catch(showToast);
+                    }}
+                    style={{
+                      position: "absolute",
+                      top: 5,
+                      right: 5,
+                      width: 17,
+                      height: 17,
+                      borderRadius: "50%",
+                      border: "1px solid rgba(255,255,255,0.18)",
+                      background: isHoveredCard
+                        ? "rgba(239, 68, 68, 0.85)"
+                        : "rgba(255, 255, 255, 0.12)",
+                      color: "#ffffff",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 0,
+                      cursor: "pointer",
+                      opacity: isHoveredCard ? 1 : 0,
+                      transition: "opacity 130ms ease, background 130ms ease",
+                    }}
+                  >
+                    <X size={10} strokeWidth={2.4} />
+                  </button>
+
+                  <div
+                    style={{
+                      flex: 1,
+                      minHeight: 0,
+                      borderRadius: 7,
+                      overflow: "hidden",
+                      background: "rgba(8, 12, 20, 0.56)",
+                      border: "1px solid rgba(255,255,255,0.08)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {prev.thumbnailDataUrl && !prev.minimized ? (
+                      <img
+                        src={prev.thumbnailDataUrl}
+                        alt=""
+                        draggable={false}
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
+                          display: "block",
+                        }}
+                      />
+                    ) : (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: 4,
+                          color: "rgba(255,255,255,0.58)",
+                        }}
+                      >
+                        {previewPopover.item.iconDataUrl ? (
+                          <img
+                            src={previewPopover.item.iconDataUrl}
+                            alt=""
+                            draggable={false}
+                            style={{ width: 28, height: 28, objectFit: "contain", opacity: 0.72 }}
+                          />
+                        ) : (
+                          <AppWindow size={24} />
+                        )}
+                        <span style={{ fontSize: 9.5, fontWeight: 550 }}>
+                          {prev.minimized ? "Minimizada" : "Sin vista previa"}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
+
+      {/* Folder Stack Popover */}
+      {activeStack && !renderedPanel && (() => {
+        const sg = computeStackPopoverGeom(activeStack, stackFiles.length, winSize.w);
+        const isList = activeStack.stack.viewMode === "list";
+        return (
+          <div
+            className="dock-stack-popover"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "absolute",
+              left: sg.x,
+              top: sg.y,
+              width: sg.w,
+              height: sg.h,
+              padding: "10px 12px 12px",
+              borderRadius: 18,
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+              zIndex: 6,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexShrink: 0,
+              }}
+            >
+              <div
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  minWidth: 0,
+                  flex: 1,
+                }}
+              >
+                <Folder size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
+                <span
+                  title={activeStack.stack.path}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 670,
+                    color: "rgba(255,255,255,0.92)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {activeStack.stack.name}
+                </span>
+              </div>
+
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  title={isList ? "Vista cuadrícula" : "Vista lista"}
+                  aria-label={isList ? "Vista cuadrícula" : "Vista lista"}
+                  onClick={() => handleToggleStackViewMode(activeStack.stack)}
+                >
+                  {isList ? <LayoutGrid size={12.5} /> : <List size={12.5} />}
+                </button>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  title="Abrir carpeta"
+                  aria-label="Abrir carpeta"
+                  onClick={() => {
+                    const p = activeStack.stack.path;
+                    setActiveStack(null);
+                    void invoke("open_file_default", { path: p }).catch(showToast);
+                  }}
+                >
+                  <FolderOpen size={12.5} />
+                </button>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  title="Cerrar"
+                  aria-label="Cerrar stack"
+                  onClick={() => setActiveStack(null)}
+                >
+                  <X size={12.5} />
+                </button>
+              </div>
+            </div>
+
+            {stackLoading ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: 11.5,
+                  color: "rgba(255,255,255,0.62)",
+                }}
+              >
+                Cargando carpeta...
+              </div>
+            ) : stackFiles.length === 0 ? (
+              <div
+                style={{
+                  flex: 1,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  fontSize: 11.5,
+                  color: "rgba(255,255,255,0.58)",
+                }}
+              >
+                Carpeta vacía
+              </div>
+            ) : (
+              <div
+                className="glass-scroll"
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: isList ? "flex" : "grid",
+                  flexDirection: isList ? "column" : undefined,
+                  gridTemplateColumns: isList ? undefined : "repeat(4, minmax(0, 1fr))",
+                  gap: isList ? 5 : 8,
+                  alignContent: "start",
+                  paddingRight: 2,
+                }}
+              >
+                {stackFiles.map((file) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    className="tray-overflow-tile"
+                    title={`${file.name}${file.sizeLabel ? ` · ${file.sizeLabel}` : ""}\nClic: abrir · Clic derecho: mostrar en Explorador`}
+                    onPointerDown={(e) => {
+                      if (e.button === 0) {
+                        stackSuppressClickRef.current = false;
+                        stackDragStartRef.current = { x: e.clientX, y: e.clientY, path: file.path };
+                      }
+                    }}
+                    onPointerMove={(e) => {
+                      const start = stackDragStartRef.current;
+                      if (!start || start.path !== file.path) return;
+                      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) {
+                        stackDragStartRef.current = null;
+                        stackSuppressClickRef.current = true;
+                        void invoke("start_file_drag", { paths: [file.path] }).catch(showToast);
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (stackSuppressClickRef.current) {
+                        stackSuppressClickRef.current = false;
+                        return;
+                      }
+                      setActiveStack(null);
+                      void invoke("open_file_default", { path: file.path }).catch(showToast);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setActiveStack(null);
+                      void invoke("reveal_in_explorer", { path: file.path }).catch(showToast);
+                    }}
+                    style={{
+                      width: "100%",
+                      height: isList ? 36 : 76,
+                      padding: isList ? "4px 8px" : "6px 4px",
+                      borderRadius: 11,
+                      display: "flex",
+                      flexDirection: isList ? "row" : "column",
+                      alignItems: "center",
+                      justifyContent: isList ? "flex-start" : "center",
+                      gap: isList ? 8 : 5,
+                      textAlign: isList ? "left" : "center",
+                      minWidth: 0,
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: isList ? 24 : 38,
+                        height: isList ? 24 : 38,
+                        borderRadius: 7,
+                        overflow: "hidden",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                        background: file.thumbnailDataUrl
+                          ? "rgba(255,255,255,0.06)"
+                          : "rgba(255,255,255,0.08)",
+                      }}
+                    >
+                      {file.thumbnailDataUrl ? (
+                        <img
+                          src={file.thumbnailDataUrl}
+                          alt=""
+                          draggable={false}
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: file.isVisualThumb ? "cover" : "contain",
+                          }}
+                        />
+                      ) : file.isDir ? (
+                        <Folder size={isList ? 14 : 20} color="var(--accent)" />
+                      ) : (
+                        <FolderOpen size={isList ? 14 : 18} color="rgba(255,255,255,0.75)" />
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        minWidth: 0,
+                        flex: isList ? 1 : undefined,
+                        width: isList ? undefined : "100%",
+                        display: "flex",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: isList ? 11.5 : 10,
+                          fontWeight: 560,
+                          color: "rgba(255,255,255,0.92)",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {file.name}
+                      </span>
+                      {isList && file.sizeLabel && (
+                        <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.52)" }}>
+                          {file.sizeLabel}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Stack Right-Click Context Menu */}
+      {stackCtxMenu && (
+        <div
+          className="dock-context-menu"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "absolute",
+            left: Math.max(
+              8,
+              Math.min(winSize.w - STACK_MENU_W - 8, stackCtxMenu.centerX - STACK_MENU_W * 0.5)
+            ),
+            top: Math.max(8, stackCtxMenu.anchorY - STACK_MENU_H - 10),
+            width: STACK_MENU_W,
+            padding: 6,
+            borderRadius: 14,
+            display: "flex",
+            flexDirection: "column",
+            gap: 2,
+            zIndex: 7,
+          }}
+        >
+          <div
+            style={{
+              fontSize: 10.5,
+              fontWeight: 650,
+              color: "rgba(255,255,255,0.55)",
+              padding: "3px 8px 4px",
+              whiteSpace: "nowrap",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              borderBottom: "1px solid rgba(255,255,255,0.1)",
+              marginBottom: 2,
+            }}
+          >
+            {stackCtxMenu.stack.name}
+          </div>
+          <button
+            type="button"
+            className="dock-menu-btn"
+            onClick={() => {
+              const p = stackCtxMenu.stack.path;
+              setStackCtxMenu(null);
+              void invoke("open_file_default", { path: p }).catch(showToast);
+            }}
+          >
+            <FolderOpen size={12} /> Abrir carpeta
+          </button>
+          <button
+            type="button"
+            className="dock-menu-btn"
+            onClick={() => handleToggleStackViewMode(stackCtxMenu.stack)}
+          >
+            {stackCtxMenu.stack.viewMode === "list" ? (
+              <>
+                <LayoutGrid size={12} /> Vista cuadrícula
+              </>
+            ) : (
+              <>
+                <List size={12} /> Vista lista
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            className="dock-menu-btn danger"
+            onClick={() => handleRemoveStack(stackCtxMenu.stack.id)}
+          >
+            <Trash2 size={12} /> Quitar stack
+          </button>
+        </div>
+      )}
+
       {/* Right-Click Context Menu */}
       {contextMenu && (
         <div
@@ -2706,7 +3889,15 @@ export function DockApp() {
       )}
 
       {/* Floating Hovered App Tooltip */}
-      {hoveredLabel && hoveredBtnRect && hoveredItemId && !smartHidden && !contextMenu && !renderedPanel && (
+      {hoveredLabel &&
+        hoveredBtnRect &&
+        hoveredItemId &&
+        !smartHidden &&
+        !contextMenu &&
+        !renderedPanel &&
+        !activeStack &&
+        !stackCtxMenu &&
+        !previewPopover && (
         <div
           key={hoveredItemId}
           className="dock-tooltip-pop"
@@ -2733,7 +3924,14 @@ export function DockApp() {
       )}
 
       {/* Control Center Status Tooltip */}
-      {statusHovered && statusClusterRef.current && !smartHidden && !contextMenu && !renderedPanel && (
+      {statusHovered &&
+        statusClusterRef.current &&
+        !smartHidden &&
+        !contextMenu &&
+        !renderedPanel &&
+        !activeStack &&
+        !stackCtxMenu &&
+        !previewPopover && (
         <div
           key="__status-cluster"
           className="dock-tooltip-pop"
@@ -2875,7 +4073,10 @@ export function DockApp() {
               entry.item.hwnds.length > 0 &&
               !smartHidden &&
               !contextMenu &&
-              !renderedPanel;
+              !renderedPanel &&
+              !activeStack &&
+              !stackCtxMenu &&
+              !previewPopover;
 
             return (
               <div key={itemKey} style={{ display: "flex", alignItems: "center", gap }}>
@@ -2896,8 +4097,20 @@ export function DockApp() {
                     iconRefs.current[idx] = el;
                   }}
                   className="dock-icon-wrap"
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx((cur) => (cur === idx ? null : cur))}
+                  onMouseEnter={() => {
+                    setHoveredIdx(idx);
+                    if (entry.kind === "app") {
+                      schedulePreviewOpen(entry.item, iconRefs.current[idx]);
+                    } else {
+                      hidePreviewImmediately();
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    setHoveredIdx((cur) => (cur === idx ? null : cur));
+                    if (entry.kind === "app") {
+                      schedulePreviewClose();
+                    }
+                  }}
                   style={{
                     position: "relative",
                     width: effectiveBaseSize,
@@ -3059,6 +4272,80 @@ export function DockApp() {
                   />
                 </button>
               </div>
+
+              {dockStacks.length > 0 && (
+                <div
+                  onMouseEnter={() => {
+                    setHoveredIdx(null);
+                    setMouseX(null);
+                  }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    flexShrink: 0,
+                    paddingRight: 2,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 1,
+                      height: Math.round(effectiveBaseSize * 0.52),
+                      background: "rgba(255, 255, 255, 0.2)",
+                      marginRight: 1,
+                      flexShrink: 0,
+                    }}
+                  />
+                  {dockStacks.map((stack) => {
+                    const isOpenStack = activeStack?.stack.id === stack.id;
+                    return (
+                      <button
+                        key={stack.id}
+                        type="button"
+                        className={`dock-util-badge ${isOpenStack ? "active" : ""}`}
+                        title={stack.name}
+                        aria-label={`Abrir stack ${stack.name}`}
+                        aria-expanded={isOpenStack}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleStack(stack, e.currentTarget);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          hidePreviewImmediately();
+                          setContextMenu(null);
+                          setActiveStack(null);
+                          sendBackdropRoi(null);
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setStackCtxMenu({
+                            stack,
+                            centerX: rect.left + rect.width * 0.5,
+                            anchorY: pillY,
+                          });
+                        }}
+                        style={{
+                          width: effectiveStackSize,
+                          height: effectiveStackSize,
+                          borderRadius: 11,
+                          padding: 0,
+                          cursor: "pointer",
+                          flexShrink: 0,
+                          border: isOpenStack
+                            ? "1px solid var(--accent-border)"
+                            : "1px solid rgba(255,255,255,0.14)",
+                          background: isOpenStack
+                            ? "var(--accent-soft)"
+                            : "rgba(255,255,255,0.08)",
+                          color: isOpenStack ? "var(--accent)" : "rgba(255,255,255,0.88)",
+                        }}
+                      >
+                        <Folder size={Math.round(effectiveStackSize * 0.52)} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {settings.dockShowStatusTray && (
                 <>

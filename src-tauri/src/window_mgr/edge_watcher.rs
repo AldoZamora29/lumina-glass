@@ -1,8 +1,9 @@
 use super::appbar::{compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard};
 use super::fullscreen::{check_edges_occupied_on_primary, is_fullscreen_app_active};
 use super::overlay::{
-    compute_dock_bounds, compute_notch_bounds, get_primary_monitor_rect, get_primary_work_area,
-    move_and_resize_if_changed, reposition_all_overlays, set_window_cloaked, MonitorRect,
+    compute_dock_bounds, compute_notch_bounds, get_monitor_at_point, get_primary_monitor_rect,
+    get_primary_work_area, move_and_resize_if_changed, reposition_all_overlays,
+    reposition_side_hud_to_monitor, set_window_cloaked, MonitorRect,
 };
 use super::widgets::WidgetManager;
 use crate::dock::taskbar::TaskbarGuard;
@@ -59,6 +60,7 @@ pub struct InteractionInner {
     pub side_hud_pinned: bool,
     pub side_hud_osd_active: bool,
     pub side_hud_volume_osd_until: Option<Instant>,
+    pub side_hud_follow_cursor_monitor: bool,
     pub edge_enabled: bool,
     pub hide_in_fullscreen: bool,
     pub edge_config: EdgeConfig,
@@ -95,6 +97,7 @@ impl InteractionState {
                 side_hud_pinned: false,
                 side_hud_osd_active: false,
                 side_hud_volume_osd_until: None,
+                side_hud_follow_cursor_monitor: true,
                 edge_enabled: true,
                 hide_in_fullscreen: true,
                 edge_config: EdgeConfig::default(),
@@ -113,6 +116,7 @@ impl InteractionState {
 
     pub fn apply_settings(&self, s: &AppSettings) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.side_hud_follow_cursor_monitor = s.side_hud_follow_cursor_monitor;
         g.edge_enabled = s.edge_enabled;
         g.hide_in_fullscreen = s.hide_in_fullscreen;
         g.edge_config.dwell_ms = s.edge_dwell_ms;
@@ -329,6 +333,7 @@ pub fn spawn_edge_watcher(
             let mut last_bottom_occupied = dock_bottom_occupied.load(Ordering::Acquire);
             let mut last_display_snapshot = get_display_snapshot(&app);
             let mut last_mon_scale = (last_display_snapshot.0, last_display_snapshot.2);
+            let mut current_hud_mon = last_display_snapshot.0;
             let mut edge_dwell_start: Option<Instant> = None;
             let mut exit_start: Option<Instant> = None;
             let mut pending_disable_cursor_at: Option<Instant> = None;
@@ -418,6 +423,7 @@ pub fn spawn_edge_watcher(
                             mon_scale_changed,
                             dock_ready,
                         );
+                        current_hud_mon = next_snap.0;
                         widgets.clamp_all_to_virtual_screen(&app, &store);
                     }
                 }
@@ -775,11 +781,17 @@ pub fn spawn_edge_watcher(
                 }
 
                 if !snap.side_hud_open && !promoted_from_volume_osd {
+                    let (active_mon, _, active_scale) =
+                        if snap.side_hud_follow_cursor_monitor && !snap.side_hud_osd_active {
+                            get_monitor_at_point(pt.x, pt.y)
+                        } else {
+                            (snap.monitor, snap.monitor, scale)
+                        };
                     let in_band = snap.edge_enabled
                         && is_cursor_in_right_trigger_band(
                             pt.x,
                             pt.y,
-                            snap.monitor,
+                            active_mon,
                             &snap.edge_config,
                         );
                     if in_band && !lbutton_down {
@@ -788,6 +800,21 @@ pub fn spawn_edge_watcher(
                             edge_dwell_start = None;
                             exit_start = None;
                             pending_disable_cursor_at = None;
+
+                            if active_mon != current_hud_mon {
+                                let new_hud_rect = reposition_side_hud_to_monitor(
+                                    &app,
+                                    &store,
+                                    active_mon,
+                                    active_scale,
+                                );
+                                current_hud_mon = active_mon;
+                                state
+                                    .inner
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .hud_panel_rect = new_hud_rect;
+                            }
 
                             state
                                 .inner

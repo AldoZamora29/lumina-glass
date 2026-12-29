@@ -1,5 +1,12 @@
 import type { GlassOptics } from "../engine/LiquidGlassCanvas";
 
+export interface DockStackConfig {
+  id: string;
+  name: string;
+  path: string;
+  viewMode: "grid" | "list" | string;
+}
+
 export interface AppSettings {
   edgeEnabled: boolean;
   edgeDwellMs: number;
@@ -46,6 +53,23 @@ export interface AppSettings {
   musicReactiveGlass: boolean;
   glassOptics?: GlassOptics | null;
   dockSchemaVersion?: number;
+  dndEnabled: boolean;
+  dndLinkPomodoro: boolean;
+  notchShowLyrics: boolean;
+  notchMonitorIndex: number;
+  dockMonitorIndex: number;
+  dockDuplicateSecondary: boolean;
+  sideHudFollowCursorMonitor: boolean;
+  spotlightEnabled: boolean;
+  adaptiveGlassColor: "off" | "media" | "wallpaper";
+  autoThemeScheduleEnabled: boolean;
+  autoThemeDayPreset: string;
+  autoThemeNightPreset: string;
+  autoThemeDayHour: number;
+  autoThemeNightHour: number;
+  autoGameModeEnabled: boolean;
+  autoBatteryOpticsEnabled: boolean;
+  dockStacks: DockStackConfig[];
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -93,6 +117,23 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   mediaArtBgOpacity: 0.25,
   musicReactiveGlass: true,
   glassOptics: null,
+  dndEnabled: false,
+  dndLinkPomodoro: false,
+  notchShowLyrics: true,
+  notchMonitorIndex: -1,
+  dockMonitorIndex: -1,
+  dockDuplicateSecondary: false,
+  sideHudFollowCursorMonitor: true,
+  spotlightEnabled: true,
+  adaptiveGlassColor: "off",
+  autoThemeScheduleEnabled: false,
+  autoThemeDayPreset: "crystal",
+  autoThemeNightPreset: "obsidian",
+  autoThemeDayHour: 7,
+  autoThemeNightHour: 19,
+  autoGameModeEnabled: true,
+  autoBatteryOpticsEnabled: false,
+  dockStacks: [],
 };
 
 export function applyAccentColor(hex: string): void {

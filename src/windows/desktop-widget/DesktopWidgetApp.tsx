@@ -2,21 +2,31 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ArrowDown,
+  ArrowUp,
   Bell,
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   GripHorizontal,
   Lock,
   Music2,
   Pause,
   Play,
+  Plus,
+  RefreshCw,
   RotateCcw,
   SkipBack,
   SkipForward,
   Sparkles,
+  Trash2,
   Unlock,
+  Wifi,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   LiquidGlassCanvas,
   applyOpticsFromSettings,
@@ -33,6 +43,11 @@ import {
 } from "../notch/ClockPomodoroTab";
 import { EMPTY_METRICS, type SystemMetrics } from "../notch/MetricsTab";
 import { EMPTY_MEDIA_STATE, type MediaState } from "../notch/MusicTab";
+import {
+  EMPTY_WEATHER,
+  renderWeatherIcon,
+  type WeatherStateDto,
+} from "../notch/NotchWeatherTab";
 
 export interface DesktopWidgetConfig {
   id: string;
@@ -56,6 +71,138 @@ export interface PomodoroSyncState {
 interface Props {
   widgetId: string;
   kind: string;
+}
+
+interface AudioReactiveSampleDto {
+  level?: number;
+  beat?: number;
+  bands?: number[];
+}
+
+interface ExtendedSystemMetrics extends SystemMetrics {
+  netRxKbps?: number;
+  netTxKbps?: number;
+}
+
+interface TodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+interface NetPoint {
+  rx: number;
+  tx: number;
+}
+
+const ZERO_BANDS = [0, 0, 0, 0, 0, 0, 0, 0];
+const MAX_NET_POINTS = 24;
+const WEEKDAYS_ES = ["L", "M", "X", "J", "V", "S", "D"];
+
+function formatNetSpeed(kbps: number): string {
+  const safe = Number.isFinite(kbps) && kbps > 0 ? kbps : 0;
+  if (safe >= 1024) return `${(safe / 1024).toFixed(safe >= 10240 ? 0 : 1)} MB/s`;
+  if (safe >= 100) return `${safe.toFixed(0)} KB/s`;
+  return `${safe.toFixed(1)} KB/s`;
+}
+
+function loadTodoItems(widgetId: string): TodoItem[] {
+  try {
+    const raw = window.localStorage.getItem(`lumina-widget-todo-${widgetId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is TodoItem =>
+          Boolean(item) &&
+          typeof item.id === "string" &&
+          typeof item.text === "string" &&
+          typeof item.done === "boolean"
+      )
+      .slice(0, 80);
+  } catch {
+    return [];
+  }
+}
+
+function saveTodoItems(widgetId: string, items: TodoItem[]): void {
+  try {
+    window.localStorage.setItem(`lumina-widget-todo-${widgetId}`, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function NetworkSparkline({ history }: { history: NetPoint[] }) {
+  const pts =
+    history.length >= 2
+      ? history
+      : history.length === 1
+      ? [history[0], history[0]]
+      : [
+          { rx: 0, tx: 0 },
+          { rx: 0, tx: 0 },
+        ];
+  const w = 180;
+  const h = 48;
+  const peak = Math.max(
+    10,
+    ...pts.map((p) => Math.max(Number.isFinite(p.rx) ? p.rx : 0, Number.isFinite(p.tx) ? p.tx : 0))
+  );
+  const stepX = w / Math.max(1, pts.length - 1);
+
+  const buildPath = (pick: (p: NetPoint) => number) =>
+    pts
+      .map((p, i) => {
+        const val = Math.max(0, Number.isFinite(pick(p)) ? pick(p) : 0);
+        const x = i * stepX;
+        const y = h - 4 - (val / peak) * (h - 9);
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+
+  const rxLine = buildPath((p) => p.rx);
+  const txLine = buildPath((p) => p.tx);
+  const rxArea = `${rxLine} L${w},${h} L0,${h} Z`;
+  const txArea = `${txLine} L${w},${h} L0,${h} Z`;
+
+  return (
+    <svg
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      style={{ width: "100%", height: "100%", minHeight: 36, display: "block" }}
+    >
+      <defs>
+        <linearGradient id="w-net-rx-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.34" />
+          <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.02" />
+        </linearGradient>
+        <linearGradient id="w-net-tx-grad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#34d399" stopOpacity="0.26" />
+          <stop offset="100%" stopColor="#34d399" stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <path d={rxArea} fill="url(#w-net-rx-grad)" />
+      <path d={txArea} fill="url(#w-net-tx-grad)" />
+      <path
+        d={rxLine}
+        fill="none"
+        stroke="#38bdf8"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d={txLine}
+        fill="none"
+        stroke="#34d399"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
 }
 
 const STARTUP_RETRY_DELAYS_MS = [60, 120, 250, 400, 600];
@@ -95,10 +242,23 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   const [powerSaverMode, setPowerSaverMode] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
-  const [metrics, setMetrics] = useState<SystemMetrics>(EMPTY_METRICS);
+  const [metrics, setMetrics] = useState<ExtendedSystemMetrics>(EMPTY_METRICS);
   const [pomo, setPomo] = useState<TimerStateDto>(DEFAULT_TIMER_STATE);
   const [noteDraft, setNoteDraft] = useState("");
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
+  const [audioBands, setAudioBands] = useState<number[]>(ZERO_BANDS);
+  const [weather, setWeather] = useState<WeatherStateDto>(EMPTY_WEATHER);
+  const [weatherRefreshing, setWeatherRefreshing] = useState(false);
+  const [weatherError, setWeatherError] = useState<string | null>(null);
+  const [todoItems, setTodoItems] = useState<TodoItem[]>(() =>
+    kind === "todo" ? loadTodoItems(widgetId) : []
+  );
+  const [todoDraft, setTodoDraft] = useState("");
+  const [calMonth, setCalMonth] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
+  const [netHistory, setNetHistory] = useState<NetPoint[]>([]);
   const noteLoadedRef = useRef(false);
   const noteSaveTimerRef = useRef<number | null>(null);
   const noteDraftRef = useRef("");
@@ -192,11 +352,22 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
   }, [isGlass, isFullscreen]);
 
   useEffect(() => {
-    if (kind !== "clock") return;
+    if (kind !== "clock" && kind !== "calendar") return;
     setNow(new Date());
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const intervalMs = kind === "clock" ? 1000 : 60_000;
+    const id = window.setInterval(() => setNow(new Date()), intervalMs);
     return () => clearInterval(id);
   }, [kind]);
+
+  useEffect(() => {
+    if (kind !== "todo") return;
+    setTodoItems(loadTodoItems(widgetId));
+  }, [kind, widgetId]);
+
+  useEffect(() => {
+    if (kind !== "todo") return;
+    saveTodoItems(widgetId, todoItems);
+  }, [kind, widgetId, todoItems]);
 
   useEffect(() => {
     let cancelled = false;
@@ -288,15 +459,69 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
           setMedia(ev.payload);
         })
       );
+      cleanups.push(
+        listen<AudioReactiveSampleDto>("audio:reactive", (ev) => {
+          const rawBands = ev.payload?.bands;
+          if (Array.isArray(rawBands) && rawBands.length > 0) {
+            setAudioBands(
+              Array.from({ length: 8 }, (_, idx) => {
+                const v = rawBands[idx] ?? 0;
+                return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+              })
+            );
+          } else {
+            const lvl = Number.isFinite(ev.payload?.level) ? ev.payload!.level! : 0;
+            const clamped = Math.max(0, Math.min(1, lvl));
+            setAudioBands([
+              clamped * 0.85,
+              clamped * 1.0,
+              clamped * 0.92,
+              clamped * 0.78,
+              clamped * 0.88,
+              clamped * 0.7,
+              clamped * 0.62,
+              clamped * 0.5,
+            ]);
+          }
+        })
+      );
     } else if (kind === "metrics") {
-      invoke<SystemMetrics>("get_system_metrics")
+      invoke<ExtendedSystemMetrics>("get_system_metrics")
         .then((m) => {
           if (!cancelled) setMetrics(m);
         })
         .catch(() => {});
       cleanups.push(
-        listen<SystemMetrics>("metrics:changed", (ev) => {
+        listen<ExtendedSystemMetrics>("metrics:changed", (ev) => {
           setMetrics(ev.payload);
+        })
+      );
+    } else if (kind === "network") {
+      const pushSample = (m: ExtendedSystemMetrics) => {
+        const rx = Number.isFinite(m.netRxKbps) ? Math.max(0, m.netRxKbps!) : 0;
+        const tx = Number.isFinite(m.netTxKbps) ? Math.max(0, m.netTxKbps!) : 0;
+        setMetrics(m);
+        setNetHistory((prev) => [...prev.slice(-(MAX_NET_POINTS - 1)), { rx, tx }]);
+      };
+      invoke<ExtendedSystemMetrics>("get_system_metrics")
+        .then((m) => {
+          if (!cancelled && m) pushSample(m);
+        })
+        .catch(() => {});
+      cleanups.push(
+        listen<ExtendedSystemMetrics>("metrics:changed", (ev) => {
+          if (ev.payload) pushSample(ev.payload);
+        })
+      );
+    } else if (kind === "weather") {
+      invoke<WeatherStateDto>("get_weather_state")
+        .then((w) => {
+          if (!cancelled && w) setWeather(w);
+        })
+        .catch(() => {});
+      cleanups.push(
+        listen<WeatherStateDto>("weather:changed", (ev) => {
+          if (ev.payload) setWeather(ev.payload);
         })
       );
     } else if (kind === "pomodoro") {
@@ -367,6 +592,63 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
 
   const scaleFactor = config.scale === "sm" ? 0.88 : config.scale === "lg" ? 1.14 : 1;
 
+  const calendarCells = useMemo(() => {
+    const year = calMonth.getFullYear();
+    const month = calMonth.getMonth();
+    const first = new Date(year, month, 1);
+    const startOffset = (first.getDay() + 6) % 7; // Monday = 0
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells: Array<{ day: number; inMonth: boolean }> = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push({ day: 0, inMonth: false });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      cells.push({ day: d, inMonth: true });
+    }
+    while (cells.length % 7 !== 0) {
+      cells.push({ day: 0, inMonth: false });
+    }
+    return cells;
+  }, [calMonth]);
+
+  const addTodo = () => {
+    const text = todoDraft.trim();
+    if (!text) return;
+    setTodoItems((prev) => [
+      { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, text, done: false },
+      ...prev,
+    ]);
+    setTodoDraft("");
+  };
+
+  const toggleTodo = (id: string) => {
+    setTodoItems((prev) => prev.map((it) => (it.id === id ? { ...it, done: !it.done } : it)));
+  };
+
+  const removeTodo = (id: string) => {
+    setTodoItems((prev) => prev.filter((it) => it.id !== id));
+  };
+
+  const handleWeatherRefresh = async () => {
+    if (weatherRefreshing) return;
+    setWeatherRefreshing(true);
+    setWeatherError(null);
+    const minSpin = new Promise<void>((resolve) => window.setTimeout(resolve, 480));
+    try {
+      const [res] = await Promise.allSettled([
+        invoke<WeatherStateDto>("refresh_weather"),
+        minSpin,
+      ]);
+      if (res.status === "fulfilled" && res.value) {
+        setWeather(res.value);
+      } else {
+        setWeatherError("No se pudo actualizar");
+      }
+    } finally {
+      setWeatherRefreshing(false);
+    }
+  };
+
   return (
     <div
       onMouseEnter={() => setHovered(true)}
@@ -392,7 +674,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
       <div
         onPointerDown={(e) => {
           if (config.locked || kind === "notes") return;
-          if ((e.target as HTMLElement).closest("button, textarea, input")) return;
+          if ((e.target as HTMLElement).closest("button, textarea, input, select")) return;
           if (e.button === 0) startDrag();
         }}
         style={{
@@ -608,41 +890,63 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
               >
                 {media.hasSession ? media.artist || media.sourceApp : "Reproduce algo para controlar"}
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 2 }}>
-                <button
-                  type="button"
-                  className="media-btn"
-                  style={{ width: 24, height: 24 }}
-                  title="Anterior"
-                  aria-label="Anterior"
-                  onClick={() => void invoke("media_prev").catch(() => {})}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 2 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="media-btn"
+                    style={{ width: 24, height: 24 }}
+                    title="Anterior"
+                    aria-label="Anterior"
+                    onClick={() => void invoke("media_prev").catch(() => {})}
+                  >
+                    <SkipBack size={13} fill="currentColor" />
+                  </button>
+                  <button
+                    type="button"
+                    className="media-play-btn"
+                    style={{ width: 28, height: 28 }}
+                    title={media.isPlaying ? "Pausar" : "Reproducir"}
+                    aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
+                    onClick={() => void invoke("media_play_pause").catch(() => {})}
+                  >
+                    {media.isPlaying ? (
+                      <Pause size={13} fill="currentColor" />
+                    ) : (
+                      <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="media-btn"
+                    style={{ width: 24, height: 24 }}
+                    title="Siguiente"
+                    aria-label="Siguiente"
+                    onClick={() => void invoke("media_next").catch(() => {})}
+                  >
+                    <SkipForward size={13} fill="currentColor" />
+                  </button>
+                </div>
+
+                {/* Live 8-band FFT Spectrum Visualizer */}
+                <div
+                  className="fft-spectrum"
+                  aria-hidden="true"
+                  style={{ height: Math.round(18 * scaleFactor), opacity: media.isPlaying ? 0.95 : 0.32 }}
                 >
-                  <SkipBack size={13} fill="currentColor" />
-                </button>
-                <button
-                  type="button"
-                  className="media-play-btn"
-                  style={{ width: 28, height: 28 }}
-                  title={media.isPlaying ? "Pausar" : "Reproducir"}
-                  aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
-                  onClick={() => void invoke("media_play_pause").catch(() => {})}
-                >
-                  {media.isPlaying ? (
-                    <Pause size={13} fill="currentColor" />
-                  ) : (
-                    <Play size={13} fill="currentColor" style={{ marginLeft: 1 }} />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="media-btn"
-                  style={{ width: 24, height: 24 }}
-                  title="Siguiente"
-                  aria-label="Siguiente"
-                  onClick={() => void invoke("media_next").catch(() => {})}
-                >
-                  <SkipForward size={13} fill="currentColor" />
-                </button>
+                  {audioBands.map((band, idx) => {
+                    const level = media.isPlaying ? Math.max(0.14, Math.min(1, band)) : 0.14;
+                    return (
+                      <span
+                        key={idx}
+                        className="fft-bar"
+                        style={{
+                          transform: `scaleY(${level.toFixed(3)})`,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </div>
@@ -894,6 +1198,398 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
             />
           </div>
         )}
+
+        {/* TODO WIDGET */}
+        {kind === "todo" && (() => {
+          const total = todoItems.length;
+          const doneCount = todoItems.filter((t) => t.done).length;
+          const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
+          return (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 6, minHeight: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 650,
+                    color: "rgba(255,255,255,0.68)",
+                    letterSpacing: "0.05em",
+                    textTransform: "uppercase",
+                  }}
+                >
+                  Tareas rápidas
+                </span>
+                <span className="tabular-nums" style={{ fontSize: 10, color: "rgba(255,255,255,0.52)" }}>
+                  {doneCount}/{total} completadas
+                </span>
+              </div>
+
+              <div
+                style={{
+                  width: "100%",
+                  height: 3,
+                  borderRadius: 999,
+                  background: "rgba(255,255,255,0.1)",
+                  overflow: "hidden",
+                  flexShrink: 0,
+                }}
+              >
+                <div
+                  style={{
+                    width: `${pct}%`,
+                    height: "100%",
+                    borderRadius: 999,
+                    background: pct === 100 && total > 0 ? "#34d399" : "var(--accent)",
+                    transition: "width 240ms cubic-bezier(0.22, 1, 0.36, 1), background 200ms ease",
+                  }}
+                />
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  addTodo();
+                }}
+                style={{ display: "flex", gap: 5, flexShrink: 0 }}
+              >
+                <input
+                  type="text"
+                  value={todoDraft}
+                  placeholder="Nueva tarea..."
+                  onChange={(e) => setTodoDraft(e.target.value)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    height: 24,
+                    borderRadius: 8,
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    background: "rgba(0,0,0,0.22)",
+                    color: "#ffffff",
+                    fontSize: Math.round(11.5 * scaleFactor),
+                    padding: "0 8px",
+                    outline: "none",
+                    userSelect: "text",
+                    fontFamily: "inherit",
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="shelf-icon-btn"
+                  title="Añadir tarea"
+                  aria-label="Añadir tarea"
+                  disabled={!todoDraft.trim()}
+                  style={{
+                    width: 24,
+                    height: 24,
+                    borderRadius: 8,
+                    background: todoDraft.trim() ? "var(--accent-soft)" : "rgba(255,255,255,0.06)",
+                    border: "1px solid rgba(255,255,255,0.14)",
+                    color: todoDraft.trim() ? "var(--accent)" : "rgba(255,255,255,0.45)",
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
+              </form>
+
+              <div
+                className="glass-scroll"
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 3,
+                  paddingRight: 2,
+                }}
+              >
+                {todoItems.length === 0 ? (
+                  <div
+                    style={{
+                      flex: 1,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: 11,
+                      color: "rgba(255,255,255,0.42)",
+                    }}
+                  >
+                    Sin tareas pendientes
+                  </div>
+                ) : (
+                  todoItems.map((item) => (
+                    <div key={item.id} className={`widget-todo-row${item.done ? " done" : ""}`}>
+                      <button
+                        type="button"
+                        className={`widget-todo-check${item.done ? " checked" : ""}`}
+                        aria-label={item.done ? "Marcar como pendiente" : "Completar tarea"}
+                        onClick={() => toggleTodo(item.id)}
+                      >
+                        {item.done && <Check size={10} strokeWidth={3} />}
+                      </button>
+                      <span
+                        onClick={() => toggleTodo(item.id)}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: Math.round(11.5 * scaleFactor),
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          textDecoration: item.done ? "line-through" : "none",
+                          color: item.done ? "rgba(255,255,255,0.44)" : "rgba(255,255,255,0.92)",
+                          cursor: "pointer",
+                        }}
+                        title={item.text}
+                      >
+                        {item.text}
+                      </span>
+                      <button
+                        type="button"
+                        className="shelf-icon-btn"
+                        title="Eliminar tarea"
+                        aria-label="Eliminar tarea"
+                        style={{ width: 18, height: 18, color: "rgba(255,255,255,0.45)" }}
+                        onClick={() => removeTodo(item.id)}
+                      >
+                        <Trash2 size={10.5} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* WEATHER WIDGET */}
+        {kind === "weather" && (() => {
+          const isDay = weather.isDay !== false;
+          const today = weather.daily?.[0];
+          return (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", minHeight: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                <span
+                  style={{
+                    fontSize: Math.round(11.5 * scaleFactor),
+                    fontWeight: 650,
+                    color: "rgba(255,255,255,0.82)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {weather.available ? weather.city || "Clima" : "Clima"}
+                </span>
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  title="Actualizar clima"
+                  aria-label="Actualizar clima"
+                  disabled={weatherRefreshing}
+                  onClick={() => void handleWeatherRefresh()}
+                  style={{ width: 22, height: 22, flexShrink: 0 }}
+                >
+                  <RefreshCw size={12} className={weatherRefreshing ? "spin-anim" : undefined} />
+                </button>
+              </div>
+
+              {weather.available ? (
+                <>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div
+                      className="tabular-nums"
+                      style={{
+                        fontSize: Math.round(34 * scaleFactor),
+                        fontWeight: 700,
+                        letterSpacing: "-0.03em",
+                        lineHeight: 1,
+                      }}
+                    >
+                      {Math.round(weather.tempC)}°
+                    </div>
+                    <div
+                      style={{
+                        width: Math.round(44 * scaleFactor),
+                        height: Math.round(44 * scaleFactor),
+                        borderRadius: 14,
+                        background: "rgba(255,255,255,0.07)",
+                        border: "1px solid rgba(255,255,255,0.12)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {renderWeatherIcon(weather.weatherCode, Math.round(24 * scaleFactor), isDay)}
+                    </div>
+                  </div>
+
+                  <div
+                    className="tabular-nums"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: Math.round(10.5 * scaleFactor),
+                      color: "rgba(255,255,255,0.68)",
+                    }}
+                  >
+                    <span>
+                      {today
+                        ? `Mín ${Math.round(today.tempMinC)}° · Máx ${Math.round(today.tempMaxC)}°`
+                        : weatherError || "Actualizado"}
+                    </span>
+                    <span>Humedad {Math.round(weather.humidityPct ?? 0)}%</span>
+                  </div>
+                </>
+              ) : (
+                <div
+                  style={{
+                    flex: 1,
+                    display: "flex",
+                    flexDirection: "column",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 4,
+                    color: "rgba(255,255,255,0.52)",
+                    fontSize: 11,
+                  }}
+                >
+                  {renderWeatherIcon(2, 22, true)}
+                  <span>{weatherError || "Configura una ciudad en el Notch"}</span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* CALENDAR WIDGET */}
+        {kind === "calendar" && (() => {
+          const monthLabel = calMonth.toLocaleDateString("es-MX", {
+            month: "long",
+            year: "numeric",
+          });
+          const todayDay = now.getDate();
+          const isCurrentMonth =
+            calMonth.getFullYear() === now.getFullYear() &&
+            calMonth.getMonth() === now.getMonth();
+          return (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 4, minHeight: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={() => setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1))}
+                  title="Ir a hoy"
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    color: "#ffffff",
+                    fontFamily: "inherit",
+                    fontSize: Math.round(11.5 * scaleFactor),
+                    fontWeight: 700,
+                    textTransform: "capitalize",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  <CalendarDays size={12} color="var(--accent)" />
+                  <span>{monthLabel}</span>
+                </button>
+                <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                  <button
+                    type="button"
+                    className="shelf-icon-btn"
+                    title="Mes anterior"
+                    aria-label="Mes anterior"
+                    style={{ width: 20, height: 20 }}
+                    onClick={() =>
+                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
+                    }
+                  >
+                    <ChevronLeft size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="shelf-icon-btn"
+                    title="Mes siguiente"
+                    aria-label="Mes siguiente"
+                    style={{ width: 20, height: 20 }}
+                    onClick={() =>
+                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
+                    }
+                  >
+                    <ChevronRight size={12} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="widget-cal-grid" style={{ opacity: 0.56, fontWeight: 700 }}>
+                {WEEKDAYS_ES.map((wd) => (
+                  <span key={wd} className="widget-cal-day" style={{ fontSize: Math.round(9.5 * scaleFactor) }}>
+                    {wd}
+                  </span>
+                ))}
+              </div>
+
+              <div className="widget-cal-grid tabular-nums" style={{ flex: 1, alignContent: "space-around" }}>
+                {calendarCells.map((cell, idx) => {
+                  const isToday = isCurrentMonth && cell.inMonth && cell.day === todayDay;
+                  return (
+                    <span
+                      key={idx}
+                      className={`widget-cal-day${isToday ? " today" : ""}`}
+                      style={{
+                        fontSize: Math.round(10.5 * scaleFactor),
+                        opacity: cell.inMonth ? 1 : 0,
+                      }}
+                    >
+                      {cell.inMonth ? cell.day : ""}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* NETWORK WIDGET */}
+        {kind === "network" && (() => {
+          const rx = Number.isFinite(metrics.netRxKbps) ? Math.max(0, metrics.netRxKbps!) : 0;
+          const tx = Number.isFinite(metrics.netTxKbps) ? Math.max(0, metrics.netTxKbps!) : 0;
+          return (
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 6, minHeight: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 650, color: "rgba(255,255,255,0.72)", letterSpacing: "0.04em" }}>
+                <Wifi size={12.5} color="#38bdf8" /> VELOCIDAD DE RED
+              </div>
+
+              <div className="tabular-nums" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.55)", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <ArrowDown size={10} color="#38bdf8" /> Descarga
+                  </span>
+                  <span style={{ fontSize: Math.round(15.5 * scaleFactor), fontWeight: 700, color: "#7dd3fc" }}>
+                    {formatNetSpeed(rx)}
+                  </span>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.55)", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <ArrowUp size={10} color="#34d399" /> Subida
+                  </span>
+                  <span style={{ fontSize: Math.round(15.5 * scaleFactor), fontWeight: 700, color: "#6ee7b7" }}>
+                    {formatNetSpeed(tx)}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ flex: 1, minHeight: 36, display: "flex", alignItems: "flex-end" }}>
+                <NetworkSparkline history={netHistory} />
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

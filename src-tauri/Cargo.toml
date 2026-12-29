@@ -1,6 +1,6 @@
 [package]
 name = "lumina-glass"
-version = "1.0.0"
+version = "2.0.0"
 description = "Lumina Glass — Liquid Glass Notch & Right-Edge Control HUD for Windows"
 authors = ["Lumina Glass"]
 edition = "2021"

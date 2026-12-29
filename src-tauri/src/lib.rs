@@ -5,30 +5,36 @@ pub mod window_mgr;
 
 use dock::taskbar::TaskbarGuard;
 use dock::win_key::{VolumeKeyAction, WinKeyEvent, WinKeyHook};
-use dock::windows_enum::InstalledAppEntry;
-use dock::{BackgroundAppDto, DockController, DockItemDto};
+use dock::windows_enum::{close_single_window, focus_single_window, InstalledAppEntry};
+use dock::{AppWindowPreviewDto, BackgroundAppDto, DockController, DockItemDto, PinnedApp};
 use glass::{BackdropStore, GlassDiagnostics};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use system::audio::{
-    spawn_audio_reactive_worker, AppAudioSessionDto, AudioController, AudioReactiveSample,
-    AudioState,
+    spawn_audio_reactive_worker, AppAudioSessionDto, AudioController, AudioDevicesMenuDto,
+    AudioReactiveSample, AudioState, MicState,
 };
 use system::brightness::{BrightnessController, BrightnessState, BrightnessSyncBenchmark};
 use system::clipboard::{write_files_to_clipboard_raw, ClipboardController, ClipboardEntryDto};
 use system::connectivity::{self, BluetoothMenuStateDto, ConnectivityController, WifiMenuStateDto};
+use system::downloads::{DownloadsStateDto, DownloadsTracker};
 use system::file_shelf::{
-    dispatch_native_file_drag, inspect_shelf_paths as inspect_shelf_paths_impl,
-    open_file_default as open_file_default_impl, reveal_in_explorer as reveal_in_explorer_impl,
+    compress_shelf_paths_to_zip, convert_shelf_image as convert_shelf_image_impl,
+    copy_text_to_clipboard_win32, dispatch_native_file_drag,
+    inspect_shelf_paths as inspect_shelf_paths_impl, open_file_default as open_file_default_impl,
+    resize_shelf_image as resize_shelf_image_impl, reveal_in_explorer as reveal_in_explorer_impl,
     ShelfFileInfo,
 };
+use system::lan_drop::{LanDropServer, LanDropSessionDto};
+use system::lyrics::{LyricsCache, SyncedLyricsDto};
 use system::media_smtc::{MediaController, MediaState};
 use system::metrics::{MetricsController, SystemMetrics};
 use system::notifications::{NotificationsController, NotificationsStateDto};
-use system::settings::{AppSettings, SettingsStore};
+use system::privacy::{query_privacy_state, PrivacyStateDto};
+use system::settings::{optics_preset_by_id, AppSettings, GlassOpticsDto, SettingsStore};
 use system::sys_status::{
     open_system_uri as open_system_uri_impl, trigger_power_action as trigger_power_action_impl,
     SystemStatusController, SystemStatusDto,
@@ -40,7 +46,7 @@ use tauri::ipc::Response;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewUrl, WebviewWindow,
+    Emitter, Listener, Manager, PhysicalPosition, RunEvent, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use window_mgr::appbar::{compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard};
@@ -50,10 +56,15 @@ use window_mgr::overlay::{
     cloak_and_hide_all_windows, cloak_and_hide_window_before_destroy, configure_settings_window,
     focus_overlay_window, get_primary_monitor_rect, get_primary_work_area,
     hide_all_registered_hwnds_immediate, hide_native_hardware_osd_if_present,
-    install_settings_toolwindow_guard, is_app_shutting_down, position_dock_window,
-    position_initial_windows, reposition_all_overlays, restore_focus_if_current,
-    set_settings_force_toolwindow, set_window_allow_focus, set_window_capture_excluded,
-    set_window_cloaked, unregister_overlay_hwnd, MonitorRect, WEBVIEW2_BROWSER_ARGS,
+    install_settings_toolwindow_guard, is_app_shutting_down, list_monitors as list_monitors_impl,
+    position_dock_window, position_initial_windows, reposition_all_overlays,
+    restore_focus_if_current, set_settings_force_toolwindow, set_window_allow_focus,
+    set_window_capture_excluded, set_window_cloaked, sync_secondary_dock_windows,
+    unregister_overlay_hwnd, MonitorInfoDto, MonitorRect, WEBVIEW2_BROWSER_ARGS,
+};
+use window_mgr::spotlight::{
+    hide_spotlight_window, search_local_files, spawn_spotlight_hotkey_listener,
+    toggle_spotlight_window, SpotlightFileHit,
 };
 use window_mgr::widgets::{DesktopWidgetConfig, WidgetManager};
 use windows::Win32::Foundation::{CloseHandle, HWND};
@@ -64,6 +75,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::ProcessStatus::{
     K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
@@ -232,6 +244,101 @@ pub struct AppState {
     pub dock_bottom_occupied: Arc<AtomicBool>,
     pub side_hud_osd_active: Arc<AtomicBool>,
     pub music_reactive_enabled: Arc<AtomicBool>,
+    pub spotlight_enabled: Arc<AtomicBool>,
+    pub spotlight_capture_excluded: Arc<AtomicBool>,
+    pub lyrics_cache: Arc<LyricsCache>,
+    pub lan_drop: Arc<LanDropServer>,
+    pub privacy_state: Arc<RwLock<PrivacyStateDto>>,
+    pub downloads_state: Arc<RwLock<DownloadsStateDto>>,
+    pub pre_battery_optics: Arc<Mutex<Option<GlassOpticsDto>>>,
+    pub last_auto_preset: Arc<Mutex<Option<String>>>,
+    pub dnd_before_pomodoro: Arc<Mutex<Option<bool>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileBundleDto {
+    schema_version: u32,
+    settings: AppSettings,
+    #[serde(default)]
+    pinned_apps: Vec<PinnedApp>,
+    #[serde(default)]
+    widgets: Vec<DesktopWidgetConfig>,
+}
+
+fn local_hour_now() -> u32 {
+    let st = unsafe { GetLocalTime() };
+    st.wHour as u32
+}
+
+pub(crate) fn is_daytime_hour(hour: u32, day_hour: u32, night_hour: u32) -> bool {
+    if day_hour == night_hour {
+        false
+    } else if day_hour < night_hour {
+        hour >= day_hour && hour < night_hour
+    } else {
+        hour >= day_hour || hour < night_hour
+    }
+}
+
+fn emit_audio_reactive_to_overlays(
+    app: &tauri::AppHandle,
+    cur: &AppSettings,
+    sample: AudioReactiveSample,
+) {
+    if cur.dock_enabled && app.get_webview_window("dock").is_some() {
+        let _ = app.emit_to("dock", "audio:reactive", sample);
+    }
+    if cur.notch_enabled && app.get_webview_window("notch").is_some() {
+        let _ = app.emit_to("notch", "audio:reactive", sample);
+    }
+    if cur.dock_enabled && cur.dock_duplicate_secondary {
+        for (label, _) in app.webview_windows() {
+            if label.starts_with("dock-sec-") {
+                let _ = app.emit_to(&label, "audio:reactive", sample);
+            }
+        }
+    }
+}
+
+fn sync_dnd_for_timer_transition(
+    app: &tauri::AppHandle,
+    settings: &SettingsStore,
+    dnd_before_pomodoro: &Mutex<Option<bool>>,
+    is_running: bool,
+) {
+    let cur = settings.get();
+    if !cur.dnd_link_pomodoro {
+        return;
+    }
+    let desired_dnd = {
+        let mut saved_prev = dnd_before_pomodoro
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if is_running {
+            if saved_prev.is_none() {
+                *saved_prev = Some(cur.dnd_enabled);
+            }
+            if !cur.dnd_enabled {
+                Some(true)
+            } else {
+                None
+            }
+        } else {
+            saved_prev
+                .take()
+                .filter(|&prev| cur.dnd_enabled != prev)
+        }
+    };
+    if let Some(next_dnd) = desired_dnd {
+        let mut updated = settings.get();
+        if updated.dnd_link_pomodoro && updated.dnd_enabled != next_dnd {
+            updated.dnd_enabled = next_dnd;
+            if let Ok(saved) = settings.update(updated) {
+                let _ = app.emit("settings:changed", &saved);
+            }
+        }
+    }
 }
 
 fn effective_dock_bottom_margin(settings: &AppSettings) -> i32 {
@@ -331,6 +438,27 @@ async fn mark_overlay_ready(
                 spawn_settings_glide_animation(win, app.clone(), orig);
             }
         }
+        "spotlight" => {
+            let is_active = state
+                .backdrop
+                .active_regions_snapshot()
+                .iter()
+                .any(|(id, _)| id == "spotlight");
+            if is_active {
+                if let Some(win) = app.get_webview_window("spotlight") {
+                    set_window_cloaked(&win, false);
+                    let _ = win.set_focus();
+                }
+            }
+        }
+        id if id.starts_with("dock-sec-") => {
+            if cur.dock_enabled && cur.dock_duplicate_secondary && !snap.fullscreen_active {
+                if let Some(win) = app.get_webview_window(id) {
+                    let _ = win.set_ignore_cursor_events(false);
+                    set_window_cloaked(&win, false);
+                }
+            }
+        }
         id if id.starts_with("widget-") => {
             let visible = state
                 .widgets
@@ -391,9 +519,12 @@ fn get_timer_state(state: State<AppState>) -> TimerStateDto {
 fn timer_start_quick(
     seconds: u32,
     label: Option<String>,
+    app: tauri::AppHandle,
     state: State<AppState>,
 ) -> TimerStateDto {
-    state.timer.start_quick(seconds, label)
+    let dto = state.timer.start_quick(seconds, label);
+    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, dto.running);
+    dto
 }
 
 #[tauri::command]
@@ -407,18 +538,24 @@ fn timer_adjust_seconds(delta_sec: i32, state: State<AppState>) -> TimerStateDto
 }
 
 #[tauri::command]
-fn timer_toggle(state: State<AppState>) -> TimerStateDto {
-    state.timer.toggle()
+fn timer_toggle(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
+    let dto = state.timer.toggle();
+    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, dto.running);
+    dto
 }
 
 #[tauri::command]
-fn timer_reset(state: State<AppState>) -> TimerStateDto {
-    state.timer.reset()
+fn timer_reset(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
+    let dto = state.timer.reset();
+    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, false);
+    dto
 }
 
 #[tauri::command]
-fn timer_dismiss_finished(state: State<AppState>) -> TimerStateDto {
-    state.timer.dismiss_finished()
+fn timer_dismiss_finished(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
+    let dto = state.timer.dismiss_finished();
+    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, false);
+    dto
 }
 
 #[tauri::command]
@@ -811,6 +948,265 @@ fn open_file_default(path: String) -> Result<(), String> {
     open_file_default_impl(&path)
 }
 
+fn emit_privacy_mic_muted(app: &tauri::AppHandle, privacy_state: &RwLock<PrivacyStateDto>, muted: bool) {
+    let snapshot = {
+        let mut guard = privacy_state.write().unwrap_or_else(|e| e.into_inner());
+        guard.mic_muted = muted;
+        guard.clone()
+    };
+    let _ = app.emit("privacy:changed", snapshot);
+}
+
+#[tauri::command]
+fn get_mic_state(state: State<AppState>) -> MicState {
+    state.audio.get_mic_state()
+}
+
+#[tauri::command]
+fn set_mic_mute(
+    muted: bool,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<MicState, String> {
+    let res = state.audio.set_mic_mute(muted)?;
+    emit_privacy_mic_muted(&app, &state.privacy_state, res.muted);
+    Ok(res)
+}
+
+#[tauri::command]
+fn toggle_mic_mute(app: tauri::AppHandle, state: State<AppState>) -> Result<MicState, String> {
+    let res = state.audio.toggle_mic_mute()?;
+    emit_privacy_mic_muted(&app, &state.privacy_state, res.muted);
+    Ok(res)
+}
+
+#[tauri::command]
+fn list_audio_devices(state: State<AppState>) -> Result<AudioDevicesMenuDto, String> {
+    state.audio.list_audio_devices()
+}
+
+#[tauri::command]
+fn set_default_audio_device(
+    device_id: String,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<AudioDevicesMenuDto, String> {
+    let menu = state.audio.set_default_audio_device(&device_id)?;
+    if let Ok(st) = state.audio.get_state() {
+        let _ = app.emit("audio:changed", st);
+    }
+    let _ = app.emit("sys-status:changed", state.sys_status.get_latest());
+    Ok(menu)
+}
+
+#[tauri::command]
+fn get_privacy_state(state: State<AppState>) -> PrivacyStateDto {
+    state
+        .privacy_state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+fn get_downloads_state(state: State<AppState>) -> DownloadsStateDto {
+    state
+        .downloads_state
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+async fn get_synced_lyrics(
+    title: String,
+    artist: String,
+    album: String,
+    duration_sec: f64,
+    state: State<'_, AppState>,
+) -> Result<SyncedLyricsDto, String> {
+    let cache = Arc::clone(&state.lyrics_cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.get_or_fetch(&title, &artist, &album, duration_sec)
+    })
+    .await
+    .map_err(|e| format!("Lyrics task failed: {e}"))
+}
+
+#[tauri::command]
+async fn get_app_window_previews(
+    app_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppWindowPreviewDto>, String> {
+    let dock = Arc::clone(&state.dock);
+    tauri::async_runtime::spawn_blocking(move || dock.get_app_window_previews(&app_id))
+        .await
+        .map_err(|e| format!("Window preview task failed: {e}"))
+}
+
+#[tauri::command]
+fn focus_window_hwnd(hwnd: isize) -> Result<(), String> {
+    focus_single_window(hwnd);
+    Ok(())
+}
+
+#[tauri::command]
+fn close_window_hwnd(hwnd: isize) -> Result<(), String> {
+    close_single_window(hwnd);
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_stack_files(path: String) -> Result<Vec<ShelfFileInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || DockController::list_stack_entries(&path))
+        .await
+        .map_err(|e| format!("Stack list task failed: {e}"))
+}
+
+#[tauri::command]
+fn list_monitors() -> Vec<MonitorInfoDto> {
+    list_monitors_impl()
+}
+
+#[tauri::command]
+fn toggle_spotlight(app: tauri::AppHandle, state: State<AppState>) -> Result<bool, String> {
+    toggle_spotlight_window(
+        &app,
+        &state.backdrop,
+        state.spotlight_capture_excluded.load(Ordering::Acquire),
+    )
+}
+
+#[tauri::command]
+fn hide_spotlight(app: tauri::AppHandle, state: State<AppState>) {
+    hide_spotlight_window(&app, &state.backdrop);
+}
+
+#[tauri::command]
+async fn spotlight_search_files(
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SpotlightFileHit>, String> {
+    let max_results = limit.unwrap_or(12).clamp(1, 24);
+    tauri::async_runtime::spawn_blocking(move || search_local_files(&query, max_results))
+        .await
+        .map_err(|e| format!("Spotlight search task failed: {e}"))
+}
+
+#[tauri::command]
+async fn convert_shelf_image(path: String, target_format: String) -> Result<ShelfFileInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || convert_shelf_image_impl(&path, &target_format))
+        .await
+        .map_err(|e| format!("Convert image task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn resize_shelf_image(path: String, scale_pct: u32) -> Result<ShelfFileInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || resize_shelf_image_impl(&path, scale_pct))
+        .await
+        .map_err(|e| format!("Resize image task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn compress_shelf_zip(paths: Vec<String>) -> Result<ShelfFileInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || compress_shelf_paths_to_zip(&paths))
+        .await
+        .map_err(|e| format!("Compress zip task failed: {e}"))?
+}
+
+#[tauri::command]
+fn copy_text_to_clipboard(text: String) -> Result<(), String> {
+    copy_text_to_clipboard_win32(&text)
+}
+
+#[tauri::command]
+fn start_lan_drop_file(path: String, state: State<AppState>) -> Result<LanDropSessionDto, String> {
+    state.lan_drop.start_file(path)
+}
+
+#[tauri::command]
+fn start_lan_drop_text(
+    text: String,
+    label: String,
+    state: State<AppState>,
+) -> Result<LanDropSessionDto, String> {
+    state.lan_drop.start_text(text, label)
+}
+
+#[tauri::command]
+fn stop_lan_drop(state: State<AppState>) {
+    state.lan_drop.stop();
+}
+
+#[tauri::command]
+fn get_lan_drop_status(state: State<AppState>) -> LanDropSessionDto {
+    state.lan_drop.status()
+}
+
+#[tauri::command]
+fn set_dnd_enabled(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<AppSettings, String> {
+    let mut cur = state.settings.get();
+    cur.dnd_enabled = enabled;
+    let saved = state.settings.update(cur)?;
+    let _ = app.emit("settings:changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn export_profile_json(state: State<AppState>) -> Result<String, String> {
+    let settings = state.settings.get();
+    let pinned_apps = state
+        .dock
+        .get_items()
+        .into_iter()
+        .filter(|i| i.pinned)
+        .map(|i| PinnedApp {
+            id: i.id,
+            name: i.name,
+            exe_path: i.exe_path,
+        })
+        .collect();
+    let widgets = state.widgets.list();
+    let bundle = ProfileBundleDto {
+        schema_version: 1,
+        settings,
+        pinned_apps,
+        widgets,
+    };
+    serde_json::to_string_pretty(&bundle).map_err(|e| format!("Failed to serialize profile: {e}"))
+}
+
+#[tauri::command]
+fn import_profile_json(
+    json: String,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<AppSettings, String> {
+    let bundle: ProfileBundleDto = serde_json::from_str(&json)
+        .map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    if bundle.schema_version == 0 {
+        return Err("Unsupported profile schema version".to_string());
+    }
+    let saved = apply_app_settings_update(&app, bundle.settings, &state)?;
+    if !bundle.pinned_apps.is_empty() {
+        let mut desired_ids = Vec::with_capacity(bundle.pinned_apps.len());
+        for pin in &bundle.pinned_apps {
+            let _ = state.dock.pin_app(&pin.exe_path, Some(pin.name.clone()));
+            desired_ids.push(pin.id.clone());
+        }
+        let items = state.dock.reorder_pins(desired_ids);
+        let _ = app.emit("dock:changed", items);
+    }
+    let optics = saved.glass_optics.clone().unwrap_or_default();
+    let _ = app.emit("glass:optics", optics);
+    let _ = app.emit("widgets:changed", state.widgets.list());
+    Ok(saved)
+}
+
 #[tauri::command]
 fn get_app_settings(state: State<AppState>) -> AppSettings {
     state.settings.get()
@@ -842,8 +1238,13 @@ fn apply_capture_mode_to_all_windows(
     capture_mode: bool,
 ) {
     let excluded = !capture_mode;
-    for label in ["notch", "side-hud", "dock", "settings"] {
+    for label in ["notch", "side-hud", "dock", "settings", "spotlight"] {
         if let Some(win) = app.get_webview_window(label) {
+            set_window_capture_excluded(&win, excluded);
+        }
+    }
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("dock-sec-") {
             set_window_capture_excluded(&win, excluded);
         }
     }
@@ -863,8 +1264,13 @@ pub fn trigger_prepare_screenshot_capture(app: &tauri::AppHandle) {
     state.backdrop.set_capture_mode(true);
 
     let snap = state.interaction.snapshot();
-    for label in ["notch", "dock", "settings"] {
+    for label in ["notch", "dock", "settings", "spotlight"] {
         if let Some(win) = app.get_webview_window(label) {
+            set_window_capture_excluded(&win, false);
+        }
+    }
+    for (label, win) in app.webview_windows() {
+        if label.starts_with("dock-sec-") {
             set_window_capture_excluded(&win, false);
         }
     }
@@ -908,19 +1314,46 @@ fn prepare_screenshot_capture(app: tauri::AppHandle) {
     trigger_prepare_screenshot_capture(&app);
 }
 
-#[tauri::command]
-fn update_app_settings(
-    app: tauri::AppHandle,
+fn apply_app_settings_update(
+    app: &tauri::AppHandle,
     settings: AppSettings,
-    state: State<AppState>,
+    state: &AppState,
 ) -> Result<AppSettings, String> {
+    let prev = state.settings.get();
     let saved = state.settings.update(settings)?;
+    let schedule_changed = prev.auto_theme_schedule_enabled != saved.auto_theme_schedule_enabled
+        || prev.auto_theme_day_preset != saved.auto_theme_day_preset
+        || prev.auto_theme_night_preset != saved.auto_theme_night_preset
+        || prev.auto_theme_day_hour != saved.auto_theme_day_hour
+        || prev.auto_theme_night_hour != saved.auto_theme_night_hour;
+    if schedule_changed {
+        *state
+            .last_auto_preset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    if !saved.dnd_link_pomodoro {
+        *state
+            .dnd_before_pomodoro
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    state
+        .spotlight_enabled
+        .store(saved.spotlight_enabled, Ordering::Release);
+    state
+        .spotlight_capture_excluded
+        .store(!saved.capture_mode, Ordering::Release);
+    if !saved.spotlight_enabled {
+        hide_spotlight_window(app, &state.backdrop);
+    }
+    let game_mode_paused = saved.auto_game_mode_enabled && state.interaction.is_fullscreen();
+    let reactive_on = saved.music_reactive_glass && !game_mode_paused;
     state
         .music_reactive_enabled
-        .store(saved.music_reactive_glass, Ordering::Release);
-    if !saved.music_reactive_glass {
-        let _ = app.emit_to("dock", "audio:reactive", AudioReactiveSample::ZERO);
-        let _ = app.emit_to("notch", "audio:reactive", AudioReactiveSample::ZERO);
+        .store(reactive_on, Ordering::Release);
+    if !reactive_on {
+        emit_audio_reactive_to_overlays(app, &saved, AudioReactiveSample::ZERO);
     }
     state.interaction.apply_settings(&saved);
     state.notifications.set_config(
@@ -937,7 +1370,7 @@ fn update_app_settings(
         &state.weather,
     );
     let snap = state.interaction.snapshot();
-    apply_capture_mode_to_all_windows(&app, &state.widgets, saved.capture_mode);
+    apply_capture_mode_to_all_windows(app, &state.widgets, saved.capture_mode);
 
     let notch_visible = saved.notch_enabled && !snap.fullscreen_active;
     state.backdrop.set_region_active("notch", notch_visible);
@@ -957,25 +1390,54 @@ fn update_app_settings(
     let hide_taskbar = saved.dock_enabled && saved.dock_hide_taskbar;
     state.taskbar.set_hidden(hide_taskbar);
     sync_appbars_for_settings(
-        &app,
+        app,
         &state.top_appbar,
         &state.bottom_appbar,
         &saved,
         snap.fullscreen_active,
     );
+    let monitors_changed = prev.notch_monitor_index != saved.notch_monitor_index
+        || prev.dock_monitor_index != saved.dock_monitor_index;
     let dock_visible = saved.dock_enabled && !snap.fullscreen_active;
-    let _ = position_dock_window(
-        &app,
-        &state.backdrop,
-        hide_taskbar,
-        dock_visible,
-        !saved.capture_mode,
-        &saved.dock_visual_style,
-        false,
-    );
+    if monitors_changed {
+        let dock_ready = state
+            .ready_overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains("dock");
+        reposition_all_overlays(
+            app,
+            &state.backdrop,
+            &state.interaction,
+            &saved,
+            &state.brightness,
+            false,
+            dock_ready,
+        );
+    } else {
+        let _ = position_dock_window(
+            app,
+            &state.backdrop,
+            hide_taskbar,
+            dock_visible,
+            !saved.capture_mode,
+            &saved.dock_visual_style,
+            false,
+        );
+    }
+    sync_secondary_dock_windows(app, &state.backdrop, &saved, dock_visible);
     let _ = app.emit("dock:reposition", ());
     let _ = app.emit("settings:changed", &saved);
     Ok(saved)
+}
+
+#[tauri::command]
+fn update_app_settings(
+    app: tauri::AppHandle,
+    settings: AppSettings,
+    state: State<AppState>,
+) -> Result<AppSettings, String> {
+    apply_app_settings_update(&app, settings, &state)
 }
 
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
@@ -1559,6 +2021,7 @@ fn restore_windows_taskbar(app: tauri::AppHandle, state: State<AppState>) -> Res
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle, state: State<AppState>) {
     cloak_and_hide_all_windows(&app);
+    state.lan_drop.stop();
     state.top_appbar.shutdown();
     state.bottom_appbar.shutdown();
     state.timer.shutdown();
@@ -1757,6 +2220,17 @@ pub fn run() {
             let side_hud_osd_active = Arc::new(AtomicBool::new(false));
             let music_reactive_enabled =
                 Arc::new(AtomicBool::new(cur_settings.music_reactive_glass));
+            let spotlight_enabled = Arc::new(AtomicBool::new(cur_settings.spotlight_enabled));
+            let spotlight_capture_excluded =
+                Arc::new(AtomicBool::new(!cur_settings.capture_mode));
+            let lyrics_cache = Arc::new(LyricsCache::new());
+            let lan_drop = LanDropServer::new();
+            let privacy_state = Arc::new(RwLock::new(PrivacyStateDto::default()));
+            let downloads_state = Arc::new(RwLock::new(DownloadsStateDto::default()));
+            let pre_battery_optics: Arc<Mutex<Option<GlassOpticsDto>>> =
+                Arc::new(Mutex::new(None));
+            let last_auto_preset: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let dnd_before_pomodoro: Arc<Mutex<Option<bool>>> = Arc::new(Mutex::new(None));
             let ready_overlays: Arc<Mutex<HashSet<String>>> =
                 Arc::new(Mutex::new(HashSet::new()));
 
@@ -1850,12 +2324,7 @@ pub fn run() {
                         return;
                     }
                     let cur = reactive_settings.get();
-                    if cur.dock_enabled && reactive_app.get_webview_window("dock").is_some() {
-                        let _ = reactive_app.emit_to("dock", "audio:reactive", sample);
-                    }
-                    if cur.notch_enabled && reactive_app.get_webview_window("notch").is_some() {
-                        let _ = reactive_app.emit_to("notch", "audio:reactive", sample);
-                    }
+                    emit_audio_reactive_to_overlays(&reactive_app, &cur, sample);
                 },
             );
 
@@ -2023,7 +2492,249 @@ pub fn run() {
                 dock_bottom_occupied: Arc::clone(&dock_bottom_occupied),
                 side_hud_osd_active: Arc::clone(&side_hud_osd_active),
                 music_reactive_enabled: Arc::clone(&music_reactive_enabled),
+                spotlight_enabled: Arc::clone(&spotlight_enabled),
+                spotlight_capture_excluded: Arc::clone(&spotlight_capture_excluded),
+                lyrics_cache: Arc::clone(&lyrics_cache),
+                lan_drop: Arc::clone(&lan_drop),
+                privacy_state: Arc::clone(&privacy_state),
+                downloads_state: Arc::clone(&downloads_state),
+                pre_battery_optics: Arc::clone(&pre_battery_optics),
+                last_auto_preset: Arc::clone(&last_auto_preset),
+                dnd_before_pomodoro: Arc::clone(&dnd_before_pomodoro),
             });
+
+            // Sync secondary dock windows & auto game mode on fullscreen transitions.
+            {
+                let fs_app = app.handle().clone();
+                let fs_backdrop = Arc::clone(&backdrop);
+                let fs_settings = Arc::clone(&settings);
+                let fs_reactive = Arc::clone(&music_reactive_enabled);
+                app.listen("overlay:fullscreen", move |ev| {
+                    let is_fs = serde_json::from_str::<bool>(ev.payload()).unwrap_or(false);
+                    let cur = fs_settings.get();
+                    if cur.auto_game_mode_enabled {
+                        if is_fs {
+                            fs_reactive.store(false, Ordering::Release);
+                            emit_audio_reactive_to_overlays(
+                                &fs_app,
+                                &cur,
+                                AudioReactiveSample::ZERO,
+                            );
+                        } else {
+                            fs_reactive.store(cur.music_reactive_glass, Ordering::Release);
+                        }
+                    }
+                    if cur.dock_duplicate_secondary {
+                        let show = cur.dock_enabled && !is_fs;
+                        for (label, win) in fs_app.webview_windows() {
+                            if label.starts_with("dock-sec-") {
+                                if show {
+                                    let _ = win.set_ignore_cursor_events(false);
+                                    set_window_cloaked(&win, false);
+                                } else {
+                                    let _ = win.set_ignore_cursor_events(true);
+                                    set_window_cloaked(&win, true);
+                                }
+                                fs_backdrop.set_region_active(&label, show);
+                            }
+                        }
+                    }
+                });
+            }
+
+            // Restore DND automatically if a linked Pomodoro/timer finishes naturally.
+            {
+                let tm_app = app.handle().clone();
+                let tm_settings = Arc::clone(&settings);
+                let tm_prev_dnd = Arc::clone(&dnd_before_pomodoro);
+                app.listen("timer:changed", move |ev| {
+                    if let Ok(dto) = serde_json::from_str::<TimerStateDto>(ev.payload()) {
+                        if dto.finished && !dto.running {
+                            sync_dnd_for_timer_transition(&tm_app, &tm_settings, &tm_prev_dnd, false);
+                        }
+                    }
+                });
+            }
+
+            // Spawn global Alt+Space Spotlight hotkey listener.
+            spawn_spotlight_hotkey_listener(
+                app.handle().clone(),
+                Arc::clone(&spotlight_enabled),
+                Arc::clone(&backdrop),
+                Arc::clone(&spotlight_capture_excluded),
+            );
+
+            // Spawn Privacy & Downloads watcher thread (1200ms poll, emits only on change).
+            {
+                let pd_app = app.handle().clone();
+                let pd_audio = Arc::clone(&audio);
+                let pd_privacy = Arc::clone(&privacy_state);
+                let pd_downloads = Arc::clone(&downloads_state);
+                let _ = std::thread::Builder::new()
+                    .name("lumina-privacy-downloads".to_string())
+                    .spawn(move || {
+                        let mut tracker = DownloadsTracker::new();
+                        let mut last_privacy: Option<PrivacyStateDto> = None;
+                        let mut last_downloads: Option<DownloadsStateDto> = None;
+                        loop {
+                            if is_app_shutting_down() {
+                                break;
+                            }
+                            let mic_muted = pd_audio.get_mic_state().muted;
+                            let privacy = query_privacy_state(mic_muted);
+                            if last_privacy.as_ref() != Some(&privacy) {
+                                *pd_privacy.write().unwrap_or_else(|e| e.into_inner()) =
+                                    privacy.clone();
+                                let _ = pd_app.emit("privacy:changed", &privacy);
+                                last_privacy = Some(privacy);
+                            }
+
+                            let downloads = tracker.poll();
+                            if last_downloads.as_ref() != Some(&downloads) {
+                                *pd_downloads.write().unwrap_or_else(|e| e.into_inner()) =
+                                    downloads.clone();
+                                let _ = pd_app.emit("downloads:changed", &downloads);
+                                last_downloads = Some(downloads);
+                            }
+
+                            for _ in 0..4 {
+                                if is_app_shutting_down() {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(300));
+                            }
+                        }
+                    });
+            }
+
+            // Spawn Auto-Profiles scheduler thread (theme schedule, game mode, battery optics).
+            {
+                let ap_app = app.handle().clone();
+                let ap_settings = Arc::clone(&settings);
+                let ap_interaction = Arc::clone(&interaction);
+                let ap_sys_status = Arc::clone(&sys_status);
+                let ap_reactive = Arc::clone(&music_reactive_enabled);
+                let ap_last_preset = Arc::clone(&last_auto_preset);
+                let ap_pre_battery = Arc::clone(&pre_battery_optics);
+                let _ = std::thread::Builder::new()
+                    .name("lumina-auto-profiles".to_string())
+                    .spawn(move || {
+                        std::thread::sleep(Duration::from_secs(2));
+                        loop {
+                            if is_app_shutting_down() {
+                                break;
+                            }
+                            let cur = ap_settings.get();
+                            let is_fs = ap_interaction.is_fullscreen();
+
+                            // Auto Game Mode: pause audio-reactive glass during fullscreen.
+                            if cur.auto_game_mode_enabled {
+                                let desired_reactive = cur.music_reactive_glass && !is_fs;
+                                let prev_reactive =
+                                    ap_reactive.swap(desired_reactive, Ordering::AcqRel);
+                                if prev_reactive && !desired_reactive {
+                                    emit_audio_reactive_to_overlays(
+                                        &ap_app,
+                                        &cur,
+                                        AudioReactiveSample::ZERO,
+                                    );
+                                }
+                            } else {
+                                ap_reactive.store(cur.music_reactive_glass, Ordering::Release);
+                            }
+
+                            // Auto Battery Optics: switch to minimal preset during energy saver.
+                            if cur.auto_battery_optics_enabled {
+                                let energy_saver = ap_sys_status.get_latest().energy_saver_on;
+                                let action = {
+                                    let mut saved_opt = ap_pre_battery
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if energy_saver && saved_opt.is_none() {
+                                        *saved_opt = Some(
+                                            cur.glass_optics.clone().unwrap_or_default(),
+                                        );
+                                        Some(optics_preset_by_id("minimal"))
+                                    } else if !energy_saver {
+                                        saved_opt.take()
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(next_optics) = action {
+                                    let _ = ap_app.emit("glass:optics", &next_optics);
+                                    let mut updated = ap_settings.get();
+                                    updated.glass_optics = Some(next_optics);
+                                    if let Ok(saved) = ap_settings.update(updated) {
+                                        let _ = ap_app.emit("settings:changed", &saved);
+                                    }
+                                }
+                            } else if let Some(restored) = ap_pre_battery
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .take()
+                            {
+                                let _ = ap_app.emit("glass:optics", &restored);
+                                let mut updated = ap_settings.get();
+                                updated.glass_optics = Some(restored);
+                                if let Ok(saved) = ap_settings.update(updated) {
+                                    let _ = ap_app.emit("settings:changed", &saved);
+                                }
+                            }
+
+                            // Auto Theme Schedule (skip overriding while battery minimal optics active).
+                            let battery_override_active = cur.auto_battery_optics_enabled
+                                && ap_pre_battery
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .is_some();
+                            if cur.auto_theme_schedule_enabled && !battery_override_active {
+                                let hour = local_hour_now();
+                                let target_preset = if is_daytime_hour(
+                                    hour,
+                                    cur.auto_theme_day_hour,
+                                    cur.auto_theme_night_hour,
+                                ) {
+                                    cur.auto_theme_day_preset.clone()
+                                } else {
+                                    cur.auto_theme_night_preset.clone()
+                                };
+                                let should_apply = {
+                                    let mut last = ap_last_preset
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if last.as_deref() != Some(target_preset.as_str()) {
+                                        *last = Some(target_preset.clone());
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                };
+                                if should_apply {
+                                    let next_optics = optics_preset_by_id(&target_preset);
+                                    let mut updated = ap_settings.get();
+                                    updated.glass_optics = Some(next_optics.clone());
+                                    if let Ok(saved) = ap_settings.update(updated) {
+                                        let _ = ap_app.emit("glass:optics", &next_optics);
+                                        let _ = ap_app.emit("settings:changed", &saved);
+                                    }
+                                }
+                            }
+
+                            for _ in 0..30 {
+                                if is_app_shutting_down() {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_secs(1));
+                            }
+                        }
+                    });
+            }
+
+            // Create secondary dock windows if configured.
+            if cur_settings.dock_enabled && cur_settings.dock_duplicate_secondary {
+                sync_secondary_dock_windows(app.handle(), &backdrop, &cur_settings, true);
+            }
 
             spawn_edge_watcher(
                 app.handle().clone(),
@@ -2375,6 +3086,9 @@ pub fn run() {
                     }
                     "quit" => {
                         cloak_and_hide_all_windows(app_handle);
+                        if let Some(st) = app_handle.try_state::<AppState>() {
+                            st.lan_drop.stop();
+                        }
                         top_appbar_menu.shutdown();
                         bottom_appbar_menu.shutdown();
                         timer_menu.shutdown();
@@ -2483,6 +3197,33 @@ pub fn run() {
             open_notification_app,
             set_side_hud_osd_active,
             get_dock_bottom_occupied,
+            get_mic_state,
+            set_mic_mute,
+            toggle_mic_mute,
+            list_audio_devices,
+            set_default_audio_device,
+            get_privacy_state,
+            get_downloads_state,
+            get_synced_lyrics,
+            get_app_window_previews,
+            focus_window_hwnd,
+            close_window_hwnd,
+            list_stack_files,
+            list_monitors,
+            toggle_spotlight,
+            hide_spotlight,
+            spotlight_search_files,
+            convert_shelf_image,
+            resize_shelf_image,
+            compress_shelf_zip,
+            copy_text_to_clipboard,
+            start_lan_drop_file,
+            start_lan_drop_text,
+            stop_lan_drop,
+            get_lan_drop_status,
+            set_dnd_enabled,
+            export_profile_json,
+            import_profile_json,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -2494,6 +3235,7 @@ pub fn run() {
         RunEvent::Exit => {
             cloak_and_hide_all_windows(app_handle);
             if let Some(st) = app_handle.try_state::<AppState>() {
+                st.lan_drop.stop();
                 st.top_appbar.shutdown();
                 st.bottom_appbar.shutdown();
                 st.timer.shutdown();
@@ -2555,5 +3297,26 @@ mod tests {
             peak_d < ty_d && peak_d >= ty_d - 10,
             "dock spring should overshoot subtly past center: peak={peak_d} target={ty_d}"
         );
+    }
+
+    #[test]
+    fn daytime_hour_handles_normal_and_wraparound_ranges() {
+        assert!(!is_daytime_hour(6, 7, 19));
+        assert!(is_daytime_hour(7, 7, 19));
+        assert!(is_daytime_hour(12, 7, 19));
+        assert!(is_daytime_hour(18, 7, 19));
+        assert!(!is_daytime_hour(19, 7, 19));
+        assert!(!is_daytime_hour(23, 7, 19));
+
+        // Wrap-around (e.g. night-shift user: day 20 -> 6)
+        assert!(is_daytime_hour(20, 20, 6));
+        assert!(is_daytime_hour(23, 20, 6));
+        assert!(is_daytime_hour(0, 20, 6));
+        assert!(is_daytime_hour(5, 20, 6));
+        assert!(!is_daytime_hour(6, 20, 6));
+        assert!(!is_daytime_hour(14, 20, 6));
+
+        // Equal hours -> always false
+        assert!(!is_daytime_hour(12, 12, 12));
     }
 }

@@ -3,12 +3,17 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Bluetooth,
   ChevronRight,
+  Headphones,
   Leaf,
   Loader2,
+  Mic,
+  MicOff,
+  Moon,
   Music2,
   Pause,
   Play,
   Scan,
+  Search,
   Settings,
   SkipBack,
   SkipForward,
@@ -20,11 +25,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
+import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import {
   ConnectivitySubmenu,
   invokeWithTimeout,
   type BluetoothMenuStateDto,
 } from "../../components/ConnectivitySubmenu";
+import type { AppSettings } from "../../shared/settings";
 import { EMPTY_MEDIA_STATE, type MediaState } from "../notch/MusicTab";
 import { VerticalGlassSlider } from "../side-hud/VerticalGlassSlider";
 import type { AudioStateDto, SystemStatusDto, TimerStateDto } from "./DockApp";
@@ -40,6 +47,25 @@ interface AppAudioSessionDto {
   volume: number;
   muted: boolean;
   active: boolean;
+}
+
+interface MicStateDto {
+  muted: boolean;
+  available: boolean;
+}
+
+function normalizeMicState(raw: unknown): MicStateDto {
+  if (typeof raw === "boolean") {
+    return { muted: raw, available: true };
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    return {
+      muted: Boolean(obj.muted),
+      available: obj.available !== false,
+    };
+  }
+  return { muted: false, available: false };
 }
 
 interface ControlCenterContentProps {
@@ -114,8 +140,11 @@ export function ControlCenterContent({
     supported: true,
   });
   const [appSessions, setAppSessions] = useState<AppAudioSessionDto[]>([]);
-  const [activeSubmenu, setActiveSubmenu] = useState<"wifi" | "bluetooth" | null>(null);
+  const [activeSubmenu, setActiveSubmenu] = useState<"wifi" | "bluetooth" | "audio" | null>(null);
   const [energySaverPending, setEnergySaverPending] = useState<boolean | null>(null);
+  const [dndEnabled, setDndEnabled] = useState(false);
+  const [micState, setMicState] = useState<MicStateDto>({ muted: false, available: true });
+  const [micBusy, setMicBusy] = useState(false);
   const [draggingAppId, setDraggingAppId] = useState<string | null>(null);
   const [wifiHovered, setWifiHovered] = useState(false);
   const [wifiPressed, setWifiPressed] = useState(false);
@@ -234,6 +263,10 @@ export function ControlCenterContent({
       cachedBtMenuState = normalized;
       setBtState(normalized);
     });
+    const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
+      if (cancelled || !ev.payload) return;
+      setDndEnabled(Boolean(ev.payload.dndEnabled));
+    });
 
     invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
       .then((st) => {
@@ -243,12 +276,25 @@ export function ControlCenterContent({
         setBtState(normalized);
       })
       .catch(() => {});
+    invoke<AppSettings>("get_app_settings")
+      .then((s) => {
+        if (cancelled || !s) return;
+        setDndEnabled(Boolean(s.dndEnabled));
+      })
+      .catch(() => {});
+    invoke<unknown>("get_mic_state")
+      .then((raw) => {
+        if (cancelled) return;
+        setMicState(normalizeMicState(raw));
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
       void unlistenMedia.then((f) => f());
       void unlistenBright.then((f) => f());
       void unlistenBt.then((f) => f());
+      void unlistenSettings.then((f) => f());
     };
   }, []);
 
@@ -267,6 +313,18 @@ export function ControlCenterContent({
     invoke<MediaState>("get_media_state").then(setMedia).catch(() => {});
     invoke<AudioStateDto>("get_audio_state").then(onAudioChange).catch(() => {});
     invoke<BrightnessState>("get_brightness_state").then(setBrightness).catch(() => {});
+    invoke<AppSettings>("get_app_settings")
+      .then((s) => {
+        if (!mountedRef.current || !s) return;
+        setDndEnabled(Boolean(s.dndEnabled));
+      })
+      .catch(() => {});
+    invoke<unknown>("get_mic_state")
+      .then((raw) => {
+        if (!mountedRef.current) return;
+        setMicState(normalizeMicState(raw));
+      })
+      .catch(() => {});
     invoke<BluetoothMenuStateDto>("get_bluetooth_menu_state", { rescan: false })
       .then((st) => {
         if (!mountedRef.current || !st) return;
@@ -454,6 +512,50 @@ export function ControlCenterContent({
       });
   };
 
+  const handleToggleDnd = () => {
+    const next = !dndEnabled;
+    setDndEnabled(next);
+    void invoke("set_dnd_enabled", { enabled: next }).catch(() => {
+      if (mountedRef.current) setDndEnabled(!next);
+    });
+  };
+
+  const handleToggleMic = () => {
+    if (micBusy) return;
+    setMicBusy(true);
+    void invoke<unknown>("toggle_mic_mute")
+      .then((raw) => {
+        if (!mountedRef.current) return;
+        setMicState(normalizeMicState(raw));
+        onRefreshStatus?.();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (mountedRef.current) setMicBusy(false);
+      });
+  };
+
+  if (activeSubmenu === "audio") {
+    return (
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          padding: 13,
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+        <AudioDevicesSubmenu
+          compact={false}
+          onBack={() => setActiveSubmenu(null)}
+          onStatusChanged={onRefreshStatus}
+        />
+      </div>
+    );
+  }
+
   if (activeSubmenu !== null) {
     return (
       <div
@@ -493,10 +595,10 @@ export function ControlCenterContent({
       style={{
         width: "100%",
         height: "100%",
-        padding: 13,
+        padding: 12,
         display: "flex",
         flexDirection: "column",
-        gap: 9,
+        gap: 7,
       }}
     >
       {/* Row 1: Wi-Fi Card + Music Card */}
@@ -529,8 +631,8 @@ export function ControlCenterContent({
             flexDirection: "column",
             alignItems: "flex-start",
             justifyContent: "space-between",
-            padding: 12,
-            minHeight: 100,
+            padding: 11,
+            minHeight: 90,
             textAlign: "left",
             cursor: "pointer",
             transform: wifiPressed
@@ -589,8 +691,8 @@ export function ControlCenterContent({
           style={{
             position: "relative",
             overflow: "hidden",
-            padding: 12,
-            minHeight: 100,
+            padding: 11,
+            minHeight: 90,
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
@@ -778,7 +880,7 @@ export function ControlCenterContent({
         <VerticalGlassSlider
           label="Brillo"
           width={74}
-          height={146}
+          height={140}
           value={brightness.level}
           disabled={!brightness.supported}
           icon={({ value, isDragging }) => (
@@ -789,7 +891,7 @@ export function ControlCenterContent({
         <VerticalGlassSlider
           label="Volumen"
           width={74}
-          height={146}
+          height={140}
           value={volumePct}
           muted={audio.muted}
           icon={({ value, isDragging, muted: m }) => (
@@ -809,9 +911,9 @@ export function ControlCenterContent({
           style={{
             display: "grid",
             gridTemplateColumns: "1fr 1fr",
-            gridTemplateRows: "1fr 1fr 34px",
-            gap: 8,
-            height: 146,
+            gridTemplateRows: "1fr 1fr 32px",
+            gap: 7,
+            height: 140,
           }}
         >
           <button
@@ -1080,17 +1182,130 @@ export function ControlCenterContent({
         </div>
       </div>
 
+      {/* Row 2b: Ecosystem Quick Controls (DND, Audio, Mic, Spotlight) */}
+      <div
+        key={`r2b-${openSeq}`}
+        className="cc-row-bounce"
+        style={
+          {
+            "--cc-delay": "70ms",
+            display: "grid",
+            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+            gap: 7,
+          } as React.CSSProperties
+        }
+      >
+        <button
+          type="button"
+          className={`cc-tile-btn ${dndEnabled ? "active" : ""}`}
+          aria-pressed={dndEnabled}
+          title={dndEnabled ? "Desactivar No Molestar" : "Activar No Molestar"}
+          onClick={handleToggleDnd}
+          style={{
+            height: 36,
+            padding: "0 4px",
+            borderRadius: 12,
+            gap: 2,
+            fontSize: 9.5,
+            ...(dndEnabled
+              ? {
+                  background: "rgba(129, 140, 248, 0.28)",
+                  borderColor: "rgba(165, 180, 252, 0.58)",
+                  color: "#e0e7ff",
+                  boxShadow: "0 0 12px rgba(129, 140, 248, 0.24)",
+                }
+              : {}),
+          }}
+        >
+          <Moon size={13.5} />
+          <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
+            {dndEnabled ? "Silencio" : "No molest."}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          className="cc-tile-btn"
+          title="Dispositivos de salida y entrada de audio"
+          onClick={() => setActiveSubmenu("audio")}
+          style={{
+            height: 36,
+            padding: "0 4px",
+            borderRadius: 12,
+            gap: 2,
+            fontSize: 9.5,
+          }}
+        >
+          <Headphones size={13.5} />
+          <span>Audio</span>
+        </button>
+
+        <button
+          type="button"
+          className={`cc-tile-btn ${micState.muted ? "active" : ""}`}
+          disabled={micBusy || !micState.available}
+          aria-pressed={micState.muted}
+          title={
+            !micState.available
+              ? "Micrófono no disponible"
+              : micState.muted
+              ? "Activar micrófono"
+              : "Silenciar micrófono"
+          }
+          onClick={handleToggleMic}
+          style={{
+            height: 36,
+            padding: "0 4px",
+            borderRadius: 12,
+            gap: 2,
+            fontSize: 9.5,
+            opacity: !micState.available ? 0.45 : micBusy ? 0.78 : 1,
+            ...(micState.muted
+              ? {
+                  background: "rgba(239, 68, 68, 0.26)",
+                  borderColor: "rgba(248, 113, 113, 0.55)",
+                  color: "#fecaca",
+                  boxShadow: "0 0 12px rgba(239, 68, 68, 0.2)",
+                }
+              : {}),
+          }}
+        >
+          {micState.muted ? <MicOff size={13.5} /> : <Mic size={13.5} />}
+          <span>{micState.muted ? "Mic off" : "Micrófono"}</span>
+        </button>
+
+        <button
+          type="button"
+          className="cc-tile-btn"
+          title="Spotlight (Alt+Espacio)"
+          onClick={() => {
+            void invoke("toggle_spotlight").catch(() => {});
+            onClose();
+          }}
+          style={{
+            height: 36,
+            padding: "0 4px",
+            borderRadius: 12,
+            gap: 2,
+            fontSize: 9.5,
+          }}
+        >
+          <Search size={13.5} />
+          <span>Spotlight</span>
+        </button>
+      </div>
+
       {/* Row 3: Quick Timer Card */}
       <div
         key={`r3-${openSeq}`}
         className="cc-card cc-row-bounce"
         style={
           {
-            "--cc-delay": "85ms",
-            padding: "9px 12px",
+            "--cc-delay": "95ms",
+            padding: "8px 11px",
             display: "flex",
             flexDirection: "column",
-            gap: 7,
+            gap: 6,
           } as React.CSSProperties
         }
       >

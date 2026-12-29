@@ -1,4 +1,4 @@
-import { Cpu, Gauge, MemoryStick } from "lucide-react";
+import { ArrowDown, ArrowUp, Cpu, Gauge, MemoryStick, Network } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { FrameTelemetry } from "../../engine/LiquidGlassCanvas";
 
@@ -14,6 +14,8 @@ export interface SystemMetrics {
   ramTotalGb: number;
   gpus: GpuMetric[];
   uptimeSec: number;
+  netRxKbps?: number;
+  netTxKbps?: number;
 }
 
 export const EMPTY_METRICS: SystemMetrics = {
@@ -23,7 +25,17 @@ export const EMPTY_METRICS: SystemMetrics = {
   ramTotalGb: 0,
   gpus: [],
   uptimeSec: 0,
+  netRxKbps: 0,
+  netTxKbps: 0,
 };
+
+function formatNetSpeed(kbps: number): string {
+  const safe = Number.isFinite(kbps) && kbps > 0 ? kbps : 0;
+  if (safe < 1024) {
+    return `${safe < 10 ? safe.toFixed(1) : safe.toFixed(0)} KB/s`;
+  }
+  return `${(safe / 1024).toFixed(1)} MB/s`;
+}
 
 export interface MetricsPoint {
   cpu: number;
@@ -77,7 +89,7 @@ function Sparkline({
     <svg
       viewBox={`0 0 ${w} ${h}`}
       preserveAspectRatio="none"
-      style={{ width: "100%", height: 42, display: "block" }}
+      style={{ width: "100%", height: 34, display: "block" }}
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -366,6 +378,50 @@ export function MetricsTab({ metrics, history, diag, telemetry }: MetricsTabProp
               <span>Sin datos PDH</span>
             )}
           </div>
+        </div>
+      </div>
+
+      {/* Network Throughput Row */}
+      <div
+        className="glass-tile tabular-nums"
+        style={{
+          padding: "6px 11px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+          fontSize: 10.5,
+          color: "rgba(255, 255, 255, 0.82)",
+          flexShrink: 0,
+        }}
+      >
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 5,
+            fontWeight: 650,
+            color: "var(--text-secondary)",
+          }}
+        >
+          <Network size={12} color="#38bdf8" />
+          Red
+        </span>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 12 }}>
+          <span
+            title="Velocidad de descarga"
+            style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#6ee7b7", fontWeight: 600 }}
+          >
+            <ArrowDown size={11} />
+            {formatNetSpeed(metrics.netRxKbps ?? 0)}
+          </span>
+          <span
+            title="Velocidad de subida"
+            style={{ display: "inline-flex", alignItems: "center", gap: 3, color: "#7dd3fc", fontWeight: 600 }}
+          >
+            <ArrowUp size={11} />
+            {formatNetSpeed(metrics.netTxKbps ?? 0)}
+          </span>
         </div>
       </div>
 

@@ -34,6 +34,8 @@ pub struct SystemMetrics {
     pub ram_total_gb: f32,
     pub gpus: Vec<GpuMetric>,
     pub uptime_sec: u64,
+    pub net_rx_kbps: f32,
+    pub net_tx_kbps: f32,
 }
 
 impl Default for SystemMetrics {
@@ -45,8 +47,24 @@ impl Default for SystemMetrics {
             ram_total_gb: 0.0,
             gpus: Vec::new(),
             uptime_sec: 0,
+            net_rx_kbps: 0.0,
+            net_tx_kbps: 0.0,
         }
     }
+}
+
+pub fn is_physical_network_instance(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    !low.contains("loopback")
+        && !low.contains("isatap")
+        && !low.contains("teredo")
+        && !low.contains("6to4")
+        && !low.contains("pseudo-interface")
+        && !low.contains("wan miniport")
+        && !low.contains("kernel debug")
 }
 
 fn filetime_to_u64(ft: FILETIME) -> u64 {
@@ -172,7 +190,9 @@ fn read_ram_metrics() -> (f32, f32, f32) {
 
 struct PdhGpuCollector {
     query: isize,
-    counter: isize,
+    counter: Option<isize>,
+    net_rx_counter: Option<isize>,
+    net_tx_counter: Option<isize>,
 }
 
 impl PdhGpuCollector {
@@ -182,80 +202,168 @@ impl PdhGpuCollector {
             if PdhOpenQueryW(None, 0, &mut query) != 0 {
                 return None;
             }
-            let mut counter: isize = 0;
-            let res = PdhAddEnglishCounterW(
+            let mut gpu_counter: isize = 0;
+            let counter = if PdhAddEnglishCounterW(
                 query,
                 w!(r"\GPU Engine(*)\Utilization Percentage"),
                 0,
-                &mut counter,
-            );
-            if res != 0 {
+                &mut gpu_counter,
+            ) == 0
+            {
+                Some(gpu_counter)
+            } else {
+                None
+            };
+
+            let mut rx_counter: isize = 0;
+            let net_rx_counter = if PdhAddEnglishCounterW(
+                query,
+                w!(r"\Network Interface(*)\Bytes Received/sec"),
+                0,
+                &mut rx_counter,
+            ) == 0
+            {
+                Some(rx_counter)
+            } else {
+                None
+            };
+
+            let mut tx_counter: isize = 0;
+            let net_tx_counter = if PdhAddEnglishCounterW(
+                query,
+                w!(r"\Network Interface(*)\Bytes Sent/sec"),
+                0,
+                &mut tx_counter,
+            ) == 0
+            {
+                Some(tx_counter)
+            } else {
+                None
+            };
+
+            if counter.is_none() && net_rx_counter.is_none() && net_tx_counter.is_none() {
                 let _ = PdhCloseQuery(query);
                 return None;
             }
+
             // Prime initial sample
             let _ = PdhCollectQueryData(query);
-            Some(Self { query, counter })
+            Some(Self {
+                query,
+                counter,
+                net_rx_counter,
+                net_tx_counter,
+            })
         }
     }
 
-    fn collect_gpu_utilization(&self, adapters: &[((i32, u32), String)]) -> Vec<GpuMetric> {
+    unsafe fn sum_network_counter_kbps(counter: isize) -> f32 {
+        let mut buf_size = 0u32;
+        let mut item_count = 0u32;
+        let st = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut buf_size,
+            &mut item_count,
+            None,
+        );
+        if st != PDH_MORE_DATA || buf_size == 0 {
+            return 0.0;
+        }
+        let mut buf = vec![0u8; buf_size as usize];
+        let ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        let st2 = PdhGetFormattedCounterArrayW(
+            counter,
+            PDH_FMT_DOUBLE,
+            &mut buf_size,
+            &mut item_count,
+            Some(ptr),
+        );
+        if st2 != 0 {
+            return 0.0;
+        }
+        let mut total_bps = 0.0_f64;
+        let items = std::slice::from_raw_parts(ptr, item_count as usize);
+        for item in items {
+            if item.FmtValue.CStatus != 0 {
+                continue;
+            }
+            let val = item.FmtValue.Anonymous.doubleValue;
+            if val <= 0.0 || !val.is_finite() {
+                continue;
+            }
+            if let Ok(inst_name) = item.szName.to_string() {
+                if is_physical_network_instance(&inst_name) {
+                    total_bps += val;
+                }
+            }
+        }
+        ((total_bps / 1024.0) * 10.0).round() as f32 / 10.0
+    }
+
+    fn collect_all(&self, adapters: &[((i32, u32), String)]) -> (Vec<GpuMetric>, f32, f32) {
         let mut per_luid_engines: HashMap<(i32, u32), HashMap<String, f64>> = HashMap::new();
+        let mut net_rx_kbps = 0.0_f32;
+        let mut net_tx_kbps = 0.0_f32;
 
         unsafe {
             if PdhCollectQueryData(self.query) == 0 {
-                let mut buf_size = 0u32;
-                let mut item_count = 0u32;
-                let st = PdhGetFormattedCounterArrayW(
-                    self.counter,
-                    PDH_FMT_DOUBLE,
-                    &mut buf_size,
-                    &mut item_count,
-                    None,
-                );
-                if st == PDH_MORE_DATA && buf_size > 0 {
-                    let mut buf = vec![0u8; buf_size as usize];
-                    let ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-                    let st2 = PdhGetFormattedCounterArrayW(
-                        self.counter,
+                if let Some(counter) = self.counter {
+                    let mut buf_size = 0u32;
+                    let mut item_count = 0u32;
+                    let st = PdhGetFormattedCounterArrayW(
+                        counter,
                         PDH_FMT_DOUBLE,
                         &mut buf_size,
                         &mut item_count,
-                        Some(ptr),
+                        None,
                     );
-                    if st2 == 0 {
-                        let items = std::slice::from_raw_parts(ptr, item_count as usize);
-                        for item in items {
-                            if item.FmtValue.CStatus != 0 {
-                                continue;
-                            }
-                            let val = item.FmtValue.Anonymous.doubleValue;
-                            if val <= 0.0 || val.is_nan() {
-                                continue;
-                            }
-                            if let Ok(inst_name) = item.szName.to_string() {
-                                if let Some((h, l, eng)) = parse_pdh_gpu_instance(&inst_name) {
-                                    let eng_map = per_luid_engines.entry((h, l)).or_default();
-                                    *eng_map.entry(eng).or_insert(0.0) += val;
+                    if st == PDH_MORE_DATA && buf_size > 0 {
+                        let mut buf = vec![0u8; buf_size as usize];
+                        let ptr = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+                        let st2 = PdhGetFormattedCounterArrayW(
+                            counter,
+                            PDH_FMT_DOUBLE,
+                            &mut buf_size,
+                            &mut item_count,
+                            Some(ptr),
+                        );
+                        if st2 == 0 {
+                            let items = std::slice::from_raw_parts(ptr, item_count as usize);
+                            for item in items {
+                                if item.FmtValue.CStatus != 0 {
+                                    continue;
+                                }
+                                let val = item.FmtValue.Anonymous.doubleValue;
+                                if val <= 0.0 || val.is_nan() {
+                                    continue;
+                                }
+                                if let Ok(inst_name) = item.szName.to_string() {
+                                    if let Some((h, l, eng)) = parse_pdh_gpu_instance(&inst_name) {
+                                        let eng_map = per_luid_engines.entry((h, l)).or_default();
+                                        *eng_map.entry(eng).or_insert(0.0) += val;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                if let Some(rx_counter) = self.net_rx_counter {
+                    net_rx_kbps = Self::sum_network_counter_kbps(rx_counter);
+                }
+                if let Some(tx_counter) = self.net_tx_counter {
+                    net_tx_kbps = Self::sum_network_counter_kbps(tx_counter);
+                }
             }
         }
 
-        adapters
+        let gpus = adapters
             .iter()
             .map(|(luid, name)| {
                 let pct = per_luid_engines
                     .get(luid)
-                    .and_then(|engines| {
-                        engines
-                            .values()
-                            .copied()
-                            .reduce(f64::max)
-                    })
+                    .and_then(|engines| engines.values().copied().reduce(f64::max))
                     .unwrap_or(0.0)
                     .clamp(0.0, 100.0) as f32;
                 GpuMetric {
@@ -263,7 +371,9 @@ impl PdhGpuCollector {
                     utilization_pct: (pct * 10.0).round() / 10.0,
                 }
             })
-            .collect()
+            .collect();
+
+        (gpus, net_rx_kbps, net_tx_kbps)
     }
 }
 
@@ -309,15 +419,19 @@ impl MetricsController {
                         prev_cpu = cur_cpu;
 
                         let (ram_pct, ram_used_gb, ram_total_gb) = read_ram_metrics();
-                        let gpus = match pdh.as_ref() {
-                            Some(col) => col.collect_gpu_utilization(&adapters),
-                            None => adapters
-                                .iter()
-                                .map(|(_, name)| GpuMetric {
-                                    name: name.clone(),
-                                    utilization_pct: 0.0,
-                                })
-                                .collect(),
+                        let (gpus, net_rx_kbps, net_tx_kbps) = match pdh.as_ref() {
+                            Some(col) => col.collect_all(&adapters),
+                            None => (
+                                adapters
+                                    .iter()
+                                    .map(|(_, name)| GpuMetric {
+                                        name: name.clone(),
+                                        utilization_pct: 0.0,
+                                    })
+                                    .collect(),
+                                0.0,
+                                0.0,
+                            ),
                         };
                         let uptime_sec = unsafe { GetTickCount64() / 1000 };
 
@@ -328,6 +442,8 @@ impl MetricsController {
                             ram_total_gb: (ram_total_gb * 10.0).round() / 10.0,
                             gpus,
                             uptime_sec,
+                            net_rx_kbps,
+                            net_tx_kbps,
                         };
 
                         *latest_worker.write().unwrap_or_else(|e| e.into_inner()) = metrics.clone();
@@ -378,9 +494,9 @@ impl MetricsController {
             prev_cpu.0, prev_cpu.1, prev_cpu.2, cur_cpu.0, cur_cpu.1, cur_cpu.2,
         );
         let (ram_pct, ram_used_gb, ram_total_gb) = read_ram_metrics();
-        let gpus = match pdh.as_ref() {
-            Some(col) => col.collect_gpu_utilization(&adapters),
-            None => Vec::new(),
+        let (gpus, net_rx_kbps, net_tx_kbps) = match pdh.as_ref() {
+            Some(col) => col.collect_all(&adapters),
+            None => (Vec::new(), 0.0, 0.0),
         };
         let uptime_sec = unsafe { GetTickCount64() / 1000 };
 
@@ -391,6 +507,8 @@ impl MetricsController {
             ram_total_gb: (ram_total_gb * 10.0).round() / 10.0,
             gpus,
             uptime_sec,
+            net_rx_kbps,
+            net_tx_kbps,
         })
     }
 }
@@ -422,5 +540,18 @@ mod tests {
             "RTX 4060"
         );
         assert_eq!(short_gpu_name("AMD Radeon(TM) 780M"), "Radeon 780M");
+    }
+
+    #[test]
+    fn is_physical_network_instance_filters_virtual_adapters() {
+        assert!(is_physical_network_instance("Intel[R] Wi-Fi 6 AX201 160MHz"));
+        assert!(is_physical_network_instance("Realtek PCIe GbE Family Controller"));
+        assert!(!is_physical_network_instance("Loopback Pseudo-Interface 1"));
+        assert!(!is_physical_network_instance("isatap.{12345678-1234-1234-1234-1234567890AB}"));
+        assert!(!is_physical_network_instance("Teredo Tunneling Pseudo-Interface"));
+        assert!(!is_physical_network_instance("Microsoft 6to4 Adapter"));
+        assert!(!is_physical_network_instance("WAN Miniport (IPv6)"));
+        assert!(!is_physical_network_instance("Microsoft Kernel Debug Network Adapter"));
+        assert!(!is_physical_network_instance("   "));
     }
 }

@@ -6,10 +6,15 @@ import {
   AppWindow,
   ArrowDown,
   ArrowUp,
+  CalendarDays,
+  CheckSquare,
   Clock,
+  CloudSun,
   Cpu,
+  Download,
   Eye,
   EyeOff,
+  Folder,
   LayoutGrid,
   Lock,
   Minus,
@@ -17,15 +22,19 @@ import {
   Music2,
   PanelRight,
   Pin,
+  Plus,
   Power,
   RefreshCw,
   RotateCcw,
+  Search,
   Sparkles,
   Square,
   StickyNote,
   Timer,
   Trash2,
   Unlock,
+  Upload,
+  Wifi,
   X,
 } from "lucide-react";
 import {
@@ -54,6 +63,7 @@ import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
   type AppSettings,
+  type DockStackConfig,
 } from "../../shared/settings";
 
 type SettingsSection = "optics" | "dock" | "notch" | "edge" | "widgets" | "system";
@@ -114,6 +124,31 @@ interface AppMemoryStats {
   processCount: number;
 }
 
+interface MonitorInfoDto {
+  index: number;
+  deviceName: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  workX: number;
+  workY: number;
+  workW: number;
+  workH: number;
+  scale: number;
+  isPrimary: boolean;
+}
+
+function extractFolderName(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, "");
+  if (!cleaned) return "Carpeta";
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cleaned;
+}
+
+const HOURS_24 = Array.from({ length: 24 }, (_, h) => h);
+
 const VALID_SECTIONS: SettingsSection[] = [
   "optics",
   "dock",
@@ -173,6 +208,30 @@ const WIDGET_CATALOG = [
     desc: "Post-it con guardado automático",
     icon: <StickyNote size={15} color="#f472b6" />,
   },
+  {
+    kind: "todo",
+    label: "Lista de tareas",
+    desc: "Pendientes rápidos con barra de progreso",
+    icon: <CheckSquare size={15} color="#38bdf8" />,
+  },
+  {
+    kind: "weather",
+    label: "Clima compacto",
+    desc: "Temperatura, condición y humedad en vivo",
+    icon: <CloudSun size={15} color="#fde68a" />,
+  },
+  {
+    kind: "calendar",
+    label: "Calendario mensual",
+    desc: "Navegación de meses con día actual",
+    icon: <CalendarDays size={15} color="#818cf8" />,
+  },
+  {
+    kind: "network",
+    label: "Monitor de red",
+    desc: "Descarga, subida y gráfica en vivo",
+    icon: <Wifi size={15} color="#34d399" />,
+  },
 ];
 
 function parseInitialSection(tab: string | null): SettingsSection {
@@ -207,6 +266,11 @@ export function SettingsApp({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [sideHudOpen, setSideHudOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [monitors, setMonitors] = useState<MonitorInfoDto[]>([]);
+  const [stackPathDraft, setStackPathDraft] = useState("");
+  const [stackViewModeDraft, setStackViewModeDraft] = useState<"grid" | "list">("grid");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
   const [navIndicator, setNavIndicator] = useState({ top: 0, height: 0, ready: false });
   const navBtnRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
 
@@ -503,6 +567,7 @@ export function SettingsApp({
       .catch(() => {});
     invoke<DesktopWidgetConfig[]>("get_desktop_widgets").then(setWidgets).catch(() => {});
     invoke<DockItemDto[]>("get_dock_items").then(setDockItems).catch(() => {});
+    invoke<MonitorInfoDto[]>("list_monitors").then(setMonitors).catch(() => {});
     refreshSystemProbe();
 
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
@@ -694,6 +759,96 @@ export function SettingsApp({
     void invoke<DockItemDto[]>("dock_reorder_pins", { ids })
       .then(setDockItems)
       .catch(() => {});
+  };
+
+  const addDockStack = () => {
+    const cleanPath = stackPathDraft.trim();
+    if (!cleanPath) return;
+    const current = Array.isArray(settingsRef.current.dockStacks)
+      ? settingsRef.current.dockStacks
+      : [];
+    const nextStack: DockStackConfig = {
+      id: `stack-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: extractFolderName(cleanPath),
+      path: cleanPath,
+      viewMode: stackViewModeDraft,
+    };
+    setField("dockStacks", [...current, nextStack]);
+    setStackPathDraft("");
+    flashStatus(`Stack "${nextStack.name}" agregado`);
+  };
+
+  const toggleStackViewMode = (id: string) => {
+    const current = Array.isArray(settingsRef.current.dockStacks)
+      ? settingsRef.current.dockStacks
+      : [];
+    setField(
+      "dockStacks",
+      current.map((s) =>
+        s.id === id ? { ...s, viewMode: s.viewMode === "list" ? "grid" : "list" } : s
+      )
+    );
+  };
+
+  const removeDockStack = (id: string) => {
+    const current = Array.isArray(settingsRef.current.dockStacks)
+      ? settingsRef.current.dockStacks
+      : [];
+    setField(
+      "dockStacks",
+      current.filter((s) => s.id !== id)
+    );
+  };
+
+  const handleExportProfile = async () => {
+    if (profileBusy) return;
+    setProfileBusy(true);
+    try {
+      const json = await invoke<string>("export_profile_json");
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "lumina-glass-profile.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      flashStatus("Perfil exportado a lumina-glass-profile.json");
+    } catch {
+      flashStatus("No se pudo exportar el perfil");
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const handleImportProfileFile = async (file: File | null) => {
+    if (!file || profileBusy) return;
+    setProfileBusy(true);
+    try {
+      const json = await file.text();
+      const imported = await invoke<AppSettings>("import_profile_json", { json });
+      lastCommittedRef.current = imported;
+      settingsRef.current = imported;
+      setSettings(imported);
+      applyAccentColor(imported.accentColor);
+      if (imported.glassOptics) {
+        setOptics(imported.glassOptics);
+        opticsRef.current = { ...imported.glassOptics };
+        saveOptics(imported.glassOptics);
+        requestRenderRef.current?.();
+      }
+      void invoke<DockItemDto[]>("get_dock_items").then(setDockItems).catch(() => {});
+      void invoke<DesktopWidgetConfig[]>("get_desktop_widgets").then(setWidgets).catch(() => {});
+      flashStatus("Perfil importado correctamente");
+    } catch {
+      flashStatus("Archivo de perfil inválido o no compatible");
+    } finally {
+      setProfileBusy(false);
+      if (importFileRef.current) {
+        importFileRef.current.value = "";
+      }
+    }
   };
 
   const activePresetId = useMemo(
@@ -1115,6 +1270,134 @@ export function SettingsApp({
                     onChange={(v) => setField("musicReactiveGlass", v)}
                   />
                 </div>
+
+                <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.9)" }}>
+                        Color adaptativo del cristal
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
+                        Tiñe sutilmente el cristal usando la carátula en reproducción o tu fondo de pantalla.
+                      </div>
+                    </div>
+                    <select
+                      className="settings-select"
+                      value={settings.adaptiveGlassColor ?? "off"}
+                      onChange={(e) =>
+                        setField(
+                          "adaptiveGlassColor",
+                          e.target.value as AppSettings["adaptiveGlassColor"]
+                        )
+                      }
+                    >
+                      <option value="off">Desactivado</option>
+                      <option value="media">Carátula de música</option>
+                      <option value="wallpaper">Fondo de pantalla</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Automatic Profiles */}
+              <div className="settings-card">
+                <div className="settings-card-title">Perfiles automáticos</div>
+                <div className="settings-toggle-list">
+                  <SettingToggle
+                    label="Horario Día / Noche"
+                    desc="Cambia automáticamente entre dos presets ópticos según la hora del día."
+                    checked={Boolean(settings.autoThemeScheduleEnabled)}
+                    onChange={(v) => setField("autoThemeScheduleEnabled", v)}
+                  />
+                  {settings.autoThemeScheduleEnabled && (
+                    <div
+                      className="settings-grid-2"
+                      style={{
+                        padding: "8px 10px",
+                        borderRadius: 10,
+                        background: "rgba(255,255,255,0.035)",
+                        border: "1px solid rgba(255,255,255,0.08)",
+                      }}
+                    >
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.78)" }}>
+                          Preset día
+                        </span>
+                        <select
+                          className="settings-select"
+                          value={settings.autoThemeDayPreset || "crystal"}
+                          onChange={(e) => setField("autoThemeDayPreset", e.target.value)}
+                        >
+                          {OPTICS_PRESETS.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.78)" }}>
+                          Hora día
+                        </span>
+                        <select
+                          className="settings-select tabular-nums"
+                          value={settings.autoThemeDayHour ?? 7}
+                          onChange={(e) => setField("autoThemeDayHour", Number(e.target.value))}
+                        >
+                          {HOURS_24.map((h) => (
+                            <option key={h} value={h}>
+                              {String(h).padStart(2, "0")}:00
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.78)" }}>
+                          Preset noche
+                        </span>
+                        <select
+                          className="settings-select"
+                          value={settings.autoThemeNightPreset || "obsidian"}
+                          onChange={(e) => setField("autoThemeNightPreset", e.target.value)}
+                        >
+                          {OPTICS_PRESETS.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: "rgba(255,255,255,0.78)" }}>
+                          Hora noche
+                        </span>
+                        <select
+                          className="settings-select tabular-nums"
+                          value={settings.autoThemeNightHour ?? 19}
+                          onChange={(e) => setField("autoThemeNightHour", Number(e.target.value))}
+                        >
+                          {HOURS_24.map((h) => (
+                            <option key={h} value={h}>
+                              {String(h).padStart(2, "0")}:00
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                  <SettingToggle
+                    label="Modo juego (pantalla completa)"
+                    desc="Pausa la reactividad musical durante juegos o videos en pantalla completa."
+                    checked={Boolean(settings.autoGameModeEnabled)}
+                    onChange={(v) => setField("autoGameModeEnabled", v)}
+                  />
+                  <SettingToggle
+                    label="Óptica económica en ahorro de batería"
+                    desc="Cambia a Mate Minimal automáticamente mientras el ahorro de energía esté activo."
+                    checked={Boolean(settings.autoBatteryOpticsEnabled)}
+                    onChange={(v) => setField("autoBatteryOpticsEnabled", v)}
+                  />
+                </div>
               </div>
 
               {/* Colors */}
@@ -1263,6 +1546,45 @@ export function SettingsApp({
                     checked={settings.launchpadShowMetrics}
                     disabled={!settings.dockEnabled}
                     onChange={(v) => setField("launchpadShowMetrics", v)}
+                  />
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: "6px 8px",
+                      opacity: settings.dockEnabled ? 1 : 0.45,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
+                        Monitor del Dock
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
+                        Elige en qué pantalla aparece el Dock principal
+                      </div>
+                    </div>
+                    <select
+                      className="settings-select"
+                      disabled={!settings.dockEnabled}
+                      value={settings.dockMonitorIndex ?? -1}
+                      onChange={(e) => setField("dockMonitorIndex", Number(e.target.value))}
+                    >
+                      <option value={-1}>Primario</option>
+                      {monitors.map((m) => (
+                        <option key={`${m.index}-${m.deviceName}`} value={m.index}>
+                          {m.label || `Monitor ${m.index + 1}`} ({m.w}×{m.h})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <SettingToggle
+                    label="Replicar Dock en monitores secundarios"
+                    desc="Muestra una copia sincronizada del Dock en pantallas adicionales"
+                    checked={Boolean(settings.dockDuplicateSecondary)}
+                    disabled={!settings.dockEnabled}
+                    onChange={(v) => setField("dockDuplicateSecondary", v)}
                   />
                 </div>
               </div>
@@ -1507,6 +1829,106 @@ export function SettingsApp({
                   </div>
                 )}
               </div>
+
+              {/* Dock Stacks Manager */}
+              <div className="settings-card">
+                <div className="settings-card-title">
+                  Carpetas / Stacks en el Dock ({(settings.dockStacks ?? []).length})
+                </div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.54)", marginBottom: 10 }}>
+                  Pega la ruta de una carpeta para fijarla como Stack en el Dock. También puedes arrastrar cualquier carpeta directamente sobre el Dock para agregarla automáticamente.
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addDockStack();
+                  }}
+                  style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}
+                >
+                  <input
+                    type="text"
+                    className="settings-input"
+                    value={stackPathDraft}
+                    placeholder="C:\Users\TuUsuario\Downloads"
+                    onChange={(e) => setStackPathDraft(e.target.value)}
+                    style={{ flex: 1, minWidth: 220 }}
+                  />
+                  <div style={{ display: "flex", gap: 4 }}>
+                    <button
+                      type="button"
+                      className={`shelf-seg-btn ${stackViewModeDraft === "grid" ? "active" : ""}`}
+                      onClick={() => setStackViewModeDraft("grid")}
+                    >
+                      Cuadrícula
+                    </button>
+                    <button
+                      type="button"
+                      className={`shelf-seg-btn ${stackViewModeDraft === "list" ? "active" : ""}`}
+                      onClick={() => setStackViewModeDraft("list")}
+                    >
+                      Lista
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    className="shelf-seg-btn active"
+                    disabled={!stackPathDraft.trim()}
+                  >
+                    <Plus size={12} /> Agregar
+                  </button>
+                </form>
+
+                {(settings.dockStacks ?? []).length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: "rgba(255,255,255,0.48)" }}>
+                    Aún no hay carpetas fijadas como Stacks.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {(settings.dockStacks ?? []).map((st) => (
+                      <div key={st.id} className="settings-pin-row">
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                          <Folder size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{st.name}</div>
+                            <div
+                              style={{
+                                fontSize: 10,
+                                color: "rgba(255,255,255,0.48)",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                maxWidth: 400,
+                              }}
+                              title={st.path}
+                            >
+                              {st.path}
+                            </div>
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                          <button
+                            type="button"
+                            className="shelf-seg-btn"
+                            onClick={() => toggleStackViewMode(st.id)}
+                            title="Cambiar vista"
+                          >
+                            {st.viewMode === "list" ? "Lista" : "Cuadrícula"}
+                          </button>
+                          <button
+                            type="button"
+                            className="shelf-icon-btn"
+                            title="Quitar Stack"
+                            style={{ color: "#f87171" }}
+                            onClick={() => removeDockStack(st.id)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1561,6 +1983,59 @@ export function SettingsApp({
                     checked={settings.notchSuppressWindowsToasts}
                     disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
                     onChange={(v) => setField("notchSuppressWindowsToasts", v)}
+                  />
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 12,
+                      padding: "6px 8px",
+                      opacity: settings.notchEnabled ? 1 : 0.45,
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
+                        Monitor del Notch
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
+                        Selecciona la pantalla donde se fijará la isla superior
+                      </div>
+                    </div>
+                    <select
+                      className="settings-select"
+                      disabled={!settings.notchEnabled}
+                      value={settings.notchMonitorIndex ?? -1}
+                      onChange={(e) => setField("notchMonitorIndex", Number(e.target.value))}
+                    >
+                      <option value={-1}>Primario</option>
+                      {monitors.map((m) => (
+                        <option key={`${m.index}-${m.deviceName}`} value={m.index}>
+                          {m.label || `Monitor ${m.index + 1}`} ({m.w}×{m.h})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <SettingToggle
+                    label="Modo No Molestar"
+                    desc="Silencia alertas y banners emergentes en el Notch"
+                    checked={Boolean(settings.dndEnabled)}
+                    disabled={!settings.notchEnabled}
+                    onChange={(v) => setField("dndEnabled", v)}
+                  />
+                  <SettingToggle
+                    label="Vincular No Molestar con Pomodoro"
+                    desc="Activa No Molestar automáticamente durante tus sesiones de enfoque"
+                    checked={Boolean(settings.dndLinkPomodoro)}
+                    disabled={!settings.notchEnabled}
+                    onChange={(v) => setField("dndLinkPomodoro", v)}
+                  />
+                  <SettingToggle
+                    label="Letras sincronizadas en Música"
+                    desc="Muestra letras desplazables en tiempo real dentro de la pestaña Música"
+                    checked={Boolean(settings.notchShowLyrics)}
+                    disabled={!settings.notchEnabled}
+                    onChange={(v) => setField("notchShowLyrics", v)}
                   />
                 </div>
               </div>
@@ -1747,6 +2222,13 @@ export function SettingsApp({
                     desc="Desliza brillo sincronizado y volumen maestro al acercar el cursor al borde derecho"
                     checked={settings.edgeEnabled}
                     onChange={(v) => setField("edgeEnabled", v)}
+                  />
+                  <SettingToggle
+                    label="Seguir el monitor del cursor"
+                    desc="Abre el panel lateral en la pantalla donde se encuentre el puntero"
+                    checked={Boolean(settings.sideHudFollowCursorMonitor)}
+                    disabled={!settings.edgeEnabled}
+                    onChange={(v) => setField("sideHudFollowCursorMonitor", v)}
                   />
                 </div>
 
@@ -2074,6 +2556,64 @@ export function SettingsApp({
               </div>
 
               <div className="settings-card">
+                <div className="settings-card-title">Buscador Universal (Spotlight)</div>
+                <div className="settings-toggle-list">
+                  <SettingToggle
+                    label="Activar atajo Alt + Espacio"
+                    desc="Abre la paleta de comandos para buscar apps, archivos, acciones y cálculos rápidos"
+                    checked={Boolean(settings.spotlightEnabled)}
+                    onChange={(v) => setField("spotlightEnabled", v)}
+                  />
+                </div>
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="shelf-seg-btn active"
+                    onClick={() => {
+                      void invoke("toggle_spotlight").catch(() => {});
+                    }}
+                  >
+                    <Search size={12} /> Abrir Spotlight
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-card">
+                <div className="settings-card-title">Respaldo de Perfil y Temas (.json)</div>
+                <div style={{ fontSize: 11, color: "rgba(255,255,255,0.56)", marginBottom: 10 }}>
+                  Exporta o importa toda tu configuración óptica, ajustes del Dock, Notch, Stacks y widgets en un archivo JSON.
+                </div>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: "none" }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    void handleImportProfileFile(file);
+                  }}
+                />
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="shelf-seg-btn active"
+                    disabled={profileBusy}
+                    onClick={() => void handleExportProfile()}
+                  >
+                    <Download size={12} /> Exportar perfil (.json)
+                  </button>
+                  <button
+                    type="button"
+                    className="shelf-seg-btn"
+                    disabled={profileBusy}
+                    onClick={() => importFileRef.current?.click()}
+                  >
+                    <Upload size={12} /> Importar perfil (.json)
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-card">
                 <div
                   style={{
                     display: "flex",
@@ -2115,6 +2655,7 @@ export function SettingsApp({
                             diagRefreshTimerRef.current = window.setTimeout(() => {
                               diagRefreshTimerRef.current = null;
                               refreshSystemProbe();
+                              invoke<MonitorInfoDto[]>("list_monitors").then(setMonitors).catch(() => {});
                             }, 300);
                             flashStatus("Captura DXGI y monitores recargados");
                           })

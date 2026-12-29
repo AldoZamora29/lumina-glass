@@ -15,12 +15,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 use windows_enum::{
-    activate_or_toggle_windows, close_background_app_windows, close_windows,
-    enumerate_hidden_app_windows, enumerate_notify_icon_settings, enumerate_visible_windows,
-    extract_icon_data_url, friendly_app_name, is_excluded_shell_host, launch_path,
-    normalize_app_key, pids_from_hwnds, resolve_app_exec_link, scan_installed_apps,
-    snapshot_current_session_processes, InstalledAppEntry, RunningWindow,
+    activate_or_toggle_windows, capture_window_preview_data_url, close_background_app_windows,
+    close_windows, enumerate_hidden_app_windows, enumerate_notify_icon_settings,
+    enumerate_visible_windows, extract_icon_data_url, friendly_app_name, is_excluded_shell_host,
+    launch_path, normalize_app_key, pids_from_hwnds, read_window_preview_meta,
+    resolve_app_exec_link, scan_installed_apps, snapshot_current_session_processes,
+    InstalledAppEntry, RunningWindow,
 };
+pub use windows_enum::AppWindowPreviewDto;
 
 const ICON_RETRY_INTERVAL: Duration = Duration::from_secs(12);
 
@@ -998,6 +1000,71 @@ impl DockController {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(scanned.clone());
         scanned
+    }
+
+    /// Returns live metadata and JPEG preview thumbnails for all windows belonging to `app_id`.
+    pub fn get_app_window_previews(&self, app_id: &str) -> Vec<AppWindowPreviewDto> {
+        let hwnds: Vec<isize> = self
+            .latest
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|item| item.id == app_id)
+            .map(|item| item.hwnds.clone())
+            .unwrap_or_default();
+
+        let last_fg = self.last_external_fg();
+        let mut previews = Vec::with_capacity(hwnds.len());
+        for hwnd in hwnds {
+            let Some((title, minimized, active)) = read_window_preview_meta(hwnd, last_fg) else {
+                continue;
+            };
+            let thumbnail_data_url = if minimized {
+                None
+            } else {
+                capture_window_preview_data_url(hwnd)
+            };
+            previews.push(AppWindowPreviewDto {
+                hwnd,
+                title,
+                minimized,
+                active,
+                thumbnail_data_url,
+            });
+        }
+        previews
+    }
+
+    /// Lists up to 24 most-recently-modified entries inside `folder_path`, skipping
+    /// dotfiles, `desktop.ini`, and `thumbs.db`, enriched via `inspect_shelf_paths`.
+    pub fn list_stack_entries(folder_path: &str) -> Vec<crate::system::file_shelf::ShelfFileInfo> {
+        let clean = crate::system::file_shelf::normalize_windows_path(folder_path);
+        let dir_path = Path::new(&clean);
+        if clean.is_empty() || !dir_path.is_dir() {
+            return Vec::new();
+        }
+
+        let Ok(read_dir) = std::fs::read_dir(dir_path) else {
+            return Vec::new();
+        };
+
+        let mut entries: Vec<(std::time::SystemTime, String)> = Vec::new();
+        for entry in read_dir.flatten() {
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let lower = file_name.to_ascii_lowercase();
+            if lower.starts_with('.') || lower == "desktop.ini" || lower == "thumbs.db" {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            entries.push((modified, entry.path().to_string_lossy().to_string()));
+        }
+
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        let paths: Vec<String> = entries.into_iter().take(24).map(|(_, p)| p).collect();
+        crate::system::file_shelf::inspect_shelf_paths(paths)
     }
 
     /// One-shot probe for `--smoke-test` returning `(running_windows, default_pinned)`.

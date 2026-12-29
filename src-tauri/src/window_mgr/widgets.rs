@@ -17,7 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-pub const VALID_WIDGET_KINDS: &[&str] = &["clock", "music", "metrics", "pomodoro", "notes"];
+pub const VALID_WIDGET_KINDS: &[&str] = &[
+    "clock", "music", "metrics", "pomodoro", "notes", "todo", "weather", "calendar", "network",
+];
 
 pub fn is_valid_widget_kind(kind: &str) -> bool {
     VALID_WIDGET_KINDS.contains(&kind)
@@ -109,6 +111,22 @@ pub fn widget_logical_size(kind: &str, scale: &str) -> (u32, u32) {
         ("notes", "sm") => (242, 176),
         ("notes", "lg") => (344, 256),
         ("notes", _) => (288, 214),
+
+        ("todo", "sm") => (244, 200),
+        ("todo", "lg") => (344, 310),
+        ("todo", _) => (288, 248),
+
+        ("weather", "sm") => (236, 136),
+        ("weather", "lg") => (344, 196),
+        ("weather", _) => (286, 162),
+
+        ("calendar", "sm") => (232, 212),
+        ("calendar", "lg") => (332, 294),
+        ("calendar", _) => (274, 248),
+
+        ("network", "sm") => (246, 138),
+        ("network", "lg") => (350, 194),
+        ("network", _) => (294, 162),
 
         _ => (270, 156),
     }
@@ -595,18 +613,33 @@ mod tests {
 
     #[test]
     fn widget_logical_size_scales_monotonically() {
-        for kind in ["clock", "music", "metrics", "pomodoro", "notes"] {
+        for kind in VALID_WIDGET_KINDS {
             let sm = widget_logical_size(kind, "sm");
             let md = widget_logical_size(kind, "md");
             let lg = widget_logical_size(kind, "lg");
-            assert!(sm.0 < md.0 && md.0 < lg.0);
-            assert!(sm.1 < md.1 && md.1 < lg.1);
+            assert!(sm.0 < md.0 && md.0 < lg.0, "width mismatch for {kind}");
+            assert!(sm.1 < md.1 && md.1 < lg.1, "height mismatch for {kind}");
         }
+        assert_eq!(widget_logical_size("todo", "sm"), (244, 200));
+        assert_eq!(widget_logical_size("todo", "md"), (288, 248));
+        assert_eq!(widget_logical_size("todo", "lg"), (344, 310));
+        assert_eq!(widget_logical_size("weather", "sm"), (236, 136));
+        assert_eq!(widget_logical_size("weather", "md"), (286, 162));
+        assert_eq!(widget_logical_size("weather", "lg"), (344, 196));
+        assert_eq!(widget_logical_size("calendar", "sm"), (232, 212));
+        assert_eq!(widget_logical_size("calendar", "md"), (274, 248));
+        assert_eq!(widget_logical_size("calendar", "lg"), (332, 294));
+        assert_eq!(widget_logical_size("network", "sm"), (246, 138));
+        assert_eq!(widget_logical_size("network", "md"), (294, 162));
+        assert_eq!(widget_logical_size("network", "lg"), (350, 194));
     }
 
     #[test]
     fn widget_kind_validation_rejects_unknown_kinds() {
-        for valid in ["clock", "music", "metrics", "pomodoro", "notes"] {
+        for valid in [
+            "clock", "music", "metrics", "pomodoro", "notes", "todo", "weather", "calendar",
+            "network",
+        ] {
             assert!(is_valid_widget_kind(valid));
         }
         assert!(!is_valid_widget_kind("terminal"));

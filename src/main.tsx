@@ -6,6 +6,7 @@ import { DockApp } from "./windows/dock/DockApp";
 import { NotchApp } from "./windows/notch/NotchApp";
 import { SettingsApp } from "./windows/settings/SettingsApp";
 import { SideHudApp } from "./windows/side-hud/SideHudApp";
+import { SpotlightApp } from "./windows/spotlight/SpotlightApp";
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -84,6 +85,9 @@ const widgetId = params.get("id") ?? "widget-clock";
 const widgetKind = params.get("kind") ?? "clock";
 const settingsTab = params.get("tab");
 const settingsOrigin = params.get("origin");
+const isSecondary = params.get("secondary") === "1";
+const rawMonitorIndex = Number(params.get("monitor") ?? "-1");
+const monitorIndex = Number.isFinite(rawMonitorIndex) ? rawMonitorIndex : -1;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -93,7 +97,9 @@ createRoot(document.getElementById("root")!).render(
       ) : windowType === "widget" ? (
         <DesktopWidgetApp widgetId={widgetId} kind={widgetKind} />
       ) : windowType === "dock" ? (
-        <DockApp />
+        <DockApp isSecondary={isSecondary} monitorIndex={monitorIndex} />
+      ) : windowType === "spotlight" ? (
+        <SpotlightApp />
       ) : windowType === "settings" ? (
         <SettingsApp initialTab={settingsTab} initialOrigin={settingsOrigin} />
       ) : (

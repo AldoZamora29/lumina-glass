@@ -4,10 +4,13 @@ import {
   Bluetooth,
   Camera,
   ChevronRight,
+  Headphones,
   Leaf,
   Loader2,
   Lock,
   LogOut,
+  Mic,
+  MicOff,
   Moon,
   Music2,
   Pause,
@@ -23,6 +26,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
+import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import {
   ConnectivitySubmenu,
   invokeWithTimeout,
@@ -382,6 +386,11 @@ interface NotchControlTabProps {
   trackSwapDir?: 1 | -1;
   sourceSwapSeq?: number;
   mediaArtBgOpacity?: number;
+  audioBands?: number[];
+  dndEnabled?: boolean;
+  onToggleDnd?: () => void;
+  micMuted?: boolean;
+  onToggleMic?: () => void;
   onMediaPrev: () => void;
   onMediaPlayPause: () => void;
   onMediaNext: () => void;
@@ -402,6 +411,11 @@ export function NotchControlTab({
   trackSwapSeq = 0,
   trackSwapDir = 1,
   mediaArtBgOpacity = 0.25,
+  audioBands,
+  dndEnabled = false,
+  onToggleDnd,
+  micMuted = false,
+  onToggleMic,
   onMediaPrev,
   onMediaPlayPause,
   onMediaNext,
@@ -411,7 +425,7 @@ export function NotchControlTab({
   onScrubbingChange,
   onStatusChanged,
 }: NotchControlTabProps) {
-  const [submenu, setSubmenu] = useState<"wifi" | "bluetooth" | null>(null);
+  const [submenu, setSubmenu] = useState<"wifi" | "bluetooth" | "audio" | null>(null);
   const [audio, setAudio] = useState<AudioState>({ volume: 0.5, muted: false });
   const [brightness, setBrightness] = useState<BrightnessState>({
     level: 70,
@@ -777,6 +791,18 @@ export function NotchControlTab({
     }, 120);
   };
 
+  if (submenu === "audio") {
+    return (
+      <div style={{ flex: 1, height: 221, minHeight: 0, display: "flex", flexDirection: "column" }}>
+        <AudioDevicesSubmenu
+          compact
+          onBack={() => setSubmenu(null)}
+          onStatusChanged={onStatusChanged}
+        />
+      </div>
+    );
+  }
+
   if (submenu !== null) {
     return (
       <div style={{ flex: 1, height: 221, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -792,6 +818,37 @@ export function NotchControlTab({
       </div>
     );
   }
+
+  const handleToggleDndClick = () => {
+    if (onToggleDnd) {
+      onToggleDnd();
+      return;
+    }
+    void invoke("set_dnd_enabled", { enabled: !dndEnabled })
+      .then(() => onStatusChanged?.())
+      .catch(() => {});
+  };
+
+  const handleToggleMicClick = () => {
+    if (onToggleMic) {
+      onToggleMic();
+      return;
+    }
+    void invoke("toggle_mic_mute")
+      .then(() => onStatusChanged?.())
+      .catch(() => {});
+  };
+
+  const hasLiveFft = Boolean(audioBands && audioBands.length >= 8 && audioBands.some((b) => b > 0.02));
+  const miniEqHeights =
+    hasLiveFft && audioBands
+      ? [
+          Math.max(2, Math.round(((audioBands[0] + audioBands[1]) / 2) * 10)),
+          Math.max(2, Math.round(((audioBands[2] + audioBands[3]) / 2) * 10)),
+          Math.max(2, Math.round(((audioBands[4] + audioBands[5]) / 2) * 10)),
+          Math.max(2, Math.round(((audioBands[6] + audioBands[7]) / 2) * 10)),
+        ]
+      : null;
 
   const volumePct = Math.round(audio.volume * 100);
   const btRadioAvailable = btState ? btState.radioAvailable !== false : true;
@@ -839,18 +896,18 @@ export function NotchControlTab({
         gap: 8,
       }}
     >
-      {/* Fila 1 (~122px): Izquierda (Wi-Fi + BT arriba, 3 tiles abajo) / Derecha (Mini Reproductor) */}
+      {/* Fila 1 (~122px): Izquierda (Wi-Fi + BT arriba, 6 tiles rápidos 3x2 abajo) / Derecha (Mini Reproductor) */}
       <div
         style={{
           flex: 1,
           minHeight: 0,
           display: "grid",
-          gridTemplateColumns: "222px 1fr",
+          gridTemplateColumns: "238px 1fr",
           gap: 8,
         }}
       >
         {/* Izquierda */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 7, minHeight: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, minHeight: 0 }}>
           {/* Arriba: Wi-Fi + Bluetooth */}
           <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, minHeight: 0 }}>
             <button
@@ -1043,8 +1100,17 @@ export function NotchControlTab({
             </div>
           </div>
 
-          {/* Abajo: 3 cols Captura, Silenciar, Ahorro */}
-          <div style={{ height: 54, display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6, flexShrink: 0 }}>
+          {/* Abajo: 3×2 acciones rápidas (Captura, Silenciar, Ahorro, No Molestar, Micrófono, Audio) */}
+          <div
+            style={{
+              height: 62,
+              display: "grid",
+              gridTemplateColumns: "repeat(3, 1fr)",
+              gridTemplateRows: "repeat(2, 1fr)",
+              gap: 4,
+              flexShrink: 0,
+            }}
+          >
             <button
               type="button"
               className="cc-tile-btn"
@@ -1052,16 +1118,21 @@ export function NotchControlTab({
                 void handleScreenshot();
               }}
               style={{
-                padding: "5px 4px",
-                borderRadius: 13,
-                gap: 4,
-                fontSize: 10,
-                fontWeight: 600,
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9.2,
+                fontWeight: 620,
+                minWidth: 0,
               }}
               title="Capturar recorte de pantalla"
             >
-              <Camera size={14} />
-              <span>Captura</span>
+              <Camera size={11.5} style={{ flexShrink: 0 }} />
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Captura
+              </span>
             </button>
 
             <button
@@ -1069,17 +1140,26 @@ export function NotchControlTab({
               className={`cc-tile-btn ${audio.muted ? "active" : ""}`}
               onClick={toggleMute}
               style={{
-                padding: "5px 4px",
-                borderRadius: 13,
-                gap: 4,
-                fontSize: 10,
-                fontWeight: 600,
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9.2,
+                fontWeight: 620,
+                minWidth: 0,
               }}
               aria-pressed={audio.muted}
               title={audio.muted ? "Reactivar sonido" : "Silenciar audio"}
             >
-              {audio.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-              <span>Silenciar</span>
+              {audio.muted ? (
+                <VolumeX size={11.5} style={{ flexShrink: 0 }} />
+              ) : (
+                <Volume2 size={11.5} style={{ flexShrink: 0 }} />
+              )}
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Silenciar
+              </span>
             </button>
 
             <button
@@ -1090,11 +1170,14 @@ export function NotchControlTab({
               }}
               disabled={energyBusy}
               style={{
-                padding: "5px 4px",
-                borderRadius: 13,
-                gap: 4,
-                fontSize: 10,
-                fontWeight: 600,
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9.2,
+                fontWeight: 620,
+                minWidth: 0,
                 background: energySaverOn ? "rgba(52, 211, 153, 0.88)" : undefined,
                 borderColor: energySaverOn ? "rgba(110, 231, 183, 0.9)" : undefined,
                 color: energySaverOn ? "#062118" : undefined,
@@ -1102,8 +1185,88 @@ export function NotchControlTab({
               aria-pressed={energySaverOn}
               title={energySaverOn ? "Desactivar ahorro de energía" : "Activar ahorro de energía"}
             >
-              <Leaf size={14} />
-              <span>Ahorro</span>
+              <Leaf size={11.5} style={{ flexShrink: 0 }} />
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Ahorro
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`cc-tile-btn ${dndEnabled ? "active" : ""}`}
+              onClick={handleToggleDndClick}
+              style={{
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9,
+                fontWeight: 620,
+                minWidth: 0,
+                background: dndEnabled ? "rgba(139, 92, 246, 0.38)" : undefined,
+                borderColor: dndEnabled ? "rgba(167, 139, 250, 0.65)" : undefined,
+                color: dndEnabled ? "#ede9fe" : undefined,
+              }}
+              aria-pressed={dndEnabled}
+              title={dndEnabled ? "Desactivar No Molestar" : "Activar No Molestar"}
+            >
+              <Moon size={11} style={{ flexShrink: 0 }} />
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                No Mol.
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`cc-tile-btn ${micMuted ? "active" : ""}`}
+              onClick={handleToggleMicClick}
+              style={{
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9,
+                fontWeight: 620,
+                minWidth: 0,
+                background: micMuted ? "rgba(239, 68, 68, 0.32)" : undefined,
+                borderColor: micMuted ? "rgba(248, 113, 113, 0.55)" : undefined,
+                color: micMuted ? "#fecaca" : undefined,
+              }}
+              aria-pressed={micMuted}
+              title={micMuted ? "Activar micrófono" : "Silenciar micrófono"}
+            >
+              {micMuted ? (
+                <MicOff size={11} style={{ flexShrink: 0 }} />
+              ) : (
+                <Mic size={11} style={{ flexShrink: 0 }} />
+              )}
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Micróf.
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="cc-tile-btn"
+              onClick={() => setSubmenu("audio")}
+              style={{
+                padding: "0 4px",
+                borderRadius: 10,
+                flexDirection: "row",
+                justifyContent: "center",
+                gap: 3.5,
+                fontSize: 9.2,
+                fontWeight: 620,
+                minWidth: 0,
+              }}
+              title="Seleccionar dispositivos de audio"
+            >
+              <Headphones size={11.5} style={{ flexShrink: 0 }} />
+              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                Audio
+              </span>
             </button>
           </div>
         </div>
@@ -1283,10 +1446,17 @@ export function NotchControlTab({
                     className={`eq-bars ${media.isPlaying ? "" : "paused"}`}
                     style={{ height: 10, flexShrink: 0 }}
                   >
-                    <span className="eq-bar" />
-                    <span className="eq-bar" />
-                    <span className="eq-bar" />
-                    <span className="eq-bar" />
+                    {(miniEqHeights ?? [null, null, null, null]).map((h, i) => (
+                      <span
+                        key={i}
+                        className="eq-bar"
+                        style={
+                          h !== null
+                            ? { height: `${h}px`, animation: "none", transition: "height 80ms linear" }
+                            : undefined
+                        }
+                      />
+                    ))}
                   </div>
                 )}
               </div>

@@ -1,21 +1,89 @@
-# Lumina Glass v1.0.0
+# Lumina Glass v2.0.0
 
-Suite de utilidades de escritorio para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción y aberración cromática).
+Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música).
 
-## Características principales
+[![Descargar v2.0.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.0.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.0-x64-setup.exe)
+[![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 
-- **Notch dinámico / Isla superior**: Centro de Control, clima, reproductor de música (SMTC), reloj y Pomodoro, métricas del sistema (CPU/GPU/RAM), bandeja de archivos y portapapeles, y notificaciones de Windows con iconos reales.
-- **Dock inferior Liquid Glass**: Launchpad con menú de perfil y acciones de energía, acceso rápido al Centro de Control, menú de procesos en segundo plano, reemplazo/restauración segura de la barra de tareas de Windows, modos *Fijo* / *Inteligente* y estilos *Flotante* / *Notch* / *Ancho completo*.
-- **Panel lateral deslizante e indicadores OSD**: Control de brillo (sincronizado mediante WMI + DDC/CI) y volumen, además de OSD de cambio de idioma (`Win + Espacio`).
-- **Widgets flotantes de escritorio**: Widgets independientes con estética *Liquid Glass* o *Minimal*: **Reloj**, **Música**, **Métricas**, **Pomodoro** y **Notas**.
+![Vista general de Lumina Glass v2.0.0](docs/media/overview.png)
+
+---
+
+## Descargar e instalar
+
+1. Ve a la sección [**Releases (v2.0.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.0.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.0.0-x64-setup.exe).
+2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
+3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Demos animadas
+
+| Notch dinámico y pestañas | Magnificación Liquid Glass del Dock | Buscador universal Spotlight (`Alt + Espacio`) |
+| :---: | :---: | :---: |
+| ![Demo Notch](docs/media/demo-notch.gif) | ![Demo Dock](docs/media/demo-dock.gif) | ![Demo Spotlight](docs/media/demo-spotlight.gif) |
+
+---
+
+## Galería de interfaz
+
+| Notch · Centro de Control | Notch · Música y FFT |
+| :---: | :---: |
+| ![Notch Control](docs/media/notch-control.png) | ![Notch Música](docs/media/notch-music.png) |
+
+| Dock · Centro de Control | Dock · Launchpad y perfil |
+| :---: | :---: |
+| ![Dock Control Center](docs/media/dock-control-center.png) | ![Dock Launchpad](docs/media/dock-launchpad.png) |
+
+| Spotlight (`Alt + Espacio`) | Studio de Personalización (Liquid Glass puro) |
+| :---: | :---: |
+| ![Spotlight](docs/media/spotlight.png) | ![Ajustes](docs/media/settings-studio.png) |
+
+---
+
+## Novedades de la versión 2.0.0
+
+### 1. Live Activities e inteligencia en el Notch
+- **Indicador de privacidad (micrófono y cámara):** punto naranja (clic para silenciar/activar micrófono global) y verde en tiempo real mediante `ConsentStore` + respaldo WASAPI, mostrando qué apps están usándolos.
+- **Progreso de descargas en vivo:** detección automática en *Descargas* (`.crdownload`, `.part`, `.opdownload`, `.tmp`) con velocidad y acceso directo al finalizar.
+- **Espectro de audio FFT real (256 puntos / 8 bandas):** loopback WASAPI con ventana Hann que impulsa las barras de ecualización, el visualizador de la pestaña *Música* y la deformación orgánica `uMusicBands` del shader WebGL2 (con interruptor `musicReactiveGlass`).
+- **Modo No Molestar / Enfoque:** silencia banners flotantes desde Notch y Dock Control Center, con enlace automático opcional al Pomodoro.
+- **Letras sincronizadas:** búsqueda vía LRCLIB con parser LRC, caché LRU, resaltado automático y clic en cualquier línea para saltar a ese momento.
+
+### 2. Dock y multitarea avanzada
+- **Vistas previas en vivo:** miniaturas reales (`PrintWindow`) al pasar el cursor por cualquier app abierta, con enfoque y cierre individual.
+- **Carpetas / *Stacks* en el Dock:** abanico en Liquid Glass con vista cuadrícula/lista, arrastre nativo de archivos y creación automática al soltar una carpeta sobre el Dock.
+- **Selector de dispositivos de audio y mute de micrófono:** cambia en un clic entre salidas (audífonos, bocinas, monitor) y micrófonos (`IPolicyConfig`), además de silenciar el micrófono desde Notch o Dock.
+- **Soporte multi-monitor completo:** selector de monitor para Notch y Dock, replicación del Dock en pantallas secundarias, HUD lateral que sigue al cursor y captura de respaldo GDI para pantallas secundarias.
+
+### 3. Buscador universal Spotlight (`Alt + Espacio`)
+- Cápsula flotante en Liquid Glass que combina **apps instaladas**, **búsqueda local de archivos**, **historial del portapapeles**, **acciones rápidas** (presets de óptica, energía, No Molestar, captura, ajustes, bloqueo) y **calculadora/conversor seguro al vuelo** (`18% de 450`, unidades, bases numéricas y colores `#hex ↔ rgb`).
+
+### 4. Súper-poderes del Shelf
+- **Drop Actions:** convierte imágenes a **PNG / JPG / WebP**, redimensiona al **50%**, comprime archivos y carpetas a **ZIP puro en Rust** (CRC-32 IEEE) o copia la ruta al instante.
+- **Envío rápido al celular por Wi-Fi local (QR):** servidor HTTP temporal con token y expiración automática de 5 minutos + generador de código QR en SVG puro.
+
+### 5. Personalización, automatización y nuevos widgets
+- **Perfiles automáticos:** cambio Día/Noche por horario, pausa automática de reactividad musical en juegos a pantalla completa y modo económico en ahorro de batería.
+- **Color adaptativo del cristal (`uAdaptiveTint`):** tintado sutil del borde y refracción a partir de la carátula de la canción o del fondo de pantalla.
+- **4 nuevos Widgets de escritorio (9 en total):** *Lista de tareas (To-Do)*, *Clima compacto*, *Calendario mensual* y *Monitor de velocidad de red* (PDH `↓/↑`), junto a *Reloj*, *Música*, *Métricas*, *Pomodoro* y *Notas*.
+- **Exportar e importar perfiles (`.json`):** respalda y comparte tus ajustes, presets ópticos, pines, stacks y widgets desde *Sistema y Diagnóstico*.
+
+### 6. Pulido visual y estabilidad
+- Animaciones elásticas tipo Launchpad sub-escalonadas (sin reflow de `width`/`height`) en Notch, Dock y Ajustes.
+- Protección `WM_STYLECHANGING` para evitar flashes o recuadros negros con animaciones de sistema / Windhawk.
+- Relleno líquido animado en sliders y eliminación de scrollbar en **Volumen por app**.
+- Filtro de sesiones utilitarias (como `Microsoft.ScreenSketch`) y retención suave al cambiar de canción en el Notch.
+- **Zero dependencias externas nuevas** (solo crates y paquetes base del proyecto).
+
+---
 
 ## Requisitos
 
 - **Windows 11** con **Microsoft Edge WebView2**
-- **Node.js 18+**
-- **Rust toolchain** (`rustup` / `cargo`)
+- **Para compilar desde código:** Node.js 18+ y Rust (`rustup` / `cargo`)
 
-## Comandos
+## Comandos de desarrollo
 
 ```powershell
 # Instalar dependencias
@@ -24,19 +92,22 @@ npm install
 # Ejecutar en modo desarrollo
 npm run tauri dev
 
-# Compilar build de producción (genera el instalador NSIS)
+# Ejecutar pruebas unitarias del backend (Rust)
+cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+# Compilar instalador de producción (NSIS)
 npm run tauri build
 ```
 
 El instalador NSIS se genera en:
 
 ```text
-src-tauri/target/release/bundle/nsis/
+src-tauri/target/release/bundle/nsis/Lumina Glass_2.0.0_x64-setup.exe
 ```
 
 ## Firma local opcional
 
-Para firmar localmente los binarios con Authenticode en tu equipo, puedes usar el script opcional:
+Para firmar localmente los binarios con Authenticode en tu equipo:
 
 ```powershell
 scripts/sign-local.ps1

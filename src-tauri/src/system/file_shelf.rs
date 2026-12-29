@@ -1,12 +1,13 @@
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::{ExtendedColorType, ImageEncoder, ImageFormat};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::mem::size_of;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use windows::core::{implement, Interface, HSTRING, HRESULT};
 use windows::Win32::Foundation::{
@@ -469,6 +470,48 @@ fn create_explorer_drag_hbitmap(first_path: &str, file_count: usize) -> Option<(
     }
 }
 
+pub fn build_shelf_file_info(raw_path: &str) -> Option<ShelfFileInfo> {
+    let clean = normalize_windows_path(raw_path);
+    if clean.is_empty() {
+        return None;
+    }
+    let p = Path::new(&clean);
+    let meta = std::fs::metadata(p).ok()?;
+    let is_dir = meta.is_dir();
+    let size_bytes = if is_dir { 0 } else { meta.len() };
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| clean.clone());
+    let ext = if is_dir {
+        "DIR".to_string()
+    } else {
+        p.extension()
+            .map(|e| e.to_string_lossy().to_ascii_uppercase())
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| "FILE".to_string())
+    };
+    let size_label = if is_dir {
+        "Carpeta".to_string()
+    } else {
+        format_file_size(size_bytes)
+    };
+
+    let (thumbnail_data_url, is_visual_thumb) = extract_shell_thumbnail(&clean);
+
+    Some(ShelfFileInfo {
+        path: clean,
+        name,
+        ext,
+        size_bytes,
+        size_label,
+        is_dir,
+        exists: true,
+        thumbnail_data_url,
+        is_visual_thumb,
+    })
+}
+
 pub fn inspect_shelf_paths(paths: Vec<String>) -> Vec<ShelfFileInfo> {
     let _com = ComStaGuard::enter();
     let mut seen = HashSet::new();
@@ -479,46 +522,378 @@ pub fn inspect_shelf_paths(paths: Vec<String>) -> Vec<ShelfFileInfo> {
         if clean.is_empty() || !seen.insert(clean.to_ascii_lowercase()) {
             continue;
         }
-        let p = Path::new(&clean);
-        let Ok(meta) = std::fs::metadata(p) else {
-            continue;
-        };
-        let is_dir = meta.is_dir();
-        let size_bytes = if is_dir { 0 } else { meta.len() };
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| clean.clone());
-        let ext = if is_dir {
-            "DIR".to_string()
-        } else {
-            p.extension()
-                .map(|e| e.to_string_lossy().to_ascii_uppercase())
-                .filter(|e| !e.is_empty())
-                .unwrap_or_else(|| "FILE".to_string())
-        };
-        let size_label = if is_dir {
-            "Carpeta".to_string()
-        } else {
-            format_file_size(size_bytes)
-        };
-
-        let (thumbnail_data_url, is_visual_thumb) = extract_shell_thumbnail(&clean);
-
-        out.push(ShelfFileInfo {
-            path: clean,
-            name,
-            ext,
-            size_bytes,
-            size_label,
-            is_dir,
-            exists: true,
-            thumbnail_data_url,
-            is_visual_thumb,
-        });
+        if let Some(info) = build_shelf_file_info(&clean) {
+            out.push(info);
+        }
     }
 
     out
+}
+
+pub fn non_colliding_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let clean_ext = ext.trim().trim_start_matches('.');
+    let make_name = |base: &str| {
+        if clean_ext.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}.{clean_ext}")
+        }
+    };
+
+    let first = dir.join(make_name(stem));
+    if !first.exists() {
+        return first;
+    }
+
+    for idx in 1u32..=10_000 {
+        let candidate = dir.join(make_name(&format!("{stem} ({idx})")));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    dir.join(make_name(&format!("{stem}_{stamp}")))
+}
+
+pub fn convert_shelf_image(path: &str, target_format: &str) -> Result<ShelfFileInfo, String> {
+    let clean = normalize_windows_path(path);
+    let src = Path::new(&clean);
+    if !src.is_file() {
+        return Err("El archivo de imagen no existe en disco".to_string());
+    }
+
+    let fmt_key = target_format.trim().trim_start_matches('.').to_ascii_lowercase();
+    let (out_ext, fmt, force_rgb) = match fmt_key.as_str() {
+        "png" => ("png", ImageFormat::Png, false),
+        "jpg" | "jpeg" => ("jpg", ImageFormat::Jpeg, true),
+        "webp" => ("webp", ImageFormat::WebP, false),
+        other => {
+            return Err(format!("Formato de imagen no soportado: {other}"));
+        }
+    };
+
+    let img = image::open(src).map_err(|e| format!("No se pudo abrir la imagen: {e}"))?;
+    let dir = src.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "imagen".to_string());
+    let out_path = non_colliding_output_path(dir, &stem, out_ext);
+
+    if force_rgb {
+        img.to_rgb8()
+            .save_with_format(&out_path, fmt)
+            .map_err(|e| format!("No se pudo guardar la imagen convertida: {e}"))?;
+    } else {
+        img.save_with_format(&out_path, fmt)
+            .map_err(|e| format!("No se pudo guardar la imagen convertida: {e}"))?;
+    }
+
+    let out_str = out_path.to_string_lossy().to_string();
+    build_shelf_file_info(&out_str)
+        .ok_or_else(|| "No se pudo leer el archivo convertido".to_string())
+}
+
+pub fn resize_shelf_image(path: &str, scale_pct: u32) -> Result<ShelfFileInfo, String> {
+    let clean = normalize_windows_path(path);
+    let src = Path::new(&clean);
+    if !src.is_file() {
+        return Err("El archivo de imagen no existe en disco".to_string());
+    }
+
+    let pct = scale_pct.clamp(10, 200);
+    let img = image::open(src).map_err(|e| format!("No se pudo abrir la imagen: {e}"))?;
+    let new_w = ((img.width() as f64 * pct as f64) / 100.0).round().max(1.0) as u32;
+    let new_h = ((img.height() as f64 * pct as f64) / 100.0).round().max(1.0) as u32;
+    let resized = img.resize_exact(new_w, new_h, image::imageops::FilterType::Lanczos3);
+
+    let src_ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let (out_ext, fmt, force_rgb) = match src_ext.as_str() {
+        "jpg" | "jpeg" => ("jpg", ImageFormat::Jpeg, true),
+        "png" => ("png", ImageFormat::Png, false),
+        "gif" => ("gif", ImageFormat::Gif, false),
+        _ => ("png", ImageFormat::Png, false),
+    };
+
+    let dir = src.parent().unwrap_or_else(|| Path::new("."));
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "imagen".to_string());
+    let out_path = non_colliding_output_path(dir, &format!("{stem}_{pct}pct"), out_ext);
+
+    if force_rgb {
+        resized
+            .to_rgb8()
+            .save_with_format(&out_path, fmt)
+            .map_err(|e| format!("No se pudo guardar la imagen redimensionada: {e}"))?;
+    } else {
+        resized
+            .save_with_format(&out_path, fmt)
+            .map_err(|e| format!("No se pudo guardar la imagen redimensionada: {e}"))?;
+    }
+
+    let out_str = out_path.to_string_lossy().to_string();
+    build_shelf_file_info(&out_str)
+        .ok_or_else(|| "No se pudo leer la imagen redimensionada".to_string())
+}
+
+pub fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+pub fn build_zip_bytes(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    const UTF8_FLAG: u16 = 0x0800;
+    const DOS_DATE_1980: u16 = 0x0021;
+    const VERSION_20: u16 = 20;
+
+    struct CentralEntry {
+        name: Vec<u8>,
+        crc: u32,
+        size: u32,
+        local_offset: u32,
+    }
+
+    let mut out = Vec::new();
+    let mut central = Vec::with_capacity(entries.len());
+
+    for (raw_name, data) in entries {
+        let name = raw_name.replace('\\', "/").into_bytes();
+        let name_len = name.len().min(u16::MAX as usize);
+        let name_slice = &name[..name_len];
+        let crc = crc32_ieee(data);
+        let size = data.len() as u32;
+        let local_offset = out.len() as u32;
+
+        // Local file header (PK\x03\x04)
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&VERSION_20.to_le_bytes()); // version needed
+        out.extend_from_slice(&UTF8_FLAG.to_le_bytes()); // general purpose flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // STORE method
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&DOS_DATE_1980.to_le_bytes()); // mod date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes()); // compressed size
+        out.extend_from_slice(&size.to_le_bytes()); // uncompressed size
+        out.extend_from_slice(&(name_len as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_slice);
+        out.extend_from_slice(data);
+
+        central.push(CentralEntry {
+            name: name_slice.to_vec(),
+            crc,
+            size,
+            local_offset,
+        });
+    }
+
+    let cd_offset = out.len() as u32;
+    for entry in &central {
+        // Central directory header (PK\x01\x02)
+        out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        out.extend_from_slice(&VERSION_20.to_le_bytes()); // version made by
+        out.extend_from_slice(&VERSION_20.to_le_bytes()); // version needed
+        out.extend_from_slice(&UTF8_FLAG.to_le_bytes()); // general purpose flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // STORE method
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&DOS_DATE_1980.to_le_bytes()); // mod date
+        out.extend_from_slice(&entry.crc.to_le_bytes());
+        out.extend_from_slice(&entry.size.to_le_bytes());
+        out.extend_from_slice(&entry.size.to_le_bytes());
+        out.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk number start
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal file attrs
+        out.extend_from_slice(&0u32.to_le_bytes()); // external file attrs
+        out.extend_from_slice(&entry.local_offset.to_le_bytes());
+        out.extend_from_slice(&entry.name);
+    }
+
+    let cd_size = (out.len() as u32).saturating_sub(cd_offset);
+    let count = central.len().min(u16::MAX as usize) as u16;
+
+    // End of central directory (PK\x05\x06)
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // central dir disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+fn collect_zip_entries_recursive(
+    path: &Path,
+    rel_prefix: &str,
+    total_bytes: &mut u64,
+    max_bytes: u64,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("No se pudo leer '{}': {e}", path.display()))?;
+    if meta.is_file() {
+        let len = meta.len();
+        *total_bytes = total_bytes.saturating_add(len);
+        if *total_bytes > max_bytes {
+            return Err("El tamaño total supera el límite seguro de 200 MB para ZIP".to_string());
+        }
+        let data = std::fs::read(path)
+            .map_err(|e| format!("No se pudo leer el archivo '{}': {e}", path.display()))?;
+        out.push((rel_prefix.to_string(), data));
+        return Ok(());
+    }
+
+    if meta.is_dir() {
+        let reader = std::fs::read_dir(path)
+            .map_err(|e| format!("No se pudo leer la carpeta '{}': {e}", path.display()))?;
+        for item in reader.flatten() {
+            let child_path = item.path();
+            let child_name = item.file_name().to_string_lossy().to_string();
+            let child_rel = format!("{rel_prefix}/{child_name}");
+            collect_zip_entries_recursive(&child_path, &child_rel, total_bytes, max_bytes, out)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn compress_shelf_paths_to_zip(paths: &[String]) -> Result<ShelfFileInfo, String> {
+    const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
+
+    let mut seen = HashSet::new();
+    let mut valid = Vec::new();
+    for raw in paths {
+        let clean = normalize_windows_path(raw);
+        if clean.is_empty() || !seen.insert(clean.to_ascii_lowercase()) {
+            continue;
+        }
+        let p = PathBuf::from(&clean);
+        if p.exists() {
+            valid.push(p);
+        }
+    }
+
+    if valid.is_empty() {
+        return Err("No hay archivos válidos para comprimir".to_string());
+    }
+
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for p in &valid {
+        let root_name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "archivo".to_string());
+        collect_zip_entries_recursive(p, &root_name, &mut total_bytes, MAX_ZIP_BYTES, &mut entries)?;
+    }
+
+    if entries.is_empty() {
+        return Err("No se encontraron archivos dentro de la selección".to_string());
+    }
+
+    let first = &valid[0];
+    let dir = first.parent().unwrap_or_else(|| Path::new("."));
+    let zip_stem = if valid.len() == 1 {
+        if first.is_dir() {
+            first.file_name()
+        } else {
+            first.file_stem()
+        }
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "lumina-archivo".to_string())
+    } else {
+        "lumina-archivo".to_string()
+    };
+
+    let out_path = non_colliding_output_path(dir, &zip_stem, "zip");
+    let zip_bytes = build_zip_bytes(&entries);
+    std::fs::write(&out_path, zip_bytes)
+        .map_err(|e| format!("No se pudo escribir el archivo ZIP: {e}"))?;
+
+    let out_str = out_path.to_string_lossy().to_string();
+    build_shelf_file_info(&out_str)
+        .ok_or_else(|| "No se pudo leer el archivo ZIP generado".to_string())
+}
+
+pub fn copy_text_to_clipboard_win32(text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::GlobalFree;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+    const CF_UNICODETEXT: u32 = 13;
+
+    let mut opened = false;
+    for _ in 0..3 {
+        if unsafe { OpenClipboard(HWND::default()).is_ok() } {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+    if !opened {
+        return Err("No se pudo abrir el portapapeles de Windows".to_string());
+    }
+
+    struct CloseGuard;
+    impl Drop for CloseGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+    let _guard = CloseGuard;
+
+    let mut utf16: Vec<u16> = text.encode_utf16().collect();
+    utf16.push(0);
+    let byte_len = utf16.len() * 2;
+
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
+            .map_err(|e| format!("GlobalAlloc failed: {e:?}"))?;
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(hmem);
+            return Err("GlobalLock returned null".to_string());
+        }
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr, utf16.len());
+        let _ = GlobalUnlock(hmem);
+
+        if let Err(e) = EmptyClipboard() {
+            let _ = GlobalFree(hmem);
+            return Err(format!("EmptyClipboard failed: {e:?}"));
+        }
+        if SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_err() {
+            let _ = GlobalFree(hmem);
+            return Err("SetClipboardData failed".to_string());
+        }
+    }
+    Ok(())
 }
 
 pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
@@ -800,5 +1175,61 @@ mod tests {
         assert!(buf.len() > df_size + 4);
         assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), df_size as u32);
         assert_eq!(&buf[buf.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn non_colliding_output_path_increments_suffix() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("lumina_shelf_test_{nonce}"));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let p0 = non_colliding_output_path(&dir, "photo", "png");
+        assert_eq!(p0.file_name().unwrap().to_string_lossy(), "photo.png");
+        std::fs::write(&p0, b"a").expect("write photo.png");
+
+        let p1 = non_colliding_output_path(&dir, "photo", ".png");
+        assert_eq!(p1.file_name().unwrap().to_string_lossy(), "photo (1).png");
+        std::fs::write(&p1, b"b").expect("write photo (1).png");
+
+        let p2 = non_colliding_output_path(&dir, "photo", "png");
+        assert_eq!(p2.file_name().unwrap().to_string_lossy(), "photo (2).png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crc32_ieee_matches_standard_vectors() {
+        assert_eq!(crc32_ieee(b""), 0x0000_0000);
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn build_zip_bytes_contains_valid_signatures_and_entry_count() {
+        let entries = vec![
+            ("hola.txt".to_string(), b"hello world".to_vec()),
+            ("carpeta\\niño.bin".to_string(), vec![1, 2, 3, 4]),
+        ];
+        let zip = build_zip_bytes(&entries);
+
+        // First local file header signature PK\x03\x04
+        assert_eq!(&zip[0..4], &[0x50, 0x4b, 0x03, 0x04]);
+        // UTF-8 bit 11 flag set
+        assert_eq!(u16::from_le_bytes([zip[6], zip[7]]), 0x0800);
+        // Count local headers PK\x03\x04 and central headers PK\x01\x02
+        let local_count = zip.windows(4).filter(|w| *w == [0x50, 0x4b, 0x03, 0x04]).count();
+        let central_count = zip.windows(4).filter(|w| *w == [0x50, 0x4b, 0x01, 0x02]).count();
+        assert_eq!(local_count, 2);
+        assert_eq!(central_count, 2);
+
+        // EOCD record is the last 22 bytes (no comment)
+        let eocd = &zip[zip.len() - 22..];
+        assert_eq!(&eocd[0..4], &[0x50, 0x4b, 0x05, 0x06]);
+        let disk_entries = u16::from_le_bytes([eocd[8], eocd[9]]);
+        let total_entries = u16::from_le_bytes([eocd[10], eocd[11]]);
+        assert_eq!(disk_entries, 2);
+        assert_eq!(total_entries, 2);
     }
 }

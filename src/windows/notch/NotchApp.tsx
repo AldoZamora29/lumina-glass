@@ -4,11 +4,15 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   Activity,
   Bell,
+  Check,
   Clock,
   CloudSun,
   FolderOpen,
+  MicOff,
+  Moon,
   Music2,
   Pin,
+  Search,
   Settings2,
   SlidersHorizontal,
   X,
@@ -26,6 +30,7 @@ import {
 import {
   LiquidGlassCanvas,
   applyOpticsFromSettings,
+  extractDominantColor,
   loadSavedOptics,
   type FrameTelemetry,
   type GlassCapsule,
@@ -71,6 +76,61 @@ import {
 } from "./ShelfTab";
 
 type NotchTab = "control" | "weather" | "music" | "clock" | "metrics" | "shelf";
+
+interface PrivacyStateDto {
+  micActive: boolean;
+  camActive: boolean;
+  micApps: string[];
+  camApps: string[];
+  micMuted: boolean;
+}
+
+interface ActiveDownloadDto {
+  id: string;
+  fileName: string;
+  path: string;
+  bytes: number;
+  speedKbps: number;
+  completed: boolean;
+  finishedAtMs: number;
+}
+
+interface DownloadsStateDto {
+  active: ActiveDownloadDto[];
+  recentCompleted: ActiveDownloadDto[];
+}
+
+interface AudioReactivePayload {
+  level: number;
+  beat: number;
+  left: number;
+  right: number;
+  bass?: number;
+  mid?: number;
+  treble?: number;
+  bands?: number[];
+}
+
+const DEFAULT_PRIVACY_STATE: PrivacyStateDto = {
+  micActive: false,
+  camActive: false,
+  micApps: [],
+  camApps: [],
+  micMuted: false,
+};
+
+const DEFAULT_DOWNLOADS_STATE: DownloadsStateDto = {
+  active: [],
+  recentCompleted: [],
+};
+
+const ZERO_BANDS_8: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+
+function formatDownloadSpeed(kbps: number): string {
+  const safe = Number.isFinite(kbps) && kbps > 0 ? kbps : 0;
+  if (safe < 1024) return `${safe < 10 ? safe.toFixed(1) : safe.toFixed(0)} KB/s`;
+  return `${(safe / 1024).toFixed(1)} MB/s`;
+}
 
 const NOTCH_TAB_ORDER: NotchTab[] = [
   "control",
@@ -303,6 +363,11 @@ export function NotchApp() {
   const [metrics, setMetrics] = useState<SystemMetrics>(EMPTY_METRICS);
   const [metricsHistory, setMetricsHistory] = useState<MetricsPoint[]>([]);
 
+  // Privacy, live downloads & FFT spectrum state
+  const [privacy, setPrivacy] = useState<PrivacyStateDto>(DEFAULT_PRIVACY_STATE);
+  const [downloads, setDownloads] = useState<DownloadsStateDto>(DEFAULT_DOWNLOADS_STATE);
+  const [audioBands, setAudioBands] = useState<number[]>(ZERO_BANDS_8);
+
   // Clipboard & File Shelf state
   const [clipboard, setClipboard] = useState<ClipboardEntryDto[]>([]);
   const [shelfFiles, setShelfFiles] = useState<ShelfFileInfo[]>([]);
@@ -325,8 +390,15 @@ export function NotchApp() {
   const showPomoLive = pomoFinished || pomoRunning || pomoRemainingSec !== pomoTotalSec;
   const showWeatherChip = weather.available;
   const showBatteryChip = sysStatus.hasBattery;
+  const hasActiveDownloads = downloads.active.length > 0;
+  const hasRecentCompletedDownload = !hasActiveDownloads && downloads.recentCompleted.length > 0;
+  const hasPrivacyDots = privacy.micActive || privacy.camActive;
+  const extraIndicatorW =
+    (hasPrivacyDots ? (privacy.micActive && privacy.camActive ? 26 : 14) : 0) +
+    (hasActiveDownloads || hasRecentCompletedDownload ? 20 : 0) +
+    (settings.dndEnabled ? 16 : 0);
   const compactBaseW = Math.max(196, Math.min(340, settings.notchCompactWidth || 228));
-  const extraChipsW = (showWeatherChip ? 46 : 0) + (showBatteryChip ? 54 : 0);
+  const extraChipsW = (showWeatherChip ? 46 : 0) + (showBatteryChip ? 54 : 0) + extraIndicatorW;
   const baseCompactW =
     showMusicLive && showPomoLive
       ? Math.max(384, compactBaseW + 150)
@@ -335,7 +407,7 @@ export function NotchApp() {
       : showPomoLive
       ? Math.max(264, compactBaseW + 46)
       : compactBaseW;
-  const compactMaxW = showMusicLive ? 472 : 440;
+  const compactMaxW = showMusicLive ? 484 : 456;
   const compactDims = isMacNotch
     ? {
         w: Math.min(compactMaxW, baseCompactW + extraChipsW),
@@ -384,6 +456,10 @@ export function NotchApp() {
   const opticsRef = useRef<GlassOptics>(optics);
   opticsRef.current = optics;
   const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicBandsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const adaptiveTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const audioBandsRef = useRef<number[]>(ZERO_BANDS_8);
+  const lastBandsUiUpdateRef = useRef<number>(0);
   const musicTargetRef = useRef({ level: 0, beat: 0 });
   const musicPhaseRef = useRef(0);
   const animatingRef = useRef(true);
@@ -511,6 +587,21 @@ export function NotchApp() {
     scheduleCollapse();
   }, [scheduleCollapse]);
 
+  const appendShelfFiles = useCallback((created: ShelfFileInfo[]) => {
+    if (!created || created.length === 0) return;
+    setShelfFiles((prev) => {
+      const merged = [...prev];
+      for (const item of created) {
+        if (!item?.path) continue;
+        if (!merged.some((x) => x.path.toLowerCase() === item.path.toLowerCase())) {
+          merged.unshift(item);
+        }
+      }
+      saveShelfPaths(merged);
+      return merged;
+    });
+  }, []);
+
   const addPathsToShelf = useCallback(async (newPaths: string[]) => {
     if (newPaths.length === 0) return;
     try {
@@ -518,20 +609,11 @@ export function NotchApp() {
         paths: newPaths,
       });
       if (inspected.length === 0) return;
-      setShelfFiles((prev) => {
-        const merged = [...prev];
-        for (const item of inspected) {
-          if (!merged.some((x) => x.path.toLowerCase() === item.path.toLowerCase())) {
-            merged.unshift(item);
-          }
-        }
-        saveShelfPaths(merged);
-        return merged;
-      });
+      appendShelfFiles(inspected);
     } catch {
       // Ignore
     }
-  }, []);
+  }, [appendShelfFiles]);
 
   // Hold compact music pill width steady across brief gaps between tracks (zero contraction)
   useEffect(() => {
@@ -577,9 +659,43 @@ export function NotchApp() {
     if (!settings.musicReactiveGlass) {
       musicTargetRef.current.level = 0;
       musicTargetRef.current.beat = 0;
+      musicBandsRef.current = [0, 0, 0, 0];
+      audioBandsRef.current = ZERO_BANDS_8;
+      setAudioBands(ZERO_BANDS_8);
       wakeSpringRef.current?.();
     }
   }, [settings.musicReactiveGlass]);
+
+  // Adaptive Glass Color tint derived from media artwork or wallpaper
+  useEffect(() => {
+    let cancelled = false;
+    const mode = settings.adaptiveGlassColor;
+    if (mode === "media") {
+      if (validThumb) {
+        void extractDominantColor(validThumb).then((rgb) => {
+          if (cancelled) return;
+          if (rgb) {
+            adaptiveTintRef.current = [rgb[0], rgb[1], rgb[2], 0.36];
+          } else {
+            adaptiveTintRef.current = [0, 0, 0, 0];
+          }
+          requestRenderRef.current?.();
+        });
+      } else {
+        adaptiveTintRef.current = [0, 0, 0, 0];
+        requestRenderRef.current?.();
+      }
+    } else if (mode === "wallpaper") {
+      adaptiveTintRef.current = [0, 0, 0, -0.32];
+      requestRenderRef.current?.();
+    } else {
+      adaptiveTintRef.current = [0, 0, 0, 0];
+      requestRenderRef.current?.();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.adaptiveGlassColor, validThumb]);
 
   // 1-second clock tick (also updates relative timestamps in Notifications view)
   useEffect(() => {
@@ -645,6 +761,9 @@ export function NotchApp() {
       settingsRef.current.notchHandleNotifications
     ) {
       lastSeenNotifIdRef.current = String(latest.id);
+      if (settingsRef.current.dndEnabled) {
+        return;
+      }
       setNotifPulseSeq((n) => n + 1);
       setNotifRinging(true);
       if (notifPulseTimerRef.current !== null) {
@@ -770,17 +889,54 @@ export function NotchApp() {
       setOptics(ev.payload);
       requestRenderRef.current?.();
     });
-    const unlistenAudioReactive = listen<{
-      level: number;
-      beat: number;
-      left: number;
-      right: number;
-    }>("audio:reactive", (ev) => {
+    const unlistenAudioReactive = listen<AudioReactivePayload>("audio:reactive", (ev) => {
       if (cancelled || !ev.payload) return;
       if (!settingsRef.current.musicReactiveGlass) return;
-      musicTargetRef.current.level = Math.max(0, Math.min(1, ev.payload.level || 0));
-      musicTargetRef.current.beat = Math.max(0, Math.min(1, ev.payload.beat || 0));
+      const p = ev.payload;
+      const level = Math.max(0, Math.min(1, p.level || 0));
+      const beat = Math.max(0, Math.min(1, p.beat || 0));
+      const rawBands = Array.isArray(p.bands) ? p.bands : [];
+      const nextBands = new Array<number>(8);
+      let maxBand = 0;
+      for (let i = 0; i < 8; i++) {
+        const v = Math.max(0, Math.min(1, Number(rawBands[i] ?? 0) || 0));
+        nextBands[i] = v;
+        if (v > maxBand) maxBand = v;
+      }
+      const bass = Math.max(
+        0,
+        Math.min(1, p.bass ?? (nextBands[0] + nextBands[1]) / 2)
+      );
+      const mid = Math.max(
+        0,
+        Math.min(1, p.mid ?? (nextBands[2] + nextBands[3] + nextBands[4]) / 3)
+      );
+      const treble = Math.max(
+        0,
+        Math.min(1, p.treble ?? (nextBands[5] + nextBands[6] + nextBands[7]) / 3)
+      );
+      const prevNonZero = audioBandsRef.current.some((b) => b > 0.02);
+      musicTargetRef.current.level = level;
+      musicTargetRef.current.beat = beat;
+      musicBandsRef.current = [bass, mid, treble, beat];
+      audioBandsRef.current = nextBands;
+
+      const nowMs = performance.now();
+      if (nowMs - lastBandsUiUpdateRef.current >= 80 || (maxBand <= 0.02 && prevNonZero)) {
+        lastBandsUiUpdateRef.current = nowMs;
+        setAudioBands(nextBands);
+      }
       wakeSpringRef.current?.();
+    });
+    const unlistenPrivacy = listen<PrivacyStateDto>("privacy:changed", (ev) => {
+      if (!cancelled && ev.payload) {
+        setPrivacy(ev.payload);
+      }
+    });
+    const unlistenDownloads = listen<DownloadsStateDto>("downloads:changed", (ev) => {
+      if (!cancelled && ev.payload) {
+        setDownloads(ev.payload);
+      }
     });
     const unlistenFullscreen = listen<boolean>("overlay:fullscreen", (ev) => {
       setIsFullscreen(Boolean(ev.payload));
@@ -922,6 +1078,16 @@ export function NotchApp() {
         if (!cancelled) setClipboard(list);
       })
       .catch(() => {});
+    invoke<PrivacyStateDto>("get_privacy_state")
+      .then((st) => {
+        if (!cancelled && st) setPrivacy(st);
+      })
+      .catch(() => {});
+    invoke<DownloadsStateDto>("get_downloads_state")
+      .then((st) => {
+        if (!cancelled && st) setDownloads(st);
+      })
+      .catch(() => {});
 
     const savedPaths = loadSavedShelfPaths();
     if (savedPaths.length > 0) {
@@ -957,6 +1123,8 @@ export function NotchApp() {
       unlistenClip,
       unlistenOptics,
       unlistenAudioReactive,
+      unlistenPrivacy,
+      unlistenDownloads,
       unlistenFullscreen,
       unlistenWeather,
       unlistenSysStatus,
@@ -1923,8 +2091,36 @@ export function NotchApp() {
     </span>
   ) : null;
 
+  const toggleDnd = useCallback(() => {
+    const next = !settingsRef.current.dndEnabled;
+    setSettings((prev) => ({ ...prev, dndEnabled: next }));
+    void invoke("set_dnd_enabled", { enabled: next }).catch(() => {
+      setSettings((prev) => ({ ...prev, dndEnabled: !next }));
+    });
+  }, []);
+
+  const toggleMicMute = useCallback(() => {
+    const prevMuted = privacy.micMuted;
+    setPrivacy((prev) => ({ ...prev, micMuted: !prev.micMuted }));
+    void invoke<unknown>("toggle_mic_mute")
+      .then((res) => {
+        if (typeof res === "boolean") {
+          setPrivacy((prev) => ({ ...prev, micMuted: res }));
+        } else if (res && typeof res === "object" && "muted" in res) {
+          const mutedVal = Boolean((res as { muted?: unknown }).muted);
+          setPrivacy((prev) => ({ ...prev, micMuted: mutedVal }));
+        }
+      })
+      .catch(() => {
+        setPrivacy((prev) => ({ ...prev, micMuted: prevMuted }));
+      });
+  }, [privacy.micMuted]);
+
   const pinCurrentKind =
-    activeTab === "music" || activeTab === "clock" || activeTab === "metrics"
+    activeTab === "music" ||
+    activeTab === "weather" ||
+    activeTab === "clock" ||
+    activeTab === "metrics"
       ? activeTab
       : null;
 
@@ -2022,6 +2218,126 @@ export function NotchApp() {
   ) : null;
 
   const notifCount = notifications.items.length;
+  const hasLiveCompactFft =
+    settings.musicReactiveGlass && audioBands.some((b) => b > 0.02);
+  const compactEqHeights = hasLiveCompactFft
+    ? [
+        Math.max(3, Math.round(3 + ((audioBands[0] + audioBands[1]) / 2) * 10)),
+        Math.max(3, Math.round(3 + ((audioBands[2] + audioBands[3]) / 2) * 10)),
+        Math.max(3, Math.round(3 + ((audioBands[4] + audioBands[5]) / 2) * 10)),
+        Math.max(3, Math.round(3 + ((audioBands[6] + audioBands[7]) / 2) * 10)),
+      ]
+    : null;
+
+  const activeDl = downloads.active[0] ?? null;
+  const recentDl = downloads.recentCompleted[0] ?? null;
+
+  const privacyDots = (privacy.micActive || privacy.camActive) ? (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+      {privacy.micActive && (
+        <button
+          type="button"
+          className="privacy-dot mic"
+          title={`Micrófono en uso${privacy.micApps.length ? `: ${privacy.micApps.join(", ")}` : ""}${privacy.micMuted ? " (Silenciado)" : ""} · Clic para alternar silencio`}
+          aria-label="Alternar silencio de micrófono"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleMicMute();
+          }}
+          style={{
+            width: privacy.micMuted ? 12 : 7,
+            height: privacy.micMuted ? 12 : 7,
+            padding: 0,
+            border: "none",
+            borderRadius: "50%",
+            background: privacy.micMuted ? "rgba(239, 68, 68, 0.25)" : "#fb923c",
+            boxShadow: privacy.micMuted ? "none" : "0 0 8px rgba(251, 146, 60, 0.85)",
+            color: "#fca5a5",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "pointer",
+            flexShrink: 0,
+          }}
+        >
+          {privacy.micMuted && <MicOff size={8} />}
+        </button>
+      )}
+      {privacy.camActive && (
+        <span
+          className="privacy-dot cam"
+          title={`Cámara en uso${privacy.camApps.length ? `: ${privacy.camApps.join(", ")}` : ""}`}
+          style={{
+            width: 7,
+            height: 7,
+            borderRadius: "50%",
+            background: "#34d399",
+            boxShadow: "0 0 8px rgba(52, 211, 153, 0.85)",
+            flexShrink: 0,
+          }}
+        />
+      )}
+    </span>
+  ) : null;
+
+  const downloadsBadge = activeDl ? (
+    <span
+      className="download-ring-badge"
+      title={`Descargando: ${activeDl.fileName} · ${formatDownloadSpeed(activeDl.speedKbps)}`}
+      style={{
+        width: 13,
+        height: 13,
+        borderRadius: "50%",
+        border: "2px solid rgba(56, 189, 248, 0.28)",
+        borderTopColor: "#38bdf8",
+        display: "inline-flex",
+        flexShrink: 0,
+        animation: "spin 0.9s linear infinite",
+      }}
+    />
+  ) : recentDl ? (
+    <button
+      type="button"
+      title={`Descarga completada: ${recentDl.fileName} · Clic para mostrar en Explorador`}
+      aria-label="Abrir carpeta de descarga"
+      onClick={(e) => {
+        e.stopPropagation();
+        invoke("reveal_in_explorer", { path: recentDl.path }).catch(() => {
+          void invoke("reveal_shelf_file", { path: recentDl.path }).catch(() => {});
+        });
+      }}
+      style={{
+        width: 15,
+        height: 15,
+        padding: 0,
+        borderRadius: "50%",
+        border: "1px solid rgba(52, 211, 153, 0.55)",
+        background: "rgba(52, 211, 153, 0.22)",
+        color: "#6ee7b7",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: "pointer",
+        flexShrink: 0,
+      }}
+    >
+      <Check size={9} strokeWidth={3} />
+    </button>
+  ) : null;
+
+  const dndIndicator = settings.dndEnabled ? (
+    <span
+      title="No Molestar activo"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        color: "#c4b5fd",
+        flexShrink: 0,
+      }}
+    >
+      <Moon size={11} />
+    </span>
+  ) : null;
 
   const compactHeaderInner = (
     <>
@@ -2106,10 +2422,17 @@ export function NotchApp() {
               className={`eq-bars ${compactMedia.isPlaying ? "" : "paused"} ${eqBurst ? "swap-burst" : ""}`}
               style={{ flexShrink: 0 }}
             >
-              <span className="eq-bar" />
-              <span className="eq-bar" />
-              <span className="eq-bar" />
-              <span className="eq-bar" />
+              {(compactEqHeights ?? [null, null, null, null]).map((h, i) => (
+                <span
+                  key={i}
+                  className="eq-bar"
+                  style={
+                    h !== null
+                      ? { height: `${h}px`, animation: "none", transition: "height 75ms linear" }
+                      : undefined
+                  }
+                />
+              ))}
             </div>
           </>
         ) : (
@@ -2118,7 +2441,7 @@ export function NotchApp() {
       </div>
 
       {/* Center: Clock */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 5 }}>
         {settings.notchShowClock && (
           <span
             className="tabular-nums"
@@ -2135,7 +2458,7 @@ export function NotchApp() {
         )}
       </div>
 
-      {/* Right: Timer + (Weather when music live) + Battery */}
+      {/* Right: Privacy + Downloads + DND + Timer + (Weather when music live) + Battery */}
       <div
         style={{
           display: "flex",
@@ -2145,6 +2468,9 @@ export function NotchApp() {
           minWidth: 0,
         }}
       >
+        {privacyDots}
+        {downloadsBadge}
+        {dndIndicator}
         {timerPill}
         {showMusicLive && weatherChip}
         {batteryChip}
@@ -2163,6 +2489,8 @@ export function NotchApp() {
         active={settings.notchEnabled && fullscreenCanvasActive}
         capsulesRef={capsulesRef}
         musicReactiveRef={musicReactiveRef}
+        musicBandsRef={musicBandsRef}
+        adaptiveTintRef={adaptiveTintRef}
         opticsRef={opticsRef}
         onTelemetry={setTelemetry}
         powerSaver={settings.powerSaverMode}
@@ -2210,12 +2538,19 @@ export function NotchApp() {
           flexDirection: "column",
         }}
       >
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
           aria-expanded={expanded}
           aria-label="Expandir Notch"
           onClick={() => openExpanded()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              openExpanded();
+            }
+          }}
           style={{
             height: compactDims.h,
             minHeight: compactDims.h,
@@ -2236,7 +2571,7 @@ export function NotchApp() {
           }}
         >
           {compactHeaderInner}
-        </button>
+        </div>
       </div>
 
       {/* Fixed-layout GPU-composited Expanded Notch Shell (484×310, zero layout thrashing) */}
@@ -2264,8 +2599,9 @@ export function NotchApp() {
             flexDirection: "column",
           }}
         >
-          <button
-            type="button"
+          <div
+            role="button"
+            tabIndex={0}
             aria-expanded={expanded}
             aria-label="Contraer Notch"
             onClick={() => {
@@ -2273,6 +2609,15 @@ export function NotchApp() {
               expandedRef.current = false;
               setExpanded(false);
               setShowNotifications(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                clearCollapseTimer();
+                expandedRef.current = false;
+                setExpanded(false);
+                setShowNotifications(false);
+              }
             }}
             style={{
               height: compactDims.h,
@@ -2292,7 +2637,7 @@ export function NotchApp() {
             }}
           >
             {compactHeaderInner}
-          </button>
+          </div>
 
           <div
             style={{
@@ -2370,6 +2715,18 @@ export function NotchApp() {
                     <Pin size={11.5} />
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="shelf-icon-btn"
+                  title="Buscar con Spotlight"
+                  aria-label="Buscar con Spotlight"
+                  onClick={() => {
+                    collapseImmediately();
+                    void invoke("toggle_spotlight").catch(() => {});
+                  }}
+                >
+                  <Search size={12} />
+                </button>
                 <button
                   type="button"
                   className="shelf-icon-btn"
@@ -2465,6 +2822,11 @@ export function NotchApp() {
                     trackSwapDir={trackSwapDir}
                     sourceSwapSeq={sourceSwapSeq}
                     mediaArtBgOpacity={settings.mediaArtBgOpacity ?? 0.25}
+                    audioBands={audioBands}
+                    dndEnabled={settings.dndEnabled}
+                    onToggleDnd={toggleDnd}
+                    micMuted={privacy.micMuted}
+                    onToggleMic={toggleMicMute}
                     onMediaPrev={() => handleMediaAction("media_prev")}
                     onMediaPlayPause={() => handleMediaAction("media_play_pause")}
                     onMediaNext={() => handleMediaAction("media_next")}
@@ -2503,6 +2865,8 @@ export function NotchApp() {
                     trackSwapSeq={trackSwapSeq}
                     trackSwapDir={trackSwapDir}
                     sourceSwapSeq={sourceSwapSeq}
+                    audioBands={audioBands}
+                    showLyrics={settings.notchShowLyrics}
                     onPlayPause={() => handleMediaAction("media_play_pause")}
                     onNext={() => handleMediaAction("media_next")}
                     onPrev={() => handleMediaAction("media_prev")}
@@ -2590,6 +2954,7 @@ export function NotchApp() {
                       setShelfFiles([]);
                       saveShelfPaths([]);
                     }}
+                    onAddShelfFiles={appendShelfFiles}
                     onPasteClipboardFiles={() => {
                       const clipFiles = clipboard.find(
                         (c) => c.kind === "files" && c.filePaths.length > 0

@@ -1,7 +1,9 @@
 use crate::system::file_shelf::{bgra_to_rgba_fix_opaque, hbitmap_to_rgba, normalize_windows_path};
 use crate::system::media_smtc::encode_base64;
+use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder};
+use image::imageops::{resize as resize_image, FilterType};
+use image::{ExtendedColorType, ImageEncoder, RgbImage};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
@@ -16,7 +18,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC, DeleteObject, FillRect,
-    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HBRUSH, HGDIOBJ,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HBRUSH, HDC,
+    HGDIOBJ,
 };
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::FileSystem::{
@@ -59,14 +62,31 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, DestroyIcon, DrawIconEx, EnumChildWindows,
     EnumWindows, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, PrivateExtractIconsW, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, DI_NORMAL, GA_ROOT,
-    GA_ROOTOWNER, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON, ICON_BIG,
-    ICON_SMALL, ICON_SMALL2, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WM_GETICON, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, PostMessageW, PrivateExtractIconsW, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow, ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, DI_NORMAL,
+    GA_ROOT, GA_ROOTOWNER, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HICON,
+    ICON_BIG, ICON_SMALL, ICON_SMALL2, SC_CLOSE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WM_CLOSE, WM_GETICON, WM_SYSCOMMAND, WS_EX_APPWINDOW,
     WS_EX_TOOLWINDOW, WS_MINIMIZEBOX,
 };
+
+const PW_RENDERFULLCONTENT: u32 = 2;
+
+#[link(name = "user32")]
+extern "system" {
+    fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> BOOL;
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppWindowPreviewDto {
+    pub hwnd: isize,
+    pub title: String,
+    pub minimized: bool,
+    pub active: bool,
+    pub thumbnail_data_url: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct RunningWindow {
@@ -2370,6 +2390,176 @@ pub fn scan_start_menu_apps() -> Vec<InstalledAppEntry> {
         });
     }
     out
+}
+
+/// Captures a live JPEG thumbnail of a single non-minimized window via `PrintWindow`
+/// (`PW_RENDERFULLCONTENT`) scaled cleanly to fit within `220x126`.
+pub fn capture_window_preview_data_url(hwnd_raw: isize) -> Option<String> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as _);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_err() {
+            return None;
+        }
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+            return None;
+        }
+
+        let mem_dc = CreateCompatibleDC(HDC::default());
+        if mem_dc.is_invalid() {
+            return None;
+        }
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let Ok(hbm) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(mem_dc);
+            return None;
+        };
+        if hbm.is_invalid() || bits.is_null() {
+            if !hbm.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(hbm.0));
+            }
+            let _ = DeleteDC(mem_dc);
+            return None;
+        }
+
+        let prev_obj = SelectObject(mem_dc, HGDIOBJ(hbm.0));
+        let ok = PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT).as_bool();
+
+        let bgra = if ok {
+            let byte_len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            Some(std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec())
+        } else {
+            None
+        };
+
+        SelectObject(mem_dc, prev_obj);
+        let _ = DeleteObject(HGDIOBJ(hbm.0));
+        let _ = DeleteDC(mem_dc);
+
+        let bgra = bgra?;
+        let mut rgb = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(3));
+        for px in bgra.chunks_exact(4) {
+            rgb.push(px[2]);
+            rgb.push(px[1]);
+            rgb.push(px[0]);
+        }
+
+        let img = RgbImage::from_raw(w as u32, h as u32, rgb)?;
+        let scale = (220.0 / w as f64).min(126.0 / h as f64).min(1.0);
+        let tw = ((w as f64 * scale).round() as u32).max(1);
+        let th = ((h as f64 * scale).round() as u32).max(1);
+        let resized = if tw != w as u32 || th != h as u32 {
+            resize_image(&img, tw, th, FilterType::Triangle)
+        } else {
+            img
+        };
+
+        let mut jpeg_buf = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, 76);
+        encoder
+            .encode(resized.as_raw(), tw, th, ExtendedColorType::Rgb8)
+            .ok()?;
+
+        Some(format!(
+            "data:image/jpeg;base64,{}",
+            encode_base64(&jpeg_buf)
+        ))
+    }
+}
+
+/// Restores a single window if minimized and attempts to bring it to the foreground.
+pub fn focus_single_window(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as _);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return;
+        }
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// Posts `WM_CLOSE` to a single window handle.
+pub fn close_single_window(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_raw as _);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return;
+        }
+        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Reads metadata `(title, minimized, active)` for a single live window handle.
+pub fn read_window_preview_meta(
+    hwnd_raw: isize,
+    last_external_fg: Option<HWND>,
+) -> Option<(String, bool, bool)> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as _);
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return None;
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        let title = if title_len > 0 {
+            let mut buf = vec![0u16; title_len as usize + 2];
+            let written = GetWindowTextW(hwnd, &mut buf);
+            if written > 0 {
+                String::from_utf16_lossy(&buf[..written as usize])
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let minimized = IsIconic(hwnd).as_bool();
+        let my_pid = GetCurrentProcessId();
+        let raw_fg = GetForegroundWindow();
+        let mut fg_pid = 0u32;
+        if !raw_fg.0.is_null() {
+            GetWindowThreadProcessId(raw_fg, Some(&mut fg_pid));
+        }
+        let effective_fg = if fg_pid == my_pid {
+            last_external_fg.unwrap_or_default()
+        } else {
+            raw_fg
+        };
+        let active = hwnd_matches_foreground(hwnd, effective_fg);
+        Some((title, minimized, active))
+    }
 }
 
 #[cfg(test)]

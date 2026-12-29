@@ -2,18 +2,23 @@ use super::edge_watcher::InteractionState;
 use crate::glass::BackdropStore;
 use crate::system::brightness::BrightnessController;
 use crate::system::settings::AppSettings;
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
-use windows::core::{w, PWSTR};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
+use windows::core::{w, HRESULT, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmFlush, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_TRANSITIONS_FORCEDISABLED,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, LOGPIXELSX, MONITORINFO,
+    EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, HDC,
+    HMONITOR, LOGPIXELSX, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Threading::{
@@ -232,6 +237,195 @@ pub struct MonitorRect {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfoDto {
+    pub index: i32,
+    pub device_name: String,
+    pub label: String,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_w: i32,
+    pub work_h: i32,
+    pub scale: f64,
+    pub is_primary: bool,
+}
+
+const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+const MDT_EFFECTIVE_DPI: i32 = 0;
+
+#[link(name = "shcore")]
+extern "system" {
+    fn GetDpiForMonitor(
+        hmonitor: HMONITOR,
+        dpitype: i32,
+        dpix: *mut u32,
+        dpiy: *mut u32,
+    ) -> HRESULT;
+}
+
+fn get_monitor_dpi_scale(hmon: HMONITOR) -> f64 {
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    let hr = unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+    if hr.is_ok() && dpi_x > 0 {
+        return (dpi_x as f64 / 96.0).clamp(0.75, 4.0);
+    }
+    get_primary_monitor_scale()
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<MonitorInfoDto>);
+    let mut info_ex = MONITORINFOEXW::default();
+    info_ex.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmon, &mut info_ex as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+        let mr = info_ex.monitorInfo.rcMonitor;
+        let wr = info_ex.monitorInfo.rcWork;
+        let end = info_ex
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info_ex.szDevice.len());
+        let device_name = String::from_utf16_lossy(&info_ex.szDevice[..end]);
+        let is_primary = (info_ex.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+        let w = (mr.right - mr.left).max(1);
+        let h = (mr.bottom - mr.top).max(1);
+        let scale = get_monitor_dpi_scale(hmon);
+        list.push(MonitorInfoDto {
+            index: 0,
+            device_name,
+            label: String::new(),
+            x: mr.left,
+            y: mr.top,
+            w,
+            h,
+            work_x: wr.left,
+            work_y: wr.top,
+            work_w: (wr.right - wr.left).max(1),
+            work_h: (wr.bottom - wr.top).max(1),
+            scale,
+            is_primary,
+        });
+    }
+    BOOL(1)
+}
+
+/// Enumerates all active display monitors sorted primary-first (`index = 0`), then left-to-right.
+pub fn list_monitors() -> Vec<MonitorInfoDto> {
+    let mut monitors: Vec<MonitorInfoDto> = Vec::new();
+    unsafe {
+        let ptr = &mut monitors as *mut Vec<MonitorInfoDto> as isize;
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(enum_monitors_proc), LPARAM(ptr));
+    }
+
+    if monitors.is_empty() {
+        let mon = get_primary_monitor_rect();
+        let work = get_primary_work_area();
+        let scale = get_primary_monitor_scale();
+        return vec![MonitorInfoDto {
+            index: 0,
+            device_name: "PRIMARY".to_string(),
+            label: format!("Monitor 1 (Principal · {}×{})", mon.w, mon.h),
+            x: mon.x,
+            y: mon.y,
+            w: mon.w,
+            h: mon.h,
+            work_x: work.x,
+            work_y: work.y,
+            work_w: work.w,
+            work_h: work.h,
+            scale,
+            is_primary: true,
+        }];
+    }
+
+    monitors.sort_by(|a, b| {
+        b.is_primary
+            .cmp(&a.is_primary)
+            .then_with(|| a.x.cmp(&b.x))
+            .then_with(|| a.y.cmp(&b.y))
+    });
+
+    for (i, m) in monitors.iter_mut().enumerate() {
+        m.index = i as i32;
+        m.label = if m.is_primary {
+            format!("Monitor {} (Principal · {}×{})", i + 1, m.w, m.h)
+        } else {
+            format!("Monitor {} ({}×{})", i + 1, m.w, m.h)
+        };
+    }
+
+    monitors
+}
+
+/// Resolves `(monitor_rect, work_area)` for `index`. `-1` or out-of-range returns primary.
+pub fn get_monitor_rect_by_index(index: i32) -> (MonitorRect, MonitorRect) {
+    if index >= 0 {
+        if let Some(m) = list_monitors().into_iter().find(|m| m.index == index) {
+            return (
+                MonitorRect {
+                    x: m.x,
+                    y: m.y,
+                    w: m.w,
+                    h: m.h,
+                },
+                MonitorRect {
+                    x: m.work_x,
+                    y: m.work_y,
+                    w: m.work_w,
+                    h: m.work_h,
+                },
+            );
+        }
+    }
+    (get_primary_monitor_rect(), get_primary_work_area())
+}
+
+/// Resolves `(monitor_rect, work_area, scale)` for the monitor nearest physical point `(x, y)`.
+pub fn get_monitor_at_point(x: i32, y: i32) -> (MonitorRect, MonitorRect, f64) {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut info).as_bool() {
+            let mr = info.rcMonitor;
+            let wr = info.rcWork;
+            let scale = get_monitor_dpi_scale(hmon);
+            return (
+                MonitorRect {
+                    x: mr.left,
+                    y: mr.top,
+                    w: (mr.right - mr.left).max(1),
+                    h: (mr.bottom - mr.top).max(1),
+                },
+                MonitorRect {
+                    x: wr.left,
+                    y: wr.top,
+                    w: (wr.right - wr.left).max(1),
+                    h: (wr.bottom - wr.top).max(1),
+                },
+                scale,
+            );
+        }
+    }
+    (
+        get_primary_monitor_rect(),
+        get_primary_work_area(),
+        get_primary_monitor_scale(),
+    )
 }
 
 static PRIMARY_MONITOR_SCALE_MILLI: AtomicI32 = AtomicI32::new(0);
@@ -767,6 +961,8 @@ fn get_native_taskbar_top(mon: MonitorRect, work: MonitorRect) -> i32 {
             if !tb.0.is_null() && IsWindowVisible(tb).as_bool() {
                 let mut rc = RECT::default();
                 if GetWindowRect(tb, &mut rc).is_ok()
+                    && rc.left < mon.x + mon.w
+                    && rc.right > mon.x
                     && rc.top > mon.y + mon.h / 2
                     && rc.top <= mon.y + mon.h
                 {
@@ -1031,19 +1227,65 @@ pub fn position_initial_windows(
     (mon, notch_rect, hud_rect)
 }
 
-/// Positions the bottom-center `dock` window and registers its DXGI capture region.
-/// Returns the default physical-pixel hit rect for dynamic click-through.
-pub fn position_dock_window(
+/// Positions the top-center `notch` window on `monitor_index` (`-1` = primary)
+/// and registers its DXGI capture region. Returns the default compact pill hit rect.
+pub fn position_notch_window_on_monitor(
     app: &AppHandle,
     store: &BackdropStore,
+    monitor_index: i32,
+    visible: bool,
+    capture_excluded: bool,
+    keep_cloaked_until_ready: bool,
+) -> (i32, i32, i32, i32) {
+    let (mon, _) = get_monitor_rect_by_index(monitor_index);
+    if let Some(notch) = app.get_webview_window("notch") {
+        if keep_cloaked_until_ready {
+            set_window_cloaked(&notch, true);
+        }
+        configure_overlay_window(&notch, capture_excluded);
+        let scale = notch.scale_factor().unwrap_or(1.0);
+        if monitor_index <= 0 {
+            store_primary_monitor_scale(scale);
+        }
+        let (x, y, phys_w, phys_h) = compute_notch_bounds(mon, scale);
+        move_and_resize_if_changed(&notch, x, y, phys_w, phys_h);
+        install_position_lock_subclass(&notch, x, y);
+        if keep_cloaked_until_ready {
+            if !visible {
+                let _ = notch.set_ignore_cursor_events(true);
+            }
+            let _ = notch.show();
+            set_window_cloaked(&notch, true);
+        } else if visible {
+            set_window_cloaked(&notch, false);
+        } else {
+            let _ = notch.set_ignore_cursor_events(true);
+            set_window_cloaked(&notch, true);
+        }
+        store.set_region("notch", x, y, phys_w as u32, phys_h as u32, visible);
+        let compact_w = (224.0 * scale).round() as i32;
+        let compact_h = (46.0 * scale).round() as i32;
+        let compact_x = x + (phys_w - compact_w) / 2;
+        let compact_y = y + (4.0 * scale).round() as i32;
+        return (compact_x, compact_y, compact_w, compact_h);
+    }
+    (mon.x + (mon.w - 520) / 2, mon.y, 520, 340)
+}
+
+/// Positions the bottom-center `dock` window on `monitor_index` (`-1` = primary)
+/// and registers its DXGI capture region.
+/// Returns the default physical-pixel hit rect for dynamic click-through.
+pub fn position_dock_window_on_monitor(
+    app: &AppHandle,
+    store: &BackdropStore,
+    monitor_index: i32,
     hide_taskbar: bool,
     visible: bool,
     capture_excluded: bool,
     dock_visual_style: &str,
     keep_cloaked_until_ready: bool,
 ) -> (i32, i32, i32, i32) {
-    let mon = get_primary_monitor_rect();
-    let work = get_primary_work_area();
+    let (mon, work) = get_monitor_rect_by_index(monitor_index);
 
     if let Some(dock) = app.get_webview_window("dock") {
         if keep_cloaked_until_ready {
@@ -1082,6 +1324,192 @@ pub fn position_dock_window(
     (mon.x + (mon.w - 480) / 2, mon.y + mon.h - 74, 480, 66)
 }
 
+/// Positions the bottom-center `dock` window on the primary monitor and registers its DXGI capture region.
+/// Returns the default physical-pixel hit rect for dynamic click-through.
+pub fn position_dock_window(
+    app: &AppHandle,
+    store: &BackdropStore,
+    hide_taskbar: bool,
+    visible: bool,
+    capture_excluded: bool,
+    dock_visual_style: &str,
+    keep_cloaked_until_ready: bool,
+) -> (i32, i32, i32, i32) {
+    position_dock_window_on_monitor(
+        app,
+        store,
+        -1,
+        hide_taskbar,
+        visible,
+        capture_excluded,
+        dock_visual_style,
+        keep_cloaked_until_ready,
+    )
+}
+
+/// Moves the `side-hud` overlay to the right edge of `mon`, updates its backdrop region,
+/// and returns its new physical-pixel `hud_panel_rect`.
+pub fn reposition_side_hud_to_monitor(
+    app: &AppHandle,
+    backdrop: &Arc<BackdropStore>,
+    mon: MonitorRect,
+    scale: f64,
+) -> (i32, i32, i32, i32) {
+    let safe_scale = if scale.is_finite() && scale > 0.1 {
+        scale
+    } else {
+        1.0
+    };
+    let phys_w = (228.0 * safe_scale).round() as i32;
+    let phys_h = (310.0 * safe_scale).round() as i32;
+    let x = mon.x + mon.w - phys_w;
+    let y = mon.y + (mon.h - phys_h) / 2;
+    if let Some(hud) = app.get_webview_window("side-hud") {
+        move_and_resize_if_changed(&hud, x, y, phys_w, phys_h);
+        backdrop.set_region("side-hud", x, y, phys_w as u32, phys_h as u32, true);
+    }
+    let panel_w = (156.0 * safe_scale).round() as i32;
+    let panel_x = mon.x + mon.w - panel_w;
+    (panel_x, y, panel_w, phys_h)
+}
+
+/// Synchronizes secondary-monitor duplicated Dock windows (`dock-sec-{idx}`).
+/// New windows are created cloaked with `install_overlay_style_guard` and
+/// `set_window_capture_excluded` before showing, remaining cloaked until `mark_overlay_ready`.
+pub fn sync_secondary_dock_windows(
+    app: &AppHandle,
+    backdrop: &Arc<BackdropStore>,
+    settings: &AppSettings,
+    visible: bool,
+) {
+    if is_app_shutting_down() {
+        return;
+    }
+    let monitors = list_monitors();
+    let primary_dock_idx = if settings.dock_monitor_index >= 0
+        && monitors.iter().any(|m| m.index == settings.dock_monitor_index)
+    {
+        settings.dock_monitor_index
+    } else {
+        monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .map(|m| m.index)
+            .unwrap_or(0)
+    };
+
+    let desired_monitors: Vec<MonitorInfoDto> =
+        if settings.dock_duplicate_secondary && settings.dock_enabled && monitors.len() > 1 {
+            monitors
+                .into_iter()
+                .filter(|m| m.index != primary_dock_idx)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+    let desired_labels: HashSet<String> = desired_monitors
+        .iter()
+        .map(|m| format!("dock-sec-{}", m.index))
+        .collect();
+
+    // Remove any stale secondary dock windows.
+    let existing_sec: Vec<(String, WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("dock-sec-"))
+        .collect();
+    for (label, win) in existing_sec {
+        if !desired_labels.contains(&label) {
+            cloak_and_hide_window_before_destroy(&win);
+            let _ = win.close();
+            backdrop.remove_region(&label);
+        }
+    }
+
+    let capture_excluded = !settings.capture_mode;
+    for m in desired_monitors {
+        let label = format!("dock-sec-{}", m.index);
+        let mon = MonitorRect {
+            x: m.x,
+            y: m.y,
+            w: m.w,
+            h: m.h,
+        };
+        let work = MonitorRect {
+            x: m.work_x,
+            y: m.work_y,
+            w: m.work_w,
+            h: m.work_h,
+        };
+
+        if let Some(win) = app.get_webview_window(&label) {
+            set_window_capture_excluded(&win, capture_excluded);
+            let scale = win.scale_factor().unwrap_or(m.scale);
+            let (x, y, phys_w, phys_h, _) =
+                compute_dock_bounds(mon, work, scale, false, &settings.dock_visual_style);
+            move_and_resize_if_changed(&win, x, y, phys_w, phys_h);
+            install_position_lock_subclass(&win, x, y);
+            if visible {
+                let _ = win.set_ignore_cursor_events(false);
+                set_window_cloaked(&win, false);
+            } else {
+                let _ = win.set_ignore_cursor_events(true);
+                set_window_cloaked(&win, true);
+            }
+            backdrop.set_region(&label, x, y, phys_w as u32, phys_h as u32, visible);
+            continue;
+        }
+
+        let url = format!(
+            "index.html?window=dock&secondary=1&monitor={}",
+            m.index
+        );
+        let Ok(win) = WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+            .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+            .title(format!("Lumina Dock {}", m.index + 1))
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .build()
+        else {
+            continue;
+        };
+
+        set_window_cloaked(&win, true);
+        configure_overlay_window(&win, capture_excluded);
+        let scale = win.scale_factor().unwrap_or(m.scale);
+        let (x, y, phys_w, phys_h, _) =
+            compute_dock_bounds(mon, work, scale, false, &settings.dock_visual_style);
+        move_and_resize_if_changed(&win, x, y, phys_w, phys_h);
+        install_position_lock_subclass(&win, x, y);
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.show();
+        // Remain cloaked until frontend signals `mark_overlay_ready`.
+        set_window_cloaked(&win, true);
+        backdrop.set_region(&label, x, y, phys_w as u32, phys_h as u32, visible);
+
+        let win_ev = win.clone();
+        let backdrop_ev = Arc::clone(backdrop);
+        let label_ev = label.clone();
+        win.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { .. } => {
+                cloak_and_hide_window_before_destroy(&win_ev);
+            }
+            WindowEvent::Destroyed => {
+                unregister_overlay_hwnd(&win_ev);
+                backdrop_ev.remove_region(&label_ev);
+            }
+            _ => {}
+        });
+    }
+}
+
 /// Repositions `notch`, `side-hud`, and `dock` after monitor/resolution/DPI/work-area changes,
 /// preserving fullscreen suppression state, emits `"dock:reposition"`, and optionally requests
 /// a DXGI backdrop reload (only when `mon` or `scale_milli` changed, never on work-area-only changes).
@@ -1100,12 +1528,15 @@ pub fn reposition_all_overlays(
     let snap = interaction.snapshot();
     let capture_excluded = !settings.capture_mode;
     let mon = get_primary_monitor_rect();
+    let (notch_mon, _) = get_monitor_rect_by_index(settings.notch_monitor_index);
 
     let mut notch_rect = snap.notch_hit_rect;
     if let Some(notch) = app.get_webview_window("notch") {
         let scale = notch.scale_factor().unwrap_or(1.0);
-        store_primary_monitor_scale(scale);
-        let (x, y, phys_w, phys_h) = compute_notch_bounds(mon, scale);
+        if settings.notch_monitor_index <= 0 {
+            store_primary_monitor_scale(scale);
+        }
+        let (x, y, phys_w, phys_h) = compute_notch_bounds(notch_mon, scale);
         move_and_resize_if_changed(&notch, x, y, phys_w, phys_h);
         install_position_lock_subclass(&notch, x, y);
         set_window_capture_excluded(&notch, capture_excluded);
@@ -1136,9 +1567,10 @@ pub fn reposition_all_overlays(
 
     let hide_taskbar = settings.dock_enabled && settings.dock_hide_taskbar;
     let dock_visible = settings.dock_enabled && !snap.fullscreen_active;
-    let _ = position_dock_window(
+    let _ = position_dock_window_on_monitor(
         app,
         backdrop,
+        settings.dock_monitor_index,
         hide_taskbar,
         dock_visible,
         capture_excluded,

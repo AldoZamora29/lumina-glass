@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::Interface;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
@@ -25,7 +25,10 @@ use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 
 struct DxgiPipeline {
     device: ID3D11Device,
@@ -296,20 +299,30 @@ impl DxgiPipeline {
     }
 }
 
-/// Fallback GDI BitBlt capture for environments where DXGI Desktop Duplication is unavailable.
+/// Fallback / secondary-monitor GDI BitBlt capture over virtual desktop coordinates.
 /// Also honors `WDA_EXCLUDEFROMCAPTURE` on Windows 10/11.
 fn gdi_capture_region(
     region: CaptureRegion,
     power_saver: bool,
 ) -> Option<(u32, u32, f32, [f32; 4], Vec<u8>)> {
     unsafe {
-        let mon_w = GetSystemMetrics(SM_CXSCREEN).max(1) as u32;
-        let mon_h = GetSystemMetrics(SM_CYSCREEN).max(1) as u32;
+        let mut vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let mut vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let mut vw_i = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let mut vh_i = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw_i <= 0 || vh_i <= 0 {
+            vx = 0;
+            vy = 0;
+            vw_i = GetSystemMetrics(SM_CXSCREEN).max(1);
+            vh_i = GetSystemMetrics(SM_CYSCREEN).max(1);
+        }
         let (eff_region, roi_norm) = compute_effective_capture_rect(region);
-        let (left, top, w, h) = clamp_region_to_monitor(eff_region, 0, 0, mon_w, mon_h)?;
+        let (rel_left, rel_top, w, h) =
+            clamp_region_to_monitor(eff_region, vx, vy, vw_i as u32, vh_i as u32)?;
+        let src_x = vx.saturating_add(rel_left as i32);
+        let src_y = vy.saturating_add(rel_top as i32);
 
-        let hwnd_desktop = GetDesktopWindow();
-        let hdc_screen = GetDC(hwnd_desktop);
+        let hdc_screen = GetDC(HWND::default());
         if hdc_screen.is_invalid() {
             return None;
         }
@@ -324,8 +337,8 @@ fn gdi_capture_region(
             w as i32,
             h as i32,
             hdc_screen,
-            left as i32,
-            top as i32,
+            src_x,
+            src_y,
             SRCCOPY,
         );
 
@@ -356,7 +369,7 @@ fn gdi_capture_region(
         SelectObject(hdc_mem, old);
         let _ = DeleteObject(hbm);
         let _ = DeleteDC(hdc_mem);
-        ReleaseDC(hwnd_desktop, hdc_screen);
+        ReleaseDC(HWND::default(), hdc_screen);
 
         if lines == 0 {
             return None;
@@ -472,6 +485,7 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
             let mut pipeline: Option<DxgiPipeline> = None;
             let mut last_init_attempt = Instant::now() - Duration::from_secs(10);
             let mut last_desktop_publish = Instant::now() - Duration::from_secs(1);
+            let mut last_secondary_publish = Instant::now() - Duration::from_secs(1);
             let mut desktop_dirty_pending = false;
             let mut empty_since: Option<Instant> = None;
 
@@ -614,10 +628,37 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
 
                     let should_publish_desktop =
                         desktop_dirty_pending && last_desktop_publish.elapsed() >= min_interval;
+                    let should_publish_secondary =
+                        last_secondary_publish.elapsed() >= min_interval;
                     let mut published_any_desktop = false;
+                    let mut published_any_secondary = false;
 
                     if pipe.has_initial_frame {
                         for (window_id, region) in &active_regions {
+                            let (eff_region, _) = compute_effective_capture_rect(*region);
+                            let inside_primary = eff_region.x >= pipe.mon_x
+                                && eff_region.y >= pipe.mon_y
+                                && eff_region.x.saturating_add(eff_region.w as i32)
+                                    <= pipe.mon_x.saturating_add(pipe.mon_w as i32)
+                                && eff_region.y.saturating_add(eff_region.h as i32)
+                                    <= pipe.mon_y.saturating_add(pipe.mon_h as i32);
+
+                            if !inside_primary {
+                                // Secondary-monitor or straddling region: capture via virtual-screen GDI BitBlt.
+                                if should_publish_secondary || region.dirty {
+                                    if let Some((w, h, luma, roi_norm, payload)) =
+                                        gdi_capture_region(*region, power_saver)
+                                    {
+                                        store.publish_frame_in_place(
+                                            window_id, w, h, luma, roi_norm, payload,
+                                        );
+                                        store.clear_dirty(window_id);
+                                        published_any_secondary = true;
+                                    }
+                                }
+                                continue;
+                            }
+
                             if should_publish_desktop || region.dirty {
                                 match pipe.crop_region_to_bgra(window_id, *region, power_saver) {
                                     Ok(Some((w, h, luma, roi_norm, payload))) => {
@@ -638,11 +679,14 @@ pub fn spawn_capture_thread(store: Arc<BackdropStore>) {
                             }
                         }
                     }
+                    if published_any_secondary {
+                        last_secondary_publish = Instant::now();
+                    }
                     if should_publish_desktop && (published_any_desktop || pipeline.is_some()) {
                         desktop_dirty_pending = false;
                         last_desktop_publish = Instant::now();
                     }
-                    if !should_publish_desktop {
+                    if !should_publish_desktop && !published_any_secondary {
                         thread::sleep(Duration::from_millis(12));
                     }
                 } else {

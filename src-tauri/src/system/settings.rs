@@ -56,12 +56,71 @@ pub fn sanitize_glass_optics(mut o: GlassOpticsDto) -> GlassOpticsDto {
     o.saturation = clamp_finite(o.saturation, 1.18, 0.5, 2.0);
     o.shadow_strength = clamp_finite(o.shadow_strength, 1.0, 0.0, 1.5);
     let trimmed = o.tint_hex.trim();
-    if is_valid_hex_color(trimmed) {
-        o.tint_hex = trimmed.to_ascii_lowercase();
+    o.tint_hex = if is_valid_hex_color(trimmed) {
+        trimmed.to_ascii_lowercase()
     } else {
-        o.tint_hex = "#0e1016".to_string();
-    }
+        "#0e1016".to_string()
+    };
     o
+}
+
+pub fn optics_preset_by_id(id: &str) -> GlassOpticsDto {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "crystal" => GlassOpticsDto {
+            blur: 0.35,
+            refraction: 1.35,
+            chromatic: 0.85,
+            tint_alpha: 0.32,
+            rim_strength: 1.35,
+            smooth_k: 12.0,
+            saturation: 1.28,
+            shadow_strength: 0.9,
+            tint_hex: "#101622".to_string(),
+        },
+        "frosted" => GlassOpticsDto {
+            blur: 2.15,
+            refraction: 0.75,
+            chromatic: 0.45,
+            tint_alpha: 0.62,
+            rim_strength: 0.9,
+            smooth_k: 16.0,
+            saturation: 1.32,
+            shadow_strength: 1.05,
+            tint_hex: "#161b26".to_string(),
+        },
+        "prism" => GlassOpticsDto {
+            blur: 1.1,
+            refraction: 1.65,
+            chromatic: 1.85,
+            tint_alpha: 0.46,
+            rim_strength: 1.65,
+            smooth_k: 14.0,
+            saturation: 1.48,
+            shadow_strength: 1.15,
+            tint_hex: "#0c1324".to_string(),
+        },
+        "minimal" => GlassOpticsDto {
+            blur: 1.6,
+            refraction: 0.25,
+            chromatic: 0.0,
+            tint_alpha: 0.78,
+            rim_strength: 0.45,
+            smooth_k: 8.0,
+            saturation: 0.95,
+            shadow_strength: 0.75,
+            tint_hex: "#101116".to_string(),
+        },
+        _ => GlassOpticsDto::default(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockStackConfig {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub view_mode: String, // "grid" | "list"
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +171,23 @@ pub struct AppSettings {
     pub power_saver_mode: bool,
     pub music_reactive_glass: bool,
     pub glass_optics: Option<GlassOpticsDto>,
+    pub dnd_enabled: bool,
+    pub dnd_link_pomodoro: bool,
+    pub notch_show_lyrics: bool,
+    pub notch_monitor_index: i32,
+    pub dock_monitor_index: i32,
+    pub dock_duplicate_secondary: bool,
+    pub side_hud_follow_cursor_monitor: bool,
+    pub spotlight_enabled: bool,
+    pub adaptive_glass_color: String,
+    pub auto_theme_schedule_enabled: bool,
+    pub auto_theme_day_preset: String,
+    pub auto_theme_night_preset: String,
+    pub auto_theme_day_hour: u32,
+    pub auto_theme_night_hour: u32,
+    pub auto_game_mode_enabled: bool,
+    pub auto_battery_optics_enabled: bool,
+    pub dock_stacks: Vec<DockStackConfig>,
 }
 
 impl Default for AppSettings {
@@ -162,6 +238,23 @@ impl Default for AppSettings {
             power_saver_mode: false,
             music_reactive_glass: true,
             glass_optics: None,
+            dnd_enabled: false,
+            dnd_link_pomodoro: false,
+            notch_show_lyrics: true,
+            notch_monitor_index: -1,
+            dock_monitor_index: -1,
+            dock_duplicate_secondary: false,
+            side_hud_follow_cursor_monitor: true,
+            spotlight_enabled: true,
+            adaptive_glass_color: "off".to_string(),
+            auto_theme_schedule_enabled: false,
+            auto_theme_day_preset: "crystal".to_string(),
+            auto_theme_night_preset: "obsidian".to_string(),
+            auto_theme_day_hour: 7,
+            auto_theme_night_hour: 19,
+            auto_game_mode_enabled: true,
+            auto_battery_optics_enabled: false,
+            dock_stacks: Vec::new(),
         }
     }
 }
@@ -244,6 +337,46 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
         s.dock_schema_version = 3;
     }
     s.glass_optics = s.glass_optics.map(sanitize_glass_optics);
+    s.notch_monitor_index = s.notch_monitor_index.clamp(-1, 16);
+    s.dock_monitor_index = s.dock_monitor_index.clamp(-1, 16);
+    if !matches!(
+        s.adaptive_glass_color.as_str(),
+        "off" | "media" | "wallpaper"
+    ) {
+        s.adaptive_glass_color = "off".to_string();
+    }
+    if !matches!(
+        s.auto_theme_day_preset.as_str(),
+        "obsidian" | "crystal" | "frosted" | "prism" | "minimal"
+    ) {
+        s.auto_theme_day_preset = "crystal".to_string();
+    }
+    if !matches!(
+        s.auto_theme_night_preset.as_str(),
+        "obsidian" | "crystal" | "frosted" | "prism" | "minimal"
+    ) {
+        s.auto_theme_night_preset = "obsidian".to_string();
+    }
+    s.auto_theme_day_hour = s.auto_theme_day_hour.clamp(0, 23);
+    s.auto_theme_night_hour = s.auto_theme_night_hour.clamp(0, 23);
+    s.dock_stacks = s
+        .dock_stacks
+        .into_iter()
+        .filter_map(|mut st| {
+            let trimmed_path = st.path.trim().to_string();
+            if trimmed_path.is_empty() {
+                return None;
+            }
+            st.path = trimmed_path;
+            st.id = st.id.trim().to_string();
+            st.name = st.name.trim().to_string();
+            if !matches!(st.view_mode.as_str(), "grid" | "list") {
+                st.view_mode = "grid".to_string();
+            }
+            Some(st)
+        })
+        .take(12)
+        .collect();
     s
 }
 
@@ -437,6 +570,7 @@ mod tests {
                 shadow_strength: f64::INFINITY,
                 tint_hex: "bad".to_string(),
             }),
+            ..Default::default()
         });
         assert_eq!(s.edge_dwell_ms, 30);
         assert_eq!(s.edge_hide_delay_ms, 800);
@@ -626,5 +760,97 @@ mod tests {
         let json = serde_json::to_string(&disabled).expect("serialize settings");
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize settings");
         assert!(!parsed.music_reactive_glass);
+    }
+
+    #[test]
+    fn new_settings_defaults_and_sanitization_work() {
+        let d = AppSettings::default();
+        assert!(!d.dnd_enabled);
+        assert!(!d.dnd_link_pomodoro);
+        assert!(d.notch_show_lyrics);
+        assert_eq!(d.notch_monitor_index, -1);
+        assert_eq!(d.dock_monitor_index, -1);
+        assert!(!d.dock_duplicate_secondary);
+        assert!(d.side_hud_follow_cursor_monitor);
+        assert!(d.spotlight_enabled);
+        assert_eq!(d.adaptive_glass_color, "off");
+        assert!(!d.auto_theme_schedule_enabled);
+        assert_eq!(d.auto_theme_day_preset, "crystal");
+        assert_eq!(d.auto_theme_night_preset, "obsidian");
+        assert_eq!(d.auto_theme_day_hour, 7);
+        assert_eq!(d.auto_theme_night_hour, 19);
+        assert!(d.auto_game_mode_enabled);
+        assert!(!d.auto_battery_optics_enabled);
+        assert!(d.dock_stacks.is_empty());
+
+        let stacks: Vec<DockStackConfig> = (0..15)
+            .map(|i| DockStackConfig {
+                id: format!("s{i}"),
+                name: format!("Stack {i}"),
+                path: if i == 0 {
+                    "   ".to_string()
+                } else {
+                    format!("C:\\folder_{i}")
+                },
+                view_mode: if i % 2 == 0 {
+                    "invalid".to_string()
+                } else {
+                    "list".to_string()
+                },
+            })
+            .collect();
+
+        let s = sanitize_settings(AppSettings {
+            notch_monitor_index: -9,
+            dock_monitor_index: 99,
+            adaptive_glass_color: "neon".to_string(),
+            auto_theme_day_preset: "unknown".to_string(),
+            auto_theme_night_preset: "unknown".to_string(),
+            auto_theme_day_hour: 40,
+            auto_theme_night_hour: 25,
+            dock_stacks: stacks,
+            ..Default::default()
+        });
+
+        assert_eq!(s.notch_monitor_index, -1);
+        assert_eq!(s.dock_monitor_index, 16);
+        assert_eq!(s.adaptive_glass_color, "off");
+        assert_eq!(s.auto_theme_day_preset, "crystal");
+        assert_eq!(s.auto_theme_night_preset, "obsidian");
+        assert_eq!(s.auto_theme_day_hour, 23);
+        assert_eq!(s.auto_theme_night_hour, 23);
+        assert_eq!(s.dock_stacks.len(), 12);
+        assert_eq!(s.dock_stacks[0].id, "s1");
+        assert_eq!(s.dock_stacks[0].view_mode, "list");
+        assert_eq!(s.dock_stacks[1].view_mode, "grid");
+    }
+
+    #[test]
+    fn optics_preset_by_id_matches_all_five_presets() {
+        let crystal = optics_preset_by_id("crystal");
+        assert!((crystal.blur - 0.35).abs() < 1e-6);
+        assert!((crystal.refraction - 1.35).abs() < 1e-6);
+        assert!((crystal.chromatic - 0.85).abs() < 1e-6);
+        assert!((crystal.tint_alpha - 0.32).abs() < 1e-6);
+        assert!((crystal.rim_strength - 1.35).abs() < 1e-6);
+        assert!((crystal.smooth_k - 12.0).abs() < 1e-6);
+        assert!((crystal.saturation - 1.28).abs() < 1e-6);
+        assert!((crystal.shadow_strength - 0.9).abs() < 1e-6);
+        assert_eq!(crystal.tint_hex, "#101622");
+
+        let frosted = optics_preset_by_id("frosted");
+        assert!((frosted.blur - 2.15).abs() < 1e-6);
+        assert_eq!(frosted.tint_hex, "#161b26");
+
+        let prism = optics_preset_by_id("prism");
+        assert!((prism.chromatic - 1.85).abs() < 1e-6);
+        assert_eq!(prism.tint_hex, "#0c1324");
+
+        let minimal = optics_preset_by_id("minimal");
+        assert!((minimal.chromatic - 0.0).abs() < 1e-6);
+        assert_eq!(minimal.tint_hex, "#101116");
+
+        assert_eq!(optics_preset_by_id("obsidian"), GlassOpticsDto::default());
+        assert_eq!(optics_preset_by_id("unknown"), GlassOpticsDto::default());
     }
 }
