@@ -325,6 +325,24 @@ pub fn stabilize_unpinned_items(existing_order: &mut Vec<String>, items: &mut [D
     });
 }
 
+pub(crate) fn build_initial_pinned_items(pins: &[PinnedApp]) -> Vec<DockItemDto> {
+    pins.iter()
+        .map(|p| DockItemDto {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            exe_path: p.exe_path.clone(),
+            icon_data_url: None,
+            pinned: true,
+            running: false,
+            active: false,
+            minimized: false,
+            window_count: 0,
+            hwnds: Vec::new(),
+            elevated: false,
+        })
+        .collect()
+}
+
 pub struct DockController {
     pins_path: PathBuf,
     pins: Arc<Mutex<Vec<PinnedApp>>>,
@@ -359,6 +377,7 @@ impl DockController {
                 defaults
             });
 
+        let initial_items = build_initial_pinned_items(&pins_loaded);
         let ctrl = Arc::new(Self {
             pins_path,
             pins: Arc::new(Mutex::new(pins_loaded)),
@@ -367,7 +386,7 @@ impl DockController {
             aumid_icon_fallback: Arc::new(Mutex::new(HashMap::new())),
             app_exec_cache: Arc::new(Mutex::new(HashMap::new())),
             last_external_fg_hwnd: AtomicIsize::new(0),
-            latest: Arc::new(RwLock::new(Vec::new())),
+            latest: Arc::new(RwLock::new(initial_items)),
             installed_apps_cache: Arc::new(Mutex::new(None)),
             paused: Arc::new(AtomicBool::new(false)),
             power_saver: Arc::new(AtomicBool::new(false)),
@@ -578,10 +597,19 @@ impl DockController {
     }
 
     pub fn get_items(&self) -> Vec<DockItemDto> {
-        self.latest
+        let items = self
+            .latest
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        if !items.is_empty() {
+            return items;
+        }
+        let pins = self.pins.lock().unwrap_or_else(|e| e.into_inner());
+        if !pins.is_empty() {
+            return build_initial_pinned_items(&pins);
+        }
+        items
     }
 
     pub fn activate_item(&self, id: &str) -> Result<Vec<DockItemDto>, String> {
@@ -1158,5 +1186,33 @@ mod tests {
             ]
         );
         assert_eq!(order, vec![r"c:\apps\gamma.exe".to_string()]);
+    }
+
+    #[test]
+    fn initial_pinned_items_populated_before_first_refresh() {
+        let pins = vec![
+            PinnedApp {
+                id: r"c:\windows\explorer.exe".to_string(),
+                name: "Explorador".to_string(),
+                exe_path: r"C:\Windows\explorer.exe".to_string(),
+            },
+            PinnedApp {
+                id: r"c:\apps\code.exe".to_string(),
+                name: "VS Code".to_string(),
+                exe_path: r"C:\Apps\Code.exe".to_string(),
+            },
+        ];
+        let items = build_initial_pinned_items(&pins);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, pins[0].id);
+        assert_eq!(items[0].name, pins[0].name);
+        assert_eq!(items[0].exe_path, pins[0].exe_path);
+        assert!(items[0].pinned);
+        assert!(!items[0].running);
+        assert_eq!(items[1].id, pins[1].id);
+        assert_eq!(items[1].name, pins[1].name);
+        assert_eq!(items[1].exe_path, pins[1].exe_path);
+        assert!(items[1].pinned);
+        assert!(!items[1].running);
     }
 }

@@ -2498,3 +2498,122 @@ input[type="range"].cc-app-slider::-webkit-slider-thumb:active {
 .settings-confirm-enter {
   animation: settingsConfirmEnter 200ms var(--ease-spring) both;
 }
+
+/* ===========================
+   Notch Media & Notifications
+   =========================== */
+.notch-media-card {
+  transition: border-color 200ms ease, box-shadow 240ms ease;
+}
+
+.notch-media-card:hover {
+  border-color: rgba(255, 255, 255, 0.19);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+@keyframes mediaAmbientBreathe {
+  0%, 100% {
+    transform: scale(1.02) translateZ(0);
+    filter: blur(22px) saturate(1.35) brightness(0.95);
+  }
+  50% {
+    transform: scale(1.1) translateZ(0);
+    filter: blur(26px) saturate(1.55) brightness(1.06);
+  }
+}
+
+.media-ambient-breathe {
+  animation: mediaAmbientBreathe 6s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
+@keyframes mediaIdleFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.media-idle-float {
+  animation: mediaIdleFloat 2.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes mediaIconPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65) translateZ(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateZ(0);
+  }
+}
+
+.media-icon-pop {
+  animation: mediaIconPop 220ms var(--ease-spring) both;
+}
+
+@keyframes mediaNudgeLeft {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  40% {
+    transform: translate3d(-3.5px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.media-nudge-left {
+  animation: mediaNudgeLeft 240ms var(--ease-spring) both;
+}
+
+@keyframes mediaNudgeRight {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  40% {
+    transform: translate3d(3.5px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.media-nudge-right {
+  animation: mediaNudgeRight 240ms var(--ease-spring) both;
+}
+
+@keyframes mediaScrubberKnobPop {
+  0% {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+}
+
+.media-scrubber-knob-pop {
+  animation: mediaScrubberKnobPop 180ms var(--ease-spring) both;
+}
+
+.notif-card-interactive {
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, transform 160ms var(--ease-spring);
+}
+
+.notif-card-interactive:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: translateY(-1px);
+}
+
+.notif-card-interactive:active {
+  transform: scale(0.985);
+}

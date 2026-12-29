@@ -352,6 +352,7 @@ interface NotchControlTabProps {
   trackSwapSeq?: number;
   trackSwapDir?: 1 | -1;
   sourceSwapSeq?: number;
+  mediaArtBgOpacity?: number;
   onMediaPrev: () => void;
   onMediaPlayPause: () => void;
   onMediaNext: () => void;
@@ -371,6 +372,7 @@ export function NotchControlTab({
   seekHint,
   trackSwapSeq = 0,
   trackSwapDir = 1,
+  mediaArtBgOpacity = 0.25,
   onMediaPrev,
   onMediaPlayPause,
   onMediaNext,
@@ -441,6 +443,12 @@ export function NotchControlTab({
   const draggingSeekRef = useRef(false);
   const [seekDragPct, setSeekDragPct] = useState<number | null>(null);
   const [hoverSeekBar, setHoverSeekBar] = useState(false);
+  const [mediaHovered, setMediaHovered] = useState(false);
+  const [prevBtnPulse, setPrevBtnPulse] = useState(0);
+  const [nextBtnPulse, setNextBtnPulse] = useState(0);
+  const showTimeline = mediaHovered || seekDragPct !== null || Boolean(seekHint);
+  const artBgOpacity = Math.max(0, Math.min(0.85, mediaArtBgOpacity ?? 0.25));
+  const isMediaPlaying = media.hasSession && media.isPlaying;
   const latestVolumeRef = useRef(50);
   const latestBrightRef = useRef(70);
   const lastAudioSendRef = useRef(0);
@@ -1060,7 +1068,9 @@ export function NotchControlTab({
 
         {/* Derecha: Mini Reproductor igual al del Centro de Control del Dock */}
         <div
-          className="cc-card"
+          className="cc-card notch-media-card"
+          onMouseEnter={() => setMediaHovered(true)}
+          onMouseLeave={() => setMediaHovered(false)}
           style={{
             position: "relative",
             overflow: "hidden",
@@ -1074,6 +1084,7 @@ export function NotchControlTab({
         >
           {prevThumb && (
             <div
+              className={isMediaPlaying ? "media-ambient-breathe" : undefined}
               style={{
                 position: "absolute",
                 inset: -14,
@@ -1081,7 +1092,8 @@ export function NotchControlTab({
                 backgroundSize: "cover",
                 backgroundPosition: "center",
                 filter: "blur(20px) saturate(1.4)",
-                opacity: 0.25,
+                opacity: artBgOpacity,
+                transition: "opacity 260ms ease",
                 pointerEvents: "none",
               }}
             />
@@ -1089,7 +1101,12 @@ export function NotchControlTab({
           {validThumb && (
             <div
               key={validThumb}
-              className={prevThumb ? "media-art-swap" : undefined}
+              className={[
+                prevThumb ? "media-art-swap" : "",
+                isMediaPlaying ? "media-ambient-breathe" : "",
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined}
               style={{
                 position: "absolute",
                 inset: -14,
@@ -1097,7 +1114,8 @@ export function NotchControlTab({
                 backgroundSize: "cover",
                 backgroundPosition: "center",
                 filter: "blur(20px) saturate(1.4)",
-                opacity: 0.25,
+                opacity: artBgOpacity,
+                transition: "opacity 260ms ease",
                 pointerEvents: "none",
               }}
             />
@@ -1109,16 +1127,17 @@ export function NotchControlTab({
               zIndex: 1,
               display: "flex",
               alignItems: "center",
-              gap: 8,
+              gap: showTimeline ? 8 : 10,
               minWidth: 0,
+              transition: "gap 260ms var(--ease-spring)",
             }}
           >
             <div
               style={{
                 position: "relative",
-                width: 32,
-                height: 32,
-                borderRadius: 9,
+                width: showTimeline ? 32 : 54,
+                height: showTimeline ? 32 : 54,
+                borderRadius: showTimeline ? 9 : 13,
                 overflow: "hidden",
                 background: "rgba(255,255,255,0.12)",
                 border: "1px solid rgba(255,255,255,0.16)",
@@ -1126,6 +1145,12 @@ export function NotchControlTab({
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
+                transform: isMediaPlaying ? "scale(1.03)" : "scale(0.98)",
+                boxShadow: isMediaPlaying
+                  ? "0 8px 20px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255,255,255,0.16)"
+                  : "0 4px 12px rgba(0, 0, 0, 0.24)",
+                transition:
+                  "width 280ms var(--ease-spring), height 280ms var(--ease-spring), border-radius 240ms ease, transform 260ms var(--ease-spring), box-shadow 260ms ease",
               }}
             >
               {prevThumb && (
@@ -1159,7 +1184,13 @@ export function NotchControlTab({
                   }}
                 />
               ) : (
-                !prevThumb && <Music2 size={15} color="rgba(255,255,255,0.85)" />
+                !prevThumb && (
+                  <Music2
+                    size={showTimeline ? 15 : 22}
+                    color="rgba(255,255,255,0.85)"
+                    className={!media.hasSession ? "media-idle-float" : undefined}
+                  />
+                )
               )}
             </div>
             <div
@@ -1173,30 +1204,54 @@ export function NotchControlTab({
             >
               <div
                 style={{
-                  fontSize: 11.5,
+                  fontSize: showTimeline ? 11.5 : 12.5,
                   fontWeight: 650,
                   whiteSpace: "nowrap",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
+                  transition: "font-size 220ms ease",
                 }}
               >
                 {media.hasSession ? media.title || media.sourceApp : "Sin reproducción"}
               </div>
               <div
                 style={{
-                  fontSize: 10,
-                  color: "rgba(255,255,255,0.65)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  minWidth: 0,
+                  marginTop: 1,
                 }}
               >
-                {media.hasSession ? media.artist || media.sourceApp : "Música"}
+                <span
+                  style={{
+                    minWidth: 0,
+                    flex: 1,
+                    fontSize: 10,
+                    color: "rgba(255,255,255,0.65)",
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {media.hasSession ? media.artist || media.sourceApp : "Música"}
+                </span>
+                {media.hasSession && (
+                  <div
+                    className={`eq-bars ${media.isPlaying ? "" : "paused"}`}
+                    style={{ height: 10, flexShrink: 0 }}
+                  >
+                    <span className="eq-bar" />
+                    <span className="eq-bar" />
+                    <span className="eq-bar" />
+                    <span className="eq-bar" />
+                  </div>
+                )}
               </div>
             </div>
           </div>
 
-          {/* Línea de tiempo interactiva (igual a pestaña de Música) */}
+          {/* Línea de tiempo interactiva (visible al pasar el cursor) */}
           <div
             style={{
               position: "relative",
@@ -1204,7 +1259,14 @@ export function NotchControlTab({
               display: "flex",
               flexDirection: "column",
               gap: 1,
-              opacity: media.hasSession ? 1 : 0.45,
+              maxHeight: showTimeline ? 28 : 0,
+              opacity: showTimeline ? (media.hasSession ? 1 : 0.45) : 0,
+              transform: showTimeline ? "translateY(0) scaleY(1)" : "translateY(5px) scaleY(0.85)",
+              transformOrigin: "center bottom",
+              overflow: "hidden",
+              pointerEvents: showTimeline ? "auto" : "none",
+              transition:
+                "max-height 260ms var(--ease-fluid), opacity 200ms ease, transform 260ms var(--ease-spring)",
             }}
           >
             <div
@@ -1328,6 +1390,7 @@ export function NotchControlTab({
                 />
                 {media.hasSession && media.canSeek && (hoverSeekBar || seekDragPct !== null) && (
                   <div
+                    className="media-scrubber-knob-pop"
                     style={{
                       position: "absolute",
                       left: `${mediaProgressPct}%`,
@@ -1396,10 +1459,23 @@ export function NotchControlTab({
               disabled={!media.hasSession}
               title="Pista anterior"
               aria-label="Pista anterior"
-              style={{ width: 26, height: 26 }}
-              onClick={onMediaPrev}
+              style={{
+                width: showTimeline ? 26 : 30,
+                height: showTimeline ? 26 : 30,
+                transition:
+                  "width 240ms var(--ease-spring), height 240ms var(--ease-spring), box-shadow 220ms ease, background 200ms ease, transform 180ms var(--ease-spring)",
+              }}
+              onClick={() => {
+                setPrevBtnPulse((n) => n + 1);
+                onMediaPrev();
+              }}
             >
-              <SkipBack size={13} fill="currentColor" />
+              <SkipBack
+                key={`prev-${prevBtnPulse}`}
+                className={prevBtnPulse > 0 ? "media-nudge-left" : undefined}
+                size={showTimeline ? 13 : 14}
+                fill="currentColor"
+              />
             </button>
             <button
               type="button"
@@ -1408,17 +1484,33 @@ export function NotchControlTab({
               title={media.isPlaying ? "Pausar" : "Reproducir"}
               aria-label={media.isPlaying ? "Pausar" : "Reproducir"}
               style={{
-                width: 30,
-                height: 30,
-                background: media.hasSession ? "rgba(255,255,255,0.14)" : "transparent",
+                width: showTimeline ? 30 : 34,
+                height: showTimeline ? 30 : 34,
+                background: isMediaPlaying
+                  ? "rgba(255,255,255,0.2)"
+                  : media.hasSession
+                  ? "rgba(255,255,255,0.14)"
+                  : "transparent",
+                border: isMediaPlaying
+                  ? "1px solid var(--accent-border)"
+                  : "1px solid transparent",
+                boxShadow: isMediaPlaying ? "0 0 14px var(--accent-glow)" : "none",
+                transition:
+                  "width 240ms var(--ease-spring), height 240ms var(--ease-spring), box-shadow 240ms ease, background 200ms ease, border-color 220ms ease, transform 180ms var(--ease-spring)",
               }}
               onClick={onMediaPlayPause}
             >
-              {media.isPlaying ? (
-                <Pause size={14} fill="currentColor" />
-              ) : (
-                <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
-              )}
+              <span
+                key={media.isPlaying ? "pause" : "play"}
+                className="media-icon-pop"
+                style={{ display: "inline-flex" }}
+              >
+                {media.isPlaying ? (
+                  <Pause size={showTimeline ? 14 : 15} fill="currentColor" />
+                ) : (
+                  <Play size={showTimeline ? 14 : 15} fill="currentColor" style={{ marginLeft: 1 }} />
+                )}
+              </span>
             </button>
             <button
               type="button"
@@ -1426,10 +1518,23 @@ export function NotchControlTab({
               disabled={!media.hasSession}
               title="Siguiente pista"
               aria-label="Siguiente pista"
-              style={{ width: 26, height: 26 }}
-              onClick={onMediaNext}
+              style={{
+                width: showTimeline ? 26 : 30,
+                height: showTimeline ? 26 : 30,
+                transition:
+                  "width 240ms var(--ease-spring), height 240ms var(--ease-spring), box-shadow 220ms ease, background 200ms ease, transform 180ms var(--ease-spring)",
+              }}
+              onClick={() => {
+                setNextBtnPulse((n) => n + 1);
+                onMediaNext();
+              }}
             >
-              <SkipForward size={13} fill="currentColor" />
+              <SkipForward
+                key={`next-${nextBtnPulse}`}
+                className={nextBtnPulse > 0 ? "media-nudge-right" : undefined}
+                size={showTimeline ? 13 : 14}
+                fill="currentColor"
+              />
             </button>
           </div>
         </div>

@@ -663,7 +663,7 @@ export function LaunchpadContent({
             onClick={(e) => {
               e.stopPropagation();
               dismissConfirm();
-              void invoke("open_settings_window", { section: "dock" }).catch(() => {});
+              void invoke("open_settings_window", { section: "dock", origin: "dock" }).catch(() => {});
               onClose();
             }}
           >

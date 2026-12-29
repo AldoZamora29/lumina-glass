@@ -26,6 +26,7 @@
         "resizable": false,
         "visible": false,
         "focus": false,
+        "focusable": false,
         "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
       },
       {
@@ -42,6 +43,7 @@
         "resizable": false,
         "visible": false,
         "focus": false,
+        "focusable": false,
         "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
       },
       {
@@ -58,6 +60,7 @@
         "resizable": false,
         "visible": false,
         "focus": false,
+        "focusable": false,
         "additionalBrowserArgs": "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size"
       }
     ],

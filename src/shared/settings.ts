@@ -42,6 +42,7 @@ export interface AppSettings {
   launchpadShowMetrics: boolean;
   animationSpeed: number;
   accentColor: string;
+  mediaArtBgOpacity: number;
   glassOptics?: GlassOptics | null;
   dockSchemaVersion?: number;
 }
@@ -88,6 +89,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   launchpadShowMetrics: true,
   animationSpeed: 1.0,
   accentColor: "#38bdf8",
+  mediaArtBgOpacity: 0.25,
   glassOptics: null,
 };
 

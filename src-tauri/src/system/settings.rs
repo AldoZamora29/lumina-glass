@@ -86,6 +86,7 @@ pub struct AppSettings {
     pub notch_smart_hide_delay_ms: u64,
     pub notch_handle_notifications: bool,
     pub notch_suppress_windows_toasts: bool,
+    pub media_art_bg_opacity: f64,
     pub launch_at_startup: bool,
     pub dock_enabled: bool,
     pub dock_visual_style: String,
@@ -134,6 +135,7 @@ impl Default for AppSettings {
             notch_smart_hide_delay_ms: 1500,
             notch_handle_notifications: true,
             notch_suppress_windows_toasts: true,
+            media_art_bg_opacity: 0.25,
             launch_at_startup: false,
             dock_enabled: true,
             dock_visual_style: "floating".to_string(),
@@ -200,6 +202,7 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
         s.notch_display_mode = "fixed".to_string();
     }
     s.notch_smart_hide_delay_ms = s.notch_smart_hide_delay_ms.clamp(300, 15000);
+    s.media_art_bg_opacity = clamp_finite(s.media_art_bg_opacity, 0.25, 0.0, 0.85);
 
     s.dock_icon_size = s.dock_icon_size.clamp(36, 64);
     s.dock_magnification_scale = if s.dock_magnification_scale.is_nan() {
@@ -396,6 +399,7 @@ mod tests {
             notch_smart_hide_delay_ms: 100,
             notch_handle_notifications: false,
             notch_suppress_windows_toasts: false,
+            media_art_bg_opacity: 0.5,
             launch_at_startup: false,
             dock_enabled: true,
             dock_visual_style: "invalid-style".to_string(),
@@ -577,5 +581,29 @@ mod tests {
         assert_eq!(kept_v3.notch_default_tab, "music");
         assert_eq!(kept_v3.dock_display_mode, "smart");
         assert!(kept_v3.dock_auto_hide);
+    }
+
+    #[test]
+    fn media_art_bg_opacity_defaults_and_clamps() {
+        let defaults = AppSettings::default();
+        assert!((defaults.media_art_bg_opacity - 0.25).abs() < 1e-6);
+
+        let low = sanitize_settings(AppSettings {
+            media_art_bg_opacity: -0.4,
+            ..Default::default()
+        });
+        assert!((low.media_art_bg_opacity - 0.0).abs() < 1e-6);
+
+        let high = sanitize_settings(AppSettings {
+            media_art_bg_opacity: 1.5,
+            ..Default::default()
+        });
+        assert!((high.media_art_bg_opacity - 0.85).abs() < 1e-6);
+
+        let nan = sanitize_settings(AppSettings {
+            media_art_bg_opacity: f64::NAN,
+            ..Default::default()
+        });
+        assert!((nan.media_art_bg_opacity - 0.25).abs() < 1e-6);
     }
 }

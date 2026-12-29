@@ -44,6 +44,7 @@ interface NotchNotificationsTabProps {
   onDismiss: (id: string | number) => void;
   onClearAll: () => void;
   onBack: () => void;
+  onOpenApp?: (item: NotificationItemDto) => void;
 }
 
 export function NotchNotificationsTab({
@@ -52,11 +53,14 @@ export function NotchNotificationsTab({
   onDismiss,
   onClearAll,
   onBack,
+  onOpenApp,
 }: NotchNotificationsTabProps) {
   const { accessStatus, items, suppressActive } = state;
   const [dismissingIds, setDismissingIds] = useState<string[]>([]);
+  const [clearingAll, setClearingAll] = useState(false);
   const [brokenIcons, setBrokenIcons] = useState<Record<string, boolean>>({});
   const dismissTimersRef = useRef<Map<string, number>>(new Map());
+  const clearAllTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const timers = dismissTimersRef.current;
@@ -65,8 +69,31 @@ export function NotchNotificationsTab({
         window.clearTimeout(tid);
       }
       timers.clear();
+      if (clearAllTimerRef.current !== null) {
+        window.clearTimeout(clearAllTimerRef.current);
+        clearAllTimerRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    if (items.length === 0 && clearingAll) {
+      setClearingAll(false);
+    }
+  }, [items.length, clearingAll]);
+
+  const handleClearAll = () => {
+    if (clearingAll) return;
+    setClearingAll(true);
+    if (clearAllTimerRef.current !== null) {
+      window.clearTimeout(clearAllTimerRef.current);
+    }
+    clearAllTimerRef.current = window.setTimeout(() => {
+      clearAllTimerRef.current = null;
+      onClearAll();
+      setClearingAll(false);
+    }, 150);
+  };
 
   const handleDismiss = (id: string | number) => {
     const key = String(id);
@@ -161,7 +188,8 @@ export function NotchNotificationsTab({
             <button
               type="button"
               className="shelf-seg-btn"
-              onClick={onClearAll}
+              disabled={clearingAll}
+              onClick={handleClearAll}
               style={{ fontSize: 10, padding: "3px 8px" }}
             >
               <Trash2 size={10.5} /> Limpiar todo
@@ -252,17 +280,30 @@ export function NotchNotificationsTab({
           {items.map((item, i) => {
             const key = String(item.id);
             const isExiting = dismissingIds.includes(key);
+            const exiting = isExiting || clearingAll;
             const enterClass = i < 6 ? "notif-card-enter" : "";
             return (
             <div
               key={key}
-              className={`shelf-row ${isExiting ? "notif-card-exiting" : enterClass}`.trim()}
+              role="button"
+              tabIndex={0}
+              title={`Abrir ${item.appName || "aplicación"}`}
+              className={`shelf-row notif-card-interactive ${exiting ? "notif-card-exiting" : enterClass}`.trim()}
+              onClick={() => {
+                if (!exiting) onOpenApp?.(item);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  if (!exiting) onOpenApp?.(item);
+                }
+              }}
               style={{
                 padding: "7px 9px",
                 display: "flex",
                 alignItems: "flex-start",
                 gap: 9,
-                animationDelay: !isExiting && i < 6 ? `${i * 28}ms` : undefined,
+                animationDelay: !exiting && i < 6 ? `${i * 28}ms` : undefined,
               }}
             >
               <div
@@ -374,8 +415,11 @@ export function NotchNotificationsTab({
                 className="shelf-icon-btn notif-dismiss-btn"
                 title="Descartar notificación"
                 aria-label="Descartar notificación"
-                disabled={isExiting}
-                onClick={() => handleDismiss(item.id)}
+                disabled={exiting}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDismiss(item.id);
+                }}
                 style={{ width: 20, height: 20, flexShrink: 0, marginTop: -1 }}
               >
                 <X size={11.5} />

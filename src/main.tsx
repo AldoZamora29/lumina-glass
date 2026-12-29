@@ -83,6 +83,7 @@ const windowType = params.get("window") ?? "notch";
 const widgetId = params.get("id") ?? "widget-clock";
 const widgetKind = params.get("kind") ?? "clock";
 const settingsTab = params.get("tab");
+const settingsOrigin = params.get("origin");
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -94,7 +95,7 @@ createRoot(document.getElementById("root")!).render(
       ) : windowType === "dock" ? (
         <DockApp />
       ) : windowType === "settings" ? (
-        <SettingsApp initialTab={settingsTab} />
+        <SettingsApp initialTab={settingsTab} initialOrigin={settingsOrigin} />
       ) : (
         <NotchApp />
       )}

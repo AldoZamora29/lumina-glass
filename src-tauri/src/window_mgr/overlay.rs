@@ -25,12 +25,49 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
     GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowLongW, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, SWP_NOMOVE,
-    SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SetWindowDisplayAffinity, SetWindowLongW, ShowWindow, ShowWindowAsync, GWL_EXSTYLE,
+    STYLESTRUCT, SWP_NOMOVE, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS, WM_NCDESTROY,
+    WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 pub const WEBVIEW2_BROWSER_ARGS: &str = "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size";
+
+static APP_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn mark_app_shutting_down() {
+    APP_SHUTTING_DOWN.store(true, Ordering::Release);
+}
+
+pub fn is_app_shutting_down() -> bool {
+    APP_SHUTTING_DOWN.load(Ordering::Acquire)
+}
+
+pub(crate) fn enforce_overlay_ex_style(style_new: u32, allow_focus: bool) -> u32 {
+    let mut s = (style_new | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    if allow_focus {
+        s &= !WS_EX_NOACTIVATE.0;
+    } else {
+        s |= WS_EX_NOACTIVATE.0;
+    }
+    s
+}
+
+pub fn set_window_toolwindow_flag(window: &WebviewWindow, toolwindow: bool) {
+    if let Ok(raw_hwnd) = window.hwnd() {
+        let hwnd = HWND(raw_hwnd.0 as _);
+        unsafe {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let desired = if toolwindow {
+                (ex_style | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0
+            } else {
+                (ex_style & !WS_EX_TOOLWINDOW.0) | WS_EX_APPWINDOW.0
+            };
+            if desired != ex_style {
+                SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorRect {
@@ -216,14 +253,19 @@ pub fn get_primary_work_area() -> MonitorRect {
 
 pub fn set_window_allow_focus(window: &WebviewWindow, allow: bool) {
     if let Ok(raw_hwnd) = window.hwnd() {
+        let key = raw_hwnd.0 as isize;
+        if let Some(guard) = overlay_guard_map()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            guard.allow_focus.store(allow, Ordering::Release);
+        }
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            let desired = if allow {
-                ex_style & !(WS_EX_NOACTIVATE.0 as i32)
-            } else {
-                ex_style | WS_EX_NOACTIVATE.0 as i32
-            };
+            let desired = enforce_overlay_ex_style(ex_style as u32, allow) as i32;
             if desired != ex_style {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
             }
@@ -349,18 +391,20 @@ pub fn set_window_capture_excluded(window: &WebviewWindow, excluded: bool) {
 
 const POSITION_LOCK_SUBCLASS_ID: usize = 0x4C47_504C;
 
-struct PositionLockTarget {
+struct OverlayWindowGuard {
+    lock_pos: AtomicBool,
     target_x: AtomicI32,
     target_y: AtomicI32,
+    allow_focus: AtomicBool,
     installed: AtomicBool,
 }
 
-fn position_lock_map() -> &'static Mutex<HashMap<isize, Arc<PositionLockTarget>>> {
-    static MAP: OnceLock<Mutex<HashMap<isize, Arc<PositionLockTarget>>>> = OnceLock::new();
+fn overlay_guard_map() -> &'static Mutex<HashMap<isize, Arc<OverlayWindowGuard>>> {
+    static MAP: OnceLock<Mutex<HashMap<isize, Arc<OverlayWindowGuard>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-unsafe extern "system" fn position_lock_subclass_proc(
+unsafe extern "system" fn overlay_window_subclass_proc(
     hwnd: HWND,
     umsg: u32,
     wparam: WPARAM,
@@ -369,79 +413,112 @@ unsafe extern "system" fn position_lock_subclass_proc(
     dwrefdata: usize,
 ) -> LRESULT {
     if umsg == WM_WINDOWPOSCHANGING && lparam.0 != 0 && dwrefdata != 0 {
-        let target = &*(dwrefdata as *const PositionLockTarget);
-        let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-        if (wp.flags & SWP_NOMOVE).0 == 0 {
-            wp.x = target.target_x.load(Ordering::Relaxed);
-            wp.y = target.target_y.load(Ordering::Relaxed);
+        let guard = &*(dwrefdata as *const OverlayWindowGuard);
+        if guard.lock_pos.load(Ordering::Acquire) {
+            let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+            if (wp.flags & SWP_NOMOVE).0 == 0 {
+                wp.x = guard.target_x.load(Ordering::Relaxed);
+                wp.y = guard.target_y.load(Ordering::Relaxed);
+            }
         }
+    } else if umsg == WM_STYLECHANGING
+        && wparam.0 as i32 == GWL_EXSTYLE.0
+        && lparam.0 != 0
+        && dwrefdata != 0
+    {
+        let guard = &*(dwrefdata as *const OverlayWindowGuard);
+        let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
+        ss.styleNew =
+            enforce_overlay_ex_style(ss.styleNew, guard.allow_focus.load(Ordering::Acquire));
     } else if umsg == WM_NCDESTROY {
-        let _ = RemoveWindowSubclass(hwnd, Some(position_lock_subclass_proc), uidsubclass);
-        position_lock_map()
+        let _ = RemoveWindowSubclass(hwnd, Some(overlay_window_subclass_proc), uidsubclass);
+        overlay_guard_map()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&(hwnd.0 as isize));
         if dwrefdata != 0 {
-            drop(Arc::from_raw(dwrefdata as *const PositionLockTarget));
+            drop(Arc::from_raw(dwrefdata as *const OverlayWindowGuard));
         }
     }
     DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
 
-/// Installs a lightweight `WM_WINDOWPOSCHANGING` subclass on `notch` / `dock` so
-/// `SPI_SETWORKAREA` and `ABM_SETPOS` cannot shift them off-anchor when exiting fullscreen.
-/// The locked `(target_x, target_y)` coordinates are updated exclusively by
-/// `move_and_resize_if_changed`.
-pub fn install_position_lock_subclass(win: &WebviewWindow, target_x: i32, target_y: i32) {
+/// Installs the unified overlay subclass guarding `WS_EX_TOOLWINDOW` / `WS_EX_APPWINDOW` /
+/// `WS_EX_NOACTIVATE` via `WM_STYLECHANGING`, and optionally locking position via
+/// `WM_WINDOWPOSCHANGING` when `lock_pos` is `true`.
+/// Calling with `lock_pos = false` never clobbers an already-locked position.
+pub fn install_overlay_style_guard(
+    win: &WebviewWindow,
+    lock_pos: bool,
+    target_x: i32,
+    target_y: i32,
+) {
     let Ok(raw_hwnd) = win.hwnd() else {
         return;
     };
     let key = raw_hwnd.0 as isize;
-    let target = {
-        let mut map = position_lock_map()
+    let guard = {
+        let mut map = overlay_guard_map()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let entry = map
             .entry(key)
             .or_insert_with(|| {
-                Arc::new(PositionLockTarget {
+                Arc::new(OverlayWindowGuard {
+                    lock_pos: AtomicBool::new(lock_pos),
                     target_x: AtomicI32::new(target_x),
                     target_y: AtomicI32::new(target_y),
+                    allow_focus: AtomicBool::new(false),
                     installed: AtomicBool::new(false),
                 })
             })
             .clone();
-        entry.target_x.store(target_x, Ordering::Release);
-        entry.target_y.store(target_y, Ordering::Release);
+        if lock_pos {
+            entry.target_x.store(target_x, Ordering::Release);
+            entry.target_y.store(target_y, Ordering::Release);
+            entry.lock_pos.store(true, Ordering::Release);
+        }
         entry
     };
 
-    if target.installed.load(Ordering::Acquire) {
+    let hwnd_raw = raw_hwnd.0 as isize;
+    let allow_focus = guard.allow_focus.load(Ordering::Acquire);
+    let apply_style = || unsafe {
+        let hwnd = HWND(hwnd_raw as _);
+        let cur = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        let desired = enforce_overlay_ex_style(cur as u32, allow_focus) as i32;
+        if desired != cur {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
+        }
+    };
+
+    if guard.installed.load(Ordering::Acquire) {
+        apply_style();
         return;
     }
 
-    let hwnd_raw = raw_hwnd.0 as isize;
     let is_owner_thread =
         unsafe { GetWindowThreadProcessId(HWND(hwnd_raw as _), None) == GetCurrentThreadId() };
+    let guard_for_install = Arc::clone(&guard);
     let install_on_current_thread = move || {
-        if target.installed.swap(true, Ordering::SeqCst) {
+        if guard_for_install.installed.swap(true, Ordering::SeqCst) {
             return;
         }
         let hwnd = HWND(hwnd_raw as _);
-        let raw_ptr = Arc::into_raw(Arc::clone(&target)) as usize;
+        let raw_ptr = Arc::into_raw(Arc::clone(&guard_for_install)) as usize;
         let ok = unsafe {
             SetWindowSubclass(
                 hwnd,
-                Some(position_lock_subclass_proc),
+                Some(overlay_window_subclass_proc),
                 POSITION_LOCK_SUBCLASS_ID,
                 raw_ptr,
             )
             .as_bool()
         };
         if !ok {
-            target.installed.store(false, Ordering::SeqCst);
+            guard_for_install.installed.store(false, Ordering::SeqCst);
             unsafe {
-                drop(Arc::from_raw(raw_ptr as *const PositionLockTarget));
+                drop(Arc::from_raw(raw_ptr as *const OverlayWindowGuard));
             }
         }
     };
@@ -451,17 +528,27 @@ pub fn install_position_lock_subclass(win: &WebviewWindow, target_x: i32, target
     } else {
         let _ = win.run_on_main_thread(install_on_current_thread);
     }
+
+    apply_style();
+}
+
+/// Installs the unified overlay subclass with position locking enabled so
+/// `SPI_SETWORKAREA` and `ABM_SETPOS` cannot shift `notch` / `dock` off-anchor when exiting
+/// fullscreen. The locked `(target_x, target_y)` coordinates are updated exclusively by
+/// `move_and_resize_if_changed`.
+pub fn install_position_lock_subclass(win: &WebviewWindow, target_x: i32, target_y: i32) {
+    install_overlay_style_guard(win, true, target_x, target_y);
 }
 
 pub fn move_and_resize_if_changed(win: &WebviewWindow, x: i32, y: i32, phys_w: i32, phys_h: i32) {
     if let Ok(raw_hwnd) = win.hwnd() {
         let key = raw_hwnd.0 as isize;
-        let map = position_lock_map()
+        let map = overlay_guard_map()
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(target) = map.get(&key) {
-            target.target_x.store(x, Ordering::Release);
-            target.target_y.store(y, Ordering::Release);
+        if let Some(guard) = map.get(&key) {
+            guard.target_x.store(x, Ordering::Release);
+            guard.target_y.store(y, Ordering::Release);
         }
     }
     let target_w = phys_w.max(1) as u32;
@@ -587,9 +674,11 @@ pub fn disable_window_transitions(window: &WebviewWindow) {
     }
 }
 
-/// Immediately disables transitions, cloaks, and hides every live registered overlay HWND,
-/// then flushes DWM twice so the clean desktop frame is committed before WebView2 tears down.
+/// Immediately forces toolwindow style, disables transitions, cloaks, and hides every live
+/// registered overlay HWND, then flushes DWM twice so the clean desktop frame is committed
+/// before WebView2 tears down.
 pub fn hide_all_registered_hwnds_immediate() {
+    mark_app_shutting_down();
     let snapshot: Vec<isize> = if let Some(m) = REGISTERED_OVERLAY_HWNDS.get() {
         m.lock().unwrap_or_else(|e| e.into_inner()).clone()
     } else {
@@ -603,6 +692,11 @@ pub fn hide_all_registered_hwnds_immediate() {
             }
             let hwnd = HWND(raw as _);
             if IsWindow(hwnd).as_bool() {
+                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                let desired = (ex_style | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+                if desired != ex_style {
+                    SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+                }
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_TRANSITIONS_FORCEDISABLED,
@@ -626,6 +720,7 @@ pub fn hide_all_registered_hwnds_immediate() {
 /// Cloaks and hides a single window before destruction, unregisters its HWND, and flushes
 /// DWM twice so WebView2's DirectComposition teardown cannot flash a black rectangle.
 pub fn cloak_and_hide_window_before_destroy(window: &WebviewWindow) {
+    set_window_toolwindow_flag(window, true);
     disable_window_transitions(window);
     set_window_cloaked(window, true);
     if let Ok(raw_hwnd) = window.hwnd() {
@@ -633,7 +728,6 @@ pub fn cloak_and_hide_window_before_destroy(window: &WebviewWindow) {
             let _ = ShowWindow(HWND(raw_hwnd.0 as _), SW_HIDE);
         }
     }
-    let _ = window.hide();
     unregister_overlay_hwnd(window);
     unsafe {
         let _ = DwmFlush();
@@ -643,7 +737,9 @@ pub fn cloak_and_hide_window_before_destroy(window: &WebviewWindow) {
 
 /// Cloaks and hides every known Tauri WebView window as well as all registered overlay HWNDs.
 pub fn cloak_and_hide_all_windows(app: &AppHandle) {
+    mark_app_shutting_down();
     for win in app.webview_windows().values() {
+        set_window_toolwindow_flag(win, true);
         disable_window_transitions(win);
         set_window_cloaked(win, true);
         if let Ok(raw_hwnd) = win.hwnd() {
@@ -651,7 +747,6 @@ pub fn cloak_and_hide_all_windows(app: &AppHandle) {
                 let _ = ShowWindow(HWND(raw_hwnd.0 as _), SW_HIDE);
             }
         }
-        let _ = win.hide();
     }
     hide_all_registered_hwnds_immediate();
 }
@@ -681,11 +776,12 @@ pub fn configure_overlay_window(window: &WebviewWindow, capture_excluded: bool) 
     register_overlay_hwnd(window);
     disable_window_transitions(window);
     set_window_capture_excluded(window, capture_excluded);
+    install_overlay_style_guard(window, false, 0, 0);
     if let Ok(raw_hwnd) = window.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            let desired = ex_style | WS_EX_TOOLWINDOW.0 as i32 | WS_EX_NOACTIVATE.0 as i32;
+            let desired = enforce_overlay_ex_style(ex_style as u32, false) as i32;
             if desired != ex_style {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
             }
@@ -841,6 +937,9 @@ pub fn reposition_all_overlays(
     reload_dxgi: bool,
     dock_ready: bool,
 ) {
+    if is_app_shutting_down() {
+        return;
+    }
     let snap = interaction.snapshot();
     let capture_excluded = !settings.capture_mode;
     let mon = get_primary_monitor_rect();
@@ -945,5 +1044,31 @@ mod tests {
                 "window '{label}' additionalBrowserArgs mismatch"
             );
         }
+    }
+
+    #[test]
+    fn enforce_overlay_ex_style_locks_toolwindow_and_focus_flags() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        };
+        let base = WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_APPWINDOW.0;
+
+        let no_focus = enforce_overlay_ex_style(base, false);
+        assert_ne!(no_focus & WS_EX_TOOLWINDOW.0, 0);
+        assert_eq!(no_focus & WS_EX_APPWINDOW.0, 0);
+        assert_ne!(no_focus & WS_EX_NOACTIVATE.0, 0);
+        assert_eq!(
+            no_focus & (WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0),
+            WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0
+        );
+
+        let with_focus = enforce_overlay_ex_style(base | WS_EX_NOACTIVATE.0, true);
+        assert_ne!(with_focus & WS_EX_TOOLWINDOW.0, 0);
+        assert_eq!(with_focus & WS_EX_APPWINDOW.0, 0);
+        assert_eq!(with_focus & WS_EX_NOACTIVATE.0, 0);
+        assert_eq!(
+            with_focus & (WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0),
+            WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0
+        );
     }
 }

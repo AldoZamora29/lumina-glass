@@ -11,7 +11,7 @@ use glass::{BackdropStore, GlassDiagnostics};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use system::audio::{AppAudioSessionDto, AudioController, AudioState};
 use system::brightness::{BrightnessController, BrightnessState, BrightnessSyncBenchmark};
@@ -37,8 +37,8 @@ use tauri::ipc::Response;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    Emitter, Manager, PhysicalPosition, RunEvent, State, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use window_mgr::appbar::{compute_dock_reserve_px, compute_notch_reserve_px, EdgeAppBarGuard};
 use window_mgr::edge_watcher::{spawn_edge_watcher, InteractionState};
@@ -46,13 +46,14 @@ use window_mgr::fullscreen::{check_edges_occupied_on_primary, is_top_occupied_on
 use window_mgr::overlay::{
     cloak_and_hide_all_windows, cloak_and_hide_window_before_destroy, configure_settings_window,
     focus_overlay_window, get_primary_monitor_rect, get_primary_work_area,
-    hide_all_registered_hwnds_immediate, hide_native_hardware_osd_if_present, position_dock_window,
-    position_initial_windows, reposition_all_overlays, restore_focus_if_current,
-    set_window_allow_focus, set_window_capture_excluded, set_window_cloaked,
-    unregister_overlay_hwnd, WEBVIEW2_BROWSER_ARGS,
+    hide_all_registered_hwnds_immediate, hide_native_hardware_osd_if_present, is_app_shutting_down,
+    position_dock_window, position_initial_windows, reposition_all_overlays,
+    restore_focus_if_current, set_window_allow_focus, set_window_capture_excluded,
+    set_window_cloaked, set_window_toolwindow_flag, unregister_overlay_hwnd, MonitorRect,
+    WEBVIEW2_BROWSER_ARGS,
 };
 use window_mgr::widgets::{DesktopWidgetConfig, WidgetManager};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -62,6 +63,9 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -270,6 +274,9 @@ async fn mark_overlay_ready(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    if is_app_shutting_down() {
+        return Ok(());
+    }
     state
         .ready_overlays
         .lock()
@@ -280,6 +287,9 @@ async fn mark_overlay_ready(
         let _ = DwmFlush();
     })
     .await;
+    if is_app_shutting_down() {
+        return Ok(());
+    }
     let cur = state.settings.get();
     let snap = state.interaction.snapshot();
     match window_id.as_str() {
@@ -307,8 +317,14 @@ async fn mark_overlay_ready(
         }
         "settings" => {
             if let Some(win) = app.get_webview_window("settings") {
+                let orig = *SETTINGS_REVEAL_ORIGIN
+                    .get_or_init(|| Mutex::new("center"))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                set_window_toolwindow_flag(&win, false);
                 set_window_cloaked(&win, false);
                 let _ = win.set_focus();
+                spawn_settings_glide_animation(win, app.clone(), orig);
             }
         }
         id if id.starts_with("widget-") => {
@@ -484,6 +500,21 @@ fn dismiss_notification(id: u32, state: State<AppState>) -> NotificationsStateDt
 #[tauri::command]
 fn clear_all_notifications(state: State<AppState>) -> NotificationsStateDto {
     state.notifications.clear_all()
+}
+
+#[tauri::command]
+async fn open_notification_app(
+    aumid: String,
+    app_name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let dock = Arc::clone(&state.dock);
+    tauri::async_runtime::spawn_blocking(move || {
+        let apps = dock.get_installed_apps(false);
+        system::notifications::open_notification_app(&aumid, &app_name, &apps)
+    })
+    .await
+    .map_err(|e| format!("Failed to join open_notification_app task: {e}"))?
 }
 
 #[tauri::command]
@@ -937,6 +968,91 @@ fn update_app_settings(
 }
 
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
+static SETTINGS_REVEAL_ORIGIN: OnceLock<Mutex<&'static str>> = OnceLock::new();
+static SETTINGS_GLIDE_GEN: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn normalize_settings_origin(origin: Option<&str>) -> &'static str {
+    match origin.map(|s| s.trim()) {
+        Some("notch") => "notch",
+        Some("dock") => "dock",
+        _ => "center",
+    }
+}
+
+pub(crate) fn compute_settings_glide_bounds(
+    mon: MonitorRect,
+    scale: f64,
+    origin: &str,
+) -> (i32, i32, i32, i32, i32) {
+    let phys_w = (940.0 * scale).round() as i32;
+    let phys_h = (660.0 * scale).round() as i32;
+    let target_x = mon.x + (mon.w - phys_w) / 2;
+    let target_y = mon.y + (mon.h - phys_h) / 2;
+    let start_y = match origin {
+        "notch" => (mon.y + (42.0 * scale).round() as i32).min(target_y),
+        "dock" => (mon.y + mon.h - phys_h - (56.0 * scale).round() as i32).max(target_y),
+        _ => target_y,
+    };
+    (target_x, start_y, target_y, phys_w, phys_h)
+}
+
+fn spawn_settings_glide_animation(win: WebviewWindow, app: tauri::AppHandle, origin: &'static str) {
+    let mon = get_primary_monitor_rect();
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let (target_x, start_y, target_y, _, _) = compute_settings_glide_bounds(mon, scale, origin);
+    let _ = win.emit("settings:reveal", serde_json::json!({ "origin": origin }));
+    if start_y == target_y {
+        return;
+    }
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let hwnd_val = raw_hwnd.0 as isize;
+    let my_gen = SETTINGS_GLIDE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+
+    let _ = std::thread::Builder::new()
+        .name("lumina-settings-glide".to_string())
+        .spawn(move || {
+            const DURATION_MS: f64 = 320.0;
+            let start = Instant::now();
+            let mut last_y = start_y;
+            loop {
+                if is_app_shutting_down()
+                    || SETTINGS_GLIDE_GEN.load(Ordering::Acquire) != my_gen
+                    || app.get_webview_window("settings").is_none()
+                {
+                    break;
+                }
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let t = (elapsed_ms / DURATION_MS).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - t).powi(4);
+                let cur_y = (start_y as f64 + (target_y - start_y) as f64 * eased).round() as i32;
+                if cur_y != last_y || t >= 1.0 {
+                    last_y = cur_y;
+                    unsafe {
+                        let _ = SetWindowPos(
+                            HWND(hwnd_val as _),
+                            HWND::default(),
+                            target_x,
+                            cur_y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    if let Some(state) = app.try_state::<AppState>() {
+                        sync_settings_backdrop_region(&win, &state.backdrop);
+                    }
+                }
+                if t >= 1.0 {
+                    break;
+                }
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+        });
+}
 
 struct ResetFlagOnDrop(&'static AtomicBool);
 
@@ -946,8 +1062,14 @@ impl Drop for ResetFlagOnDrop {
     }
 }
 
-fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) -> Result<(), String> {
+fn open_settings_window_impl(
+    app: &tauri::AppHandle,
+    section: Option<String>,
+    origin: Option<String>,
+) -> Result<(), String> {
+    let orig = normalize_settings_origin(origin.as_deref());
     if let Some(existing) = app.get_webview_window("settings") {
+        set_window_toolwindow_flag(&existing, false);
         set_window_cloaked(&existing, false);
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -958,6 +1080,7 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
         if let Some(sec) = section {
             let _ = app.emit("settings:navigate", sec);
         }
+        let _ = existing.emit("settings:reveal", serde_json::json!({ "origin": orig }));
         return Ok(());
     }
 
@@ -971,6 +1094,7 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
 
     // Re-check after acquiring the guard in case another caller just finished creating it.
     if let Some(existing) = app.get_webview_window("settings") {
+        set_window_toolwindow_flag(&existing, false);
         set_window_cloaked(&existing, false);
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -981,6 +1105,7 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
         if let Some(sec) = section {
             let _ = app.emit("settings:navigate", sec);
         }
+        let _ = existing.emit("settings:reveal", serde_json::json!({ "origin": orig }));
         return Ok(());
     }
 
@@ -992,20 +1117,24 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
             .remove("settings");
     }
 
+    *SETTINGS_REVEAL_ORIGIN
+        .get_or_init(|| Mutex::new("center"))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = orig;
+
     let url = match section {
-        Some(ref sec) => format!("index.html?window=settings&tab={sec}"),
-        None => "index.html?window=settings".to_string(),
+        Some(ref sec) => format!("index.html?window=settings&tab={sec}&origin={orig}"),
+        None => format!("index.html?window=settings&origin={orig}"),
     };
     let win = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
         .title("Lumina Glass · Ajustes")
         .inner_size(940.0, 660.0)
         .min_inner_size(780.0, 540.0)
-        .center()
         .resizable(true)
         .decorations(false)
         .transparent(true)
-        .shadow(true)
+        .shadow(false)
         .always_on_top(false)
         .skip_taskbar(false)
         .visible(false)
@@ -1015,6 +1144,11 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
 
     set_window_cloaked(&win, true);
     configure_settings_window(&win);
+    set_window_toolwindow_flag(&win, true);
+    let mon = get_primary_monitor_rect();
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let (target_x, start_y, _, _, _) = compute_settings_glide_bounds(mon, scale, orig);
+    let _ = win.set_position(PhysicalPosition::new(target_x, start_y));
     if let Some(state) = app.try_state::<AppState>() {
         let capture_mode = state.settings.get().capture_mode;
         set_window_capture_excluded(&win, !capture_mode);
@@ -1063,7 +1197,7 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
     let app_fallback = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(2500));
-        if app_fallback.get_webview_window("settings").is_none() {
+        if is_app_shutting_down() || app_fallback.get_webview_window("settings").is_none() {
             return;
         }
         let needs_reveal = if let Some(state) = app_fallback.try_state::<AppState>() {
@@ -1075,15 +1209,21 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
         } else {
             true
         };
-        if needs_reveal {
+        if needs_reveal && !is_app_shutting_down() {
+            let orig = *SETTINGS_REVEAL_ORIGIN
+                .get_or_init(|| Mutex::new("center"))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             unsafe {
                 let _ = DwmFlush();
             }
+            set_window_toolwindow_flag(&win_fallback, false);
             set_window_cloaked(&win_fallback, false);
             let _ = win_fallback.set_focus();
             if let Some(state) = app_fallback.try_state::<AppState>() {
                 sync_settings_backdrop_region(&win_fallback, &state.backdrop);
             }
+            spawn_settings_glide_animation(win_fallback, app_fallback, orig);
         }
     });
     Ok(())
@@ -1092,9 +1232,10 @@ fn open_settings_window_impl(app: &tauri::AppHandle, section: Option<String>) ->
 #[tauri::command]
 async fn open_settings_window(
     section: Option<String>,
+    origin: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_settings_window_impl(&app, section))
+    tauri::async_runtime::spawn_blocking(move || open_settings_window_impl(&app, section, origin))
         .await
         .map_err(|e| format!("Failed to join settings window task: {e}"))?
 }
@@ -1196,7 +1337,7 @@ fn activate_background_app(
     if is_self {
         let app_clone = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _ = open_settings_window_impl(&app_clone, None);
+            let _ = open_settings_window_impl(&app_clone, None, None);
         });
         return Ok(());
     }
@@ -1830,6 +1971,9 @@ pub fn run() {
             let watchdog_ready = Arc::clone(&ready_overlays);
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(6000));
+                if is_app_shutting_down() {
+                    return;
+                }
                 let cur = watchdog_settings.get();
                 let snap = watchdog_interaction.snapshot();
                 if snap.fullscreen_active {
@@ -1858,8 +2002,12 @@ pub fn run() {
             let boot_top_appbar = Arc::clone(&top_appbar);
             let boot_bottom_appbar = Arc::clone(&bottom_appbar);
             let boot_bottom_occupied = Arc::clone(&dock_bottom_occupied);
+            let boot_dock = Arc::clone(&dock);
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(350));
+                if is_app_shutting_down() {
+                    return;
+                }
                 let cur = boot_settings.get();
                 let mon = get_primary_monitor_rect();
                 let work = get_primary_work_area();
@@ -1898,6 +2046,12 @@ pub fn run() {
                 let _ = boot_app.emit("settings:changed", &cur);
                 let _ = boot_app.emit("notch:top-occupied", top_occ);
                 let _ = boot_app.emit("dock:bottom-occupied", bottom_occ);
+                let _ = boot_app.emit("dock:changed", boot_dock.get_items());
+
+                std::thread::sleep(Duration::from_millis(850));
+                if !is_app_shutting_down() {
+                    let _ = boot_app.emit("dock:changed", boot_dock.get_items());
+                }
             });
 
             let toggle_notch =
@@ -1964,7 +2118,7 @@ pub fn run() {
                     {
                         let app_clone = tray.app_handle().clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            let _ = open_settings_window_impl(&app_clone, None);
+                            let _ = open_settings_window_impl(&app_clone, None, None);
                         });
                     } else if let TrayIconEvent::Click {
                         button: MouseButton::Left,
@@ -2103,7 +2257,11 @@ pub fn run() {
                     "open-settings" => {
                         let app_clone = app_handle.clone();
                         tauri::async_runtime::spawn_blocking(move || {
-                            let _ = open_settings_window_impl(&app_clone, None);
+                            let _ = open_settings_window_impl(
+                                &app_clone,
+                                None,
+                                Some("dock".to_string()),
+                            );
                         });
                     }
                     "reload-dxgi" => {
@@ -2238,6 +2396,7 @@ pub fn run() {
             get_notifications_state,
             dismiss_notification,
             clear_all_notifications,
+            open_notification_app,
             set_side_hud_osd_active,
             get_dock_bottom_occupied,
         ])
@@ -2263,4 +2422,41 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_origin_normalization_and_glide_bounds() {
+        assert_eq!(normalize_settings_origin(Some("notch")), "notch");
+        assert_eq!(normalize_settings_origin(Some(" dock ")), "dock");
+        assert_eq!(normalize_settings_origin(Some("center")), "center");
+        assert_eq!(normalize_settings_origin(Some("other")), "center");
+        assert_eq!(normalize_settings_origin(None), "center");
+
+        let mon = MonitorRect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let (tx_c, sy_c, ty_c, pw, ph) = compute_settings_glide_bounds(mon, 1.0, "center");
+        assert_eq!(pw, 940);
+        assert_eq!(ph, 660);
+        assert_eq!(tx_c, (1920 - 940) / 2);
+        assert_eq!(ty_c, (1080 - 660) / 2);
+        assert_eq!(sy_c, ty_c);
+
+        let (tx_n, sy_n, ty_n, _, _) = compute_settings_glide_bounds(mon, 1.0, "notch");
+        assert_eq!(tx_n, tx_c);
+        assert_eq!(ty_n, ty_c);
+        assert!(sy_n < ty_n, "notch origin must start above center");
+
+        let (tx_d, sy_d, ty_d, _, _) = compute_settings_glide_bounds(mon, 1.0, "dock");
+        assert_eq!(tx_d, tx_c);
+        assert_eq!(ty_d, ty_c);
+        assert!(sy_d > ty_d, "dock origin must start below center");
+    }
 }

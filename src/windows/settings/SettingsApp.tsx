@@ -48,6 +48,38 @@ import {
 } from "../../shared/settings";
 
 type SettingsSection = "optics" | "dock" | "notch" | "edge" | "widgets" | "system";
+type SettingsOrigin = "notch" | "dock" | "center";
+
+function parseOrigin(origin?: string | null): SettingsOrigin {
+  if (origin === "notch" || origin === "dock" || origin === "center") {
+    return origin;
+  }
+  return "center";
+}
+
+function getOriginCapsule(origin: SettingsOrigin, w: number, h: number): GlassCapsule {
+  if (origin === "notch") {
+    return { x: (w - 280) / 2, y: 0, w: 280, h: 64, radius: 24 };
+  }
+  if (origin === "dock") {
+    return { x: (w - 360) / 2, y: h - 72, w: 360, h: 72, radius: 26 };
+  }
+  return { x: w * 0.08, y: h * 0.08, w: w * 0.84, h: h * 0.84, radius: 14 };
+}
+
+function applyShellEmergeStyle(el: HTMLDivElement | null, origin: SettingsOrigin, p: number) {
+  if (!el) return;
+  const clamped = Math.max(0, Math.min(1, p));
+  const scaleX = 0.86 + 0.14 * clamped;
+  const scaleY = origin === "center" ? 0.94 + 0.06 * clamped : 0.76 + 0.24 * clamped;
+  const translateY =
+    origin === "notch" ? (1 - clamped) * -18 : origin === "dock" ? (1 - clamped) * 18 : 0;
+  el.style.transformOrigin =
+    origin === "notch" ? "50% 0%" : origin === "dock" ? "50% 100%" : "50% 50%";
+  el.style.willChange = "transform, opacity";
+  el.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`;
+  el.style.opacity = Math.min(1, clamped * 1.25).toFixed(3);
+}
 
 interface BrightnessProbe {
   level: number;
@@ -132,7 +164,16 @@ function parseInitialSection(tab: string | null): SettingsSection {
   return "optics";
 }
 
-export function SettingsApp({ initialTab }: { initialTab: string | null }) {
+export function SettingsApp({
+  initialTab,
+  initialOrigin,
+}: {
+  initialTab: string | null;
+  initialOrigin?: string | null;
+}) {
+  const parsedInitialOrigin = parseOrigin(initialOrigin);
+  const startsFromEdge = parsedInitialOrigin === "notch" || parsedInitialOrigin === "dock";
+
   const [section, setSection] = useState<SettingsSection>(() => parseInitialSection(initialTab));
   const [optics, setOptics] = useState<GlassOptics>(() => loadSavedOptics());
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
@@ -151,14 +192,25 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
   const [navIndicator, setNavIndicator] = useState({ top: 0, height: 0, ready: false });
   const navBtnRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
 
+  const originRef = useRef<SettingsOrigin>(parsedInitialOrigin);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const emergeRef = useRef({
+    p: startsFromEdge ? 0 : 1,
+    v: 0,
+    target: 1,
+    active: false,
+  });
+  const emergeRafRef = useRef<number>(0);
+  const emergeFallbackTimerRef = useRef<number | null>(null);
+
   const capsulesRef = useRef<GlassCapsule[]>([
-    {
-      x: 0,
-      y: 0,
-      w: typeof window !== "undefined" ? window.innerWidth : 1020,
-      h: typeof window !== "undefined" ? window.innerHeight : 700,
-      radius: 10,
-    },
+    (() => {
+      const initW = typeof window !== "undefined" ? window.innerWidth : 1020;
+      const initH = typeof window !== "undefined" ? window.innerHeight : 700;
+      return startsFromEdge
+        ? getOriginCapsule(parsedInitialOrigin, initW, initH)
+        : { x: 0, y: 0, w: initW, h: initH, radius: 10 };
+    })(),
   ]);
   const opticsRef = useRef<GlassOptics>({ ...optics });
   const animatingRef = useRef(false);
@@ -197,6 +249,94 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
     invoke<AppMemoryStats>("get_app_memory_stats").then(setMemStats).catch(() => {});
   }, []);
 
+  useLayoutEffect(() => {
+    if (emergeRef.current.p < 1 && !emergeRef.current.active) {
+      applyShellEmergeStyle(shellRef.current, originRef.current, emergeRef.current.p);
+    }
+  }, []);
+
+  const startEmergeSpring = useCallback((startP: number, nextOrigin?: SettingsOrigin) => {
+    if (nextOrigin) {
+      originRef.current = nextOrigin;
+    }
+    if (emergeFallbackTimerRef.current !== null) {
+      window.clearTimeout(emergeFallbackTimerRef.current);
+      emergeFallbackTimerRef.current = null;
+    }
+    if (emergeRafRef.current !== 0) {
+      cancelAnimationFrame(emergeRafRef.current);
+      emergeRafRef.current = 0;
+    }
+
+    const origin = originRef.current;
+    emergeRef.current = { p: startP, v: 0, target: 1, active: true };
+    animatingRef.current = true;
+
+    const applyFrame = (pVal: number) => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const targetR = isMaximizedRef.current ? 0 : 10;
+      const from = getOriginCapsule(origin, w, h);
+      const t = Math.max(0, Math.min(1, pVal));
+      capsulesRef.current = [
+        {
+          x: from.x + (0 - from.x) * t,
+          y: from.y + (0 - from.y) * t,
+          w: from.w + (w - from.w) * t,
+          h: from.h + (h - from.h) * t,
+          radius: from.radius + (targetR - from.radius) * t,
+        },
+      ];
+      applyShellEmergeStyle(shellRef.current, origin, pVal);
+      requestRenderRef.current?.();
+    };
+
+    applyFrame(startP);
+
+    let lastMs = performance.now();
+    const stiffness = 300;
+    const damping = 32;
+
+    const step = (nowMs: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
+      lastMs = nowMs;
+
+      const cur = emergeRef.current;
+      const force = (cur.target - cur.p) * stiffness;
+      const nextV = (cur.v + force * dt) * Math.max(0, 1 - damping * dt);
+      const nextP = cur.p + nextV * dt;
+
+      if (Math.abs(cur.target - nextP) < 0.002 && Math.abs(nextV) < 0.02) {
+        emergeRef.current = { p: 1, v: 0, target: 1, active: false };
+        capsulesRef.current = [
+          {
+            x: 0,
+            y: 0,
+            w: window.innerWidth,
+            h: window.innerHeight,
+            radius: isMaximizedRef.current ? 0 : 10,
+          },
+        ];
+        if (shellRef.current) {
+          shellRef.current.style.transform = "none";
+          shellRef.current.style.opacity = "1";
+          shellRef.current.style.willChange = "auto";
+        }
+        animatingRef.current = false;
+        requestRenderRef.current?.();
+        emergeRafRef.current = 0;
+        return;
+      }
+
+      cur.p = nextP;
+      cur.v = nextV;
+      applyFrame(nextP);
+      emergeRafRef.current = requestAnimationFrame(step);
+    };
+
+    emergeRafRef.current = requestAnimationFrame(step);
+  }, []);
+
   useEffect(() => {
     const syncGlassBounds = () => {
       const win = getCurrentWindow();
@@ -205,32 +345,67 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
         .then((maxed) => {
           setIsMaximized(maxed);
           isMaximizedRef.current = maxed;
-          capsulesRef.current = [
-            {
-              x: 0,
-              y: 0,
-              w: window.innerWidth,
-              h: window.innerHeight,
-              radius: maxed ? 0 : 10,
-            },
-          ];
+          if (emergeRef.current.p >= 1 && !emergeRef.current.active) {
+            capsulesRef.current = [
+              {
+                x: 0,
+                y: 0,
+                w: window.innerWidth,
+                h: window.innerHeight,
+                radius: maxed ? 0 : 10,
+              },
+            ];
+          } else if (!emergeRef.current.active) {
+            capsulesRef.current = [
+              getOriginCapsule(originRef.current, window.innerWidth, window.innerHeight),
+            ];
+          }
           requestRenderRef.current?.();
         })
         .catch(() => {
-          capsulesRef.current = [
-            {
-              x: 0,
-              y: 0,
-              w: window.innerWidth,
-              h: window.innerHeight,
-              radius: isMaximizedRef.current ? 0 : 10,
-            },
-          ];
+          if (emergeRef.current.p >= 1 && !emergeRef.current.active) {
+            capsulesRef.current = [
+              {
+                x: 0,
+                y: 0,
+                w: window.innerWidth,
+                h: window.innerHeight,
+                radius: isMaximizedRef.current ? 0 : 10,
+              },
+            ];
+          } else if (!emergeRef.current.active) {
+            capsulesRef.current = [
+              getOriginCapsule(originRef.current, window.innerWidth, window.innerHeight),
+            ];
+          }
           requestRenderRef.current?.();
         });
     };
     syncGlassBounds();
     window.addEventListener("resize", syncGlassBounds);
+
+    if (emergeRef.current.p < 1) {
+      emergeFallbackTimerRef.current = window.setTimeout(() => {
+        emergeFallbackTimerRef.current = null;
+        if (!emergeRef.current.active && emergeRef.current.p < 1) {
+          startEmergeSpring(emergeRef.current.p, originRef.current);
+        }
+      }, 3000);
+    }
+
+    const unlistenReveal = listen<{ origin?: string }>("settings:reveal", (ev) => {
+      const rawOrigin = ev.payload?.origin;
+      const nextOrigin =
+        rawOrigin === "notch" || rawOrigin === "dock" || rawOrigin === "center"
+          ? rawOrigin
+          : originRef.current;
+      const startP = emergeRef.current.active
+        ? emergeRef.current.p
+        : emergeRef.current.p >= 0.95
+        ? 0.78
+        : 0;
+      startEmergeSpring(startP, nextOrigin);
+    });
 
     invoke<AppSettings>("get_app_settings")
       .then((s) => {
@@ -314,6 +489,15 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
       if (opticsPersistTimerRef.current !== null) window.clearTimeout(opticsPersistTimerRef.current);
       if (settingsDebounceTimerRef.current !== null) window.clearTimeout(settingsDebounceTimerRef.current);
       if (diagRefreshTimerRef.current !== null) window.clearTimeout(diagRefreshTimerRef.current);
+      if (emergeFallbackTimerRef.current !== null) {
+        window.clearTimeout(emergeFallbackTimerRef.current);
+        emergeFallbackTimerRef.current = null;
+      }
+      if (emergeRafRef.current !== 0) {
+        cancelAnimationFrame(emergeRafRef.current);
+        emergeRafRef.current = 0;
+      }
+      void unlistenReveal.then((f) => f());
       void unlistenSettings.then((f) => f());
       void unlistenWidgets.then((f) => f());
       void unlistenDock.then((f) => f());
@@ -324,7 +508,7 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", syncGlassBounds);
     };
-  }, [refreshSystemProbe]);
+  }, [refreshSystemProbe, startEmergeSpring]);
 
   useEffect(() => {
     if (section === "system") {
@@ -481,6 +665,7 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
         requestRenderRef={requestRenderRef}
       />
       <div
+        ref={shellRef}
         className="settings-shell"
         style={{
           position: "relative",
@@ -667,6 +852,7 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
                         {
                           ...settingsRef.current,
                           accentColor: DEFAULT_APP_SETTINGS.accentColor,
+                          mediaArtBgOpacity: DEFAULT_APP_SETTINGS.mediaArtBgOpacity,
                           glassOptics: resetOptics,
                         },
                         true
@@ -828,6 +1014,17 @@ export function SettingsApp({ initialTab }: { initialTab: string | null }) {
                     max={1.5}
                     step={0.05}
                     onChange={(v) => updateOpticField("shadowStrength", v)}
+                  />
+                  <SettingSlider
+                    label="Fondo de carátula en Centros de Control"
+                    hint="Opacidad del color difuminado de la carátula en el reproductor del Notch y Dock"
+                    value={Math.round((settings.mediaArtBgOpacity ?? 0.25) * 100)}
+                    min={0}
+                    max={85}
+                    step={1}
+                    digits={0}
+                    suffix="%"
+                    onChange={(v) => setField("mediaArtBgOpacity", Math.round(v) / 100)}
                   />
                 </div>
               </div>

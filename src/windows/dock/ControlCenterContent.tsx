@@ -53,6 +53,7 @@ interface ControlCenterContentProps {
   onSelectTimerMinutes: (mins: number) => void;
   onToggleTimer: () => void;
   onResetTimer: () => void;
+  mediaArtBgOpacity?: number;
   onClose: () => void;
 }
 
@@ -103,6 +104,7 @@ export function ControlCenterContent({
   onSelectTimerMinutes,
   onToggleTimer,
   onResetTimer,
+  mediaArtBgOpacity = 0.25,
   onClose,
 }: ControlCenterContentProps) {
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
@@ -342,6 +344,31 @@ export function ControlCenterContent({
       ? media.thumbnailDataUrl
       : null;
 
+  const [displayedThumb, setDisplayedThumb] = useState<string | null>(validThumb);
+  const [prevThumb, setPrevThumb] = useState<string | null>(null);
+  const [thumbFading, setThumbFading] = useState(true);
+  const prevThumbRef = useRef<string | null>(validThumb);
+  useEffect(() => {
+    if (prevThumbRef.current === validThumb) return;
+    const oldThumb = prevThumbRef.current;
+    prevThumbRef.current = validThumb;
+    setPrevThumb(oldThumb);
+    setDisplayedThumb(validThumb);
+    setThumbFading(false);
+    const rafId = window.requestAnimationFrame(() => {
+      setThumbFading(true);
+    });
+    const tid = window.setTimeout(() => {
+      setPrevThumb((cur) => (cur === oldThumb ? null : cur));
+    }, 340);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(tid);
+    };
+  }, [validThumb]);
+
+  const artBgOpacity = Math.max(0, Math.min(0.85, mediaArtBgOpacity ?? 0.25));
+
   const volumePct = Math.round(audio.volume * 100);
   const energySaverOn = energySaverPending ?? Boolean(sysStatus.energySaverOn);
   const timerTotalSec = timer.totalSec;
@@ -569,16 +596,36 @@ export function ControlCenterContent({
             justifyContent: "space-between",
           }}
         >
-          {validThumb && (
+          {prevThumb && (
             <div
+              key={`prev-${prevThumb}`}
+              aria-hidden="true"
               style={{
                 position: "absolute",
                 inset: -14,
-                backgroundImage: `url("${validThumb}")`,
+                backgroundImage: `url("${prevThumb}")`,
                 backgroundSize: "cover",
                 backgroundPosition: "center",
                 filter: "blur(20px) saturate(1.4)",
-                opacity: 0.25,
+                opacity: thumbFading ? 0 : artBgOpacity,
+                transition: "opacity 320ms ease",
+                pointerEvents: "none",
+              }}
+            />
+          )}
+          {displayedThumb && (
+            <div
+              key={`cur-${displayedThumb}`}
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                inset: -14,
+                backgroundImage: `url("${displayedThumb}")`,
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+                filter: "blur(20px) saturate(1.4)",
+                opacity: thumbFading ? artBgOpacity : 0,
+                transition: "opacity 260ms ease",
                 pointerEvents: "none",
               }}
             />
@@ -954,7 +1001,7 @@ export function ControlCenterContent({
             type="button"
             className="cc-tile-btn"
             onClick={() => {
-              void invoke("open_settings_window", { section: null }).catch(() => {});
+              void invoke("open_settings_window", { section: null, origin: "dock" }).catch(() => {});
               onClose();
             }}
           >

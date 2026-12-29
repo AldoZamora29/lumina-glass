@@ -570,50 +570,25 @@ export function DockApp() {
   );
 
   useEffect(() => {
-    invoke<DockItemDto[]>("get_dock_items").then(setItems).catch(() => {});
-    invoke<SystemStatusDto>("get_system_status").then(setSysStatus).catch(() => {});
-    invoke<AudioStateDto>("get_audio_state").then(setAudio).catch(() => {});
-    invoke<TimerStateDto>("get_timer_state")
-      .then((st) => {
-        if (!cancelled && st && typeof st.totalSec === "number") {
-          setTimer(st);
-        }
-      })
-      .catch(() => {});
-
-    const settingsRetryDelays = [60, 120, 250, 400, 600];
     let cancelled = false;
+    let dockItemsHydrated = false;
     let bottomOccupiedEventReceived = false;
+    let dockRetryTimer: number | null = null;
     let settingsRetryTimer: number | null = null;
-    const hydrateSettings = (attempt: number) => {
-      invoke<AppSettings>("get_app_settings")
-        .then((s) => {
-          if (cancelled) return;
-          setSettings(s);
-          applyAccentColor(s.accentColor);
-          if (s.dockDisplayMode !== "smart") {
-            clearSmartHideTimer();
-            smartHiddenRef.current = false;
-            setSmartHidden(false);
-          }
-          const nextOptics = s.glassOptics ?? loadSavedOptics();
-          baseOpticsRef.current = nextOptics;
-          opticsRef.current = { ...nextOptics };
-          if (s.glassOptics) {
-            saveOptics(s.glassOptics);
-          }
-        })
-        .catch(() => {
-          if (cancelled || attempt >= settingsRetryDelays.length) return;
-          settingsRetryTimer = window.setTimeout(() => {
-            settingsRetryTimer = null;
-            hydrateSettings(attempt + 1);
-          }, settingsRetryDelays[attempt]);
-        });
-    };
-    hydrateSettings(0);
+    const retryTimers = new Set<number>();
 
-    const unlistenDock = listen<DockItemDto[]>("dock:changed", (ev) => setItems(ev.payload));
+    // Register all event listeners before initial invoke hydration so no startup event is missed.
+    const unlistenDock = listen<DockItemDto[]>("dock:changed", (ev) => {
+      if (cancelled) return;
+      setItems(ev.payload);
+      if (ev.payload.length > 0) {
+        dockItemsHydrated = true;
+        if (dockRetryTimer !== null) {
+          window.clearTimeout(dockRetryTimer);
+          dockRetryTimer = null;
+        }
+      }
+    });
     const unlistenSys = listen<SystemStatusDto>("sys-status:changed", (ev) =>
       setSysStatus(ev.payload)
     );
@@ -674,12 +649,6 @@ export function DockApp() {
       setHoveredIdx(null);
       setStatusHovered(false);
     });
-    invoke<boolean>("get_dock_bottom_occupied")
-      .then((occupied) => {
-        if (cancelled || bottomOccupiedEventReceived) return;
-        setDockBottomOccupied(Boolean(occupied));
-      })
-      .catch(() => {});
     const unlistenFullscreen = listen<boolean>("overlay:fullscreen", (ev) => {
       setIsFullscreen(ev.payload);
     });
@@ -707,13 +676,112 @@ export function DockApp() {
       }
     });
 
+    const invokeRetryDelays = [100, 300, 700];
+    const invokeWithRetry = <T,>(cmd: string, onSuccess: (val: T) => void, attempt = 0) => {
+      invoke<T>(cmd)
+        .then((val) => {
+          if (cancelled) return;
+          onSuccess(val);
+        })
+        .catch(() => {
+          if (cancelled || attempt >= invokeRetryDelays.length) return;
+          const timerId = window.setTimeout(() => {
+            retryTimers.delete(timerId);
+            if (cancelled) return;
+            invokeWithRetry<T>(cmd, onSuccess, attempt + 1);
+          }, invokeRetryDelays[attempt]);
+          retryTimers.add(timerId);
+        });
+    };
+
+    const dockRetryDelays = [80, 180, 350, 700, 1200, 2000];
+    const scheduleDockRetry = (attempt: number) => {
+      if (cancelled || dockItemsHydrated || attempt >= dockRetryDelays.length) return;
+      if (dockRetryTimer !== null) {
+        window.clearTimeout(dockRetryTimer);
+      }
+      dockRetryTimer = window.setTimeout(() => {
+        dockRetryTimer = null;
+        if (cancelled || dockItemsHydrated) return;
+        hydrateDockItems(attempt + 1);
+      }, dockRetryDelays[attempt]);
+    };
+    const hydrateDockItems = (attempt: number) => {
+      invoke<DockItemDto[]>("get_dock_items")
+        .then((list) => {
+          if (cancelled) return;
+          if (list.length > 0) {
+            if (!dockItemsHydrated) {
+              dockItemsHydrated = true;
+              setItems(list);
+            }
+            return;
+          }
+          scheduleDockRetry(attempt);
+        })
+        .catch(() => {
+          scheduleDockRetry(attempt);
+        });
+    };
+    hydrateDockItems(0);
+
+    invokeWithRetry<SystemStatusDto>("get_system_status", setSysStatus);
+    invokeWithRetry<AudioStateDto>("get_audio_state", setAudio);
+    invokeWithRetry<TimerStateDto>("get_timer_state", (st) => {
+      if (st && typeof st.totalSec === "number") {
+        setTimer(st);
+      }
+    });
+    invokeWithRetry<boolean>("get_dock_bottom_occupied", (occupied) => {
+      if (bottomOccupiedEventReceived) return;
+      setDockBottomOccupied(Boolean(occupied));
+    });
+
+    const settingsRetryDelays = [60, 120, 250, 400, 600];
+    const hydrateSettings = (attempt: number) => {
+      invoke<AppSettings>("get_app_settings")
+        .then((s) => {
+          if (cancelled) return;
+          setSettings(s);
+          applyAccentColor(s.accentColor);
+          if (s.dockDisplayMode !== "smart") {
+            clearSmartHideTimer();
+            smartHiddenRef.current = false;
+            setSmartHidden(false);
+          }
+          const nextOptics = s.glassOptics ?? loadSavedOptics();
+          baseOpticsRef.current = nextOptics;
+          opticsRef.current = { ...nextOptics };
+          if (s.glassOptics) {
+            saveOptics(s.glassOptics);
+          }
+        })
+        .catch(() => {
+          if (cancelled || attempt >= settingsRetryDelays.length) return;
+          settingsRetryTimer = window.setTimeout(() => {
+            settingsRetryTimer = null;
+            if (cancelled) return;
+            hydrateSettings(attempt + 1);
+          }, settingsRetryDelays[attempt]);
+        });
+    };
+    hydrateSettings(0);
+
     return () => {
       cancelled = true;
       clearSmartHideTimer();
+      if (dockRetryTimer !== null) {
+        window.clearTimeout(dockRetryTimer);
+        dockRetryTimer = null;
+      }
       if (settingsRetryTimer !== null) {
         window.clearTimeout(settingsRetryTimer);
         settingsRetryTimer = null;
       }
+      for (const timerId of retryTimers) {
+        window.clearTimeout(timerId);
+      }
+      retryTimers.clear();
       void unlistenDock.then((f) => f());
       void unlistenSys.then((f) => f());
       void unlistenAudio.then((f) => f());
@@ -2140,6 +2208,7 @@ export function DockApp() {
             onSelectTimerMinutes={selectTimerMinutes}
             onToggleTimer={toggleTimer}
             onResetTimer={resetTimer}
+            mediaArtBgOpacity={settings.mediaArtBgOpacity ?? 0.25}
             onClose={closePanel}
           />
         </div>

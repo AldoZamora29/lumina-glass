@@ -339,7 +339,13 @@ pub fn spawn_edge_watcher(
             let mut last_edges_occupied_poll = Instant::now() - Duration::from_millis(150);
 
             loop {
+                if super::overlay::is_app_shutting_down() {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(25));
+                if super::overlay::is_app_shutting_down() {
+                    break;
+                }
 
                 // Track foreground window MRU/active state every 25ms (Item 4).
                 dock.track_foreground_window();
@@ -393,6 +399,9 @@ pub fn spawn_edge_watcher(
                     }
 
                     if next_snap != last_display_snapshot {
+                        if super::overlay::is_app_shutting_down() {
+                            break;
+                        }
                         last_display_snapshot = next_snap;
                         let dock_ready = ready_overlays
                             .lock()
@@ -527,6 +536,9 @@ pub fn spawn_edge_watcher(
                             let r = ready_overlays.lock().unwrap_or_else(|e| e.into_inner());
                             (r.contains("notch"), r.contains("dock"))
                         };
+                        if super::overlay::is_app_shutting_down() {
+                            break;
+                        }
                         let work = get_primary_work_area();
                         if let Some(notch) = app.get_webview_window("notch") {
                             let notch_scale = notch.scale_factor().unwrap_or(scale);
@@ -730,6 +742,9 @@ pub fn spawn_edge_watcher(
                                 g.side_hud_volume_osd_until = None;
                             }
                             store.set_region_active("side-hud", true);
+                            if super::overlay::is_app_shutting_down() {
+                                break;
+                            }
                             if let Some(hud) = app.get_webview_window("side-hud") {
                                 set_window_cloaked(&hud, false);
                                 let _ = hud.set_ignore_cursor_events(false);
@@ -780,6 +795,9 @@ pub fn spawn_edge_watcher(
                                 .unwrap_or_else(|e| e.into_inner())
                                 .side_hud_open = true;
                             store.set_region_active("side-hud", true);
+                            if super::overlay::is_app_shutting_down() {
+                                break;
+                            }
                             if let Some(hud) = app.get_webview_window("side-hud") {
                                 set_window_cloaked(&hud, false);
                                 let _ = hud.set_ignore_cursor_events(false);

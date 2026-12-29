@@ -299,6 +299,9 @@ impl WidgetManager {
             let id_fb = cfg.id.clone();
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(6000));
+                if super::overlay::is_app_shutting_down() {
+                    return;
+                }
                 let still_vis = items_fb
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

@@ -41,5 +41,7 @@ fn main() {
         }
     };
 
+    std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");
+
     lumina_glass_lib::run();
 }

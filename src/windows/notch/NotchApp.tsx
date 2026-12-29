@@ -219,6 +219,7 @@ export function NotchApp() {
     EMPTY_NOTIFICATIONS_STATE
   );
   const [notifToast, setNotifToast] = useState<NotificationItemDto | null>(null);
+  const [renderedToast, setRenderedToast] = useState<NotificationItemDto | null>(null);
   const [toastIconBroken, setToastIconBroken] = useState(false);
   const [notifPulseSeq, setNotifPulseSeq] = useState(0);
   const [notifRinging, setNotifRinging] = useState(false);
@@ -226,6 +227,13 @@ export function NotchApp() {
   const notifToastTimerRef = useRef<number | null>(null);
   const notifPulseTimerRef = useRef<number | null>(null);
   const notifHydratedRef = useRef(false);
+  const notifToastRef = useRef<NotificationItemDto | null>(null);
+  notifToastRef.current = notifToast;
+  const renderedToastRef = useRef<NotificationItemDto | null>(null);
+  renderedToastRef.current = renderedToast;
+  const toastCardRef = useRef<HTMLDivElement | null>(null);
+  const toastHeightRef = useRef(58);
+  const toastMorphRef = useRef({ p: 0, v: 0 });
   const activeTabRef = useRef<NotchTab>(activeTab);
   activeTabRef.current = activeTab;
   const showNotificationsRef = useRef(false);
@@ -507,10 +515,19 @@ export function NotchApp() {
     return () => clearInterval(id);
   }, []);
 
-  // Reset broken icon flag when the toast notification icon URL changes
+  // Keep renderedToast mounted until the exit spring completes
+  useEffect(() => {
+    if (notifToast) {
+      renderedToastRef.current = notifToast;
+      setRenderedToast(notifToast);
+      wakeSpringRef.current?.();
+    }
+  }, [notifToast]);
+
+  // Reset broken icon flag when the rendered toast notification icon URL changes
   useEffect(() => {
     setToastIconBroken(false);
-  }, [notifToast?.iconDataUrl]);
+  }, [renderedToast?.iconDataUrl]);
 
   // Keep canvas alive ~240ms while sliding out on fullscreen entry
   useEffect(() => {
@@ -1064,7 +1081,7 @@ export function NotchApp() {
 
   // Inform Rust dynamic click-through hit rect whenever expanded, smart peek, toast, or compact pill changes
   useEffect(() => {
-    if (!expanded && smartHidden && !notifToast) {
+    if (!expanded && smartHidden && !notifToast && !renderedToast) {
       const peekW = isMacNotch ? 132 : 120;
       void invoke("set_notch_hit_rect", {
         x: (WIN_W - peekW) / 2,
@@ -1076,8 +1093,9 @@ export function NotchApp() {
     }
     const target = expanded ? expandedTarget : compactDims;
     const filletPad = isMacNotch ? target.f : 0;
-    const baseW = !expanded && notifToast ? Math.max(target.w, 344) : target.w;
-    const baseH = !expanded && notifToast ? target.h + 68 : target.h;
+    const hasToast = !expanded && Boolean(notifToast || renderedToast);
+    const baseW = hasToast ? Math.max(target.w, 344) : target.w;
+    const baseH = hasToast ? target.h + 8 + Math.ceil(toastHeightRef.current) + 10 : target.h;
     const x = Math.max(0, (WIN_W - baseW) / 2 - filletPad);
     const w = Math.min(WIN_W, baseW + filletPad * 2);
     void invoke("set_notch_hit_rect", {
@@ -1086,7 +1104,7 @@ export function NotchApp() {
       w,
       h: baseH,
     }).catch(() => {});
-  }, [expanded, smartHidden, isMacNotch, expandedTarget, compactDims, notifToast]);
+  }, [expanded, smartHidden, isMacNotch, expandedTarget, compactDims, notifToast, renderedToast]);
 
   // Wheel scroll switches tabs when Notch is expanded (respecting sliders and scrollable lists)
   useEffect(() => {
@@ -1195,8 +1213,16 @@ export function NotchApp() {
       cur.f += vel.f * dt;
       cur.op = Math.max(0, Math.min(1, cur.op + vel.op * dt));
 
-      let settled = false;
-      if (
+      const toastTarget =
+        !expandedRef.current && notifToastRef.current !== null && !fsHidden ? 1 : 0;
+      const tm = toastMorphRef.current;
+      const tStiff = 380 * speed;
+      const tDamp = 28 * Math.sqrt(speed);
+      const tFade = Math.exp(-tDamp * dt);
+      tm.v = (tm.v + (toastTarget - tm.p) * tStiff * dt) * tFade;
+      tm.p = Math.max(0, tm.p + tm.v * dt);
+
+      const mainSettled =
         Math.abs(target.w - cur.w) < 0.08 &&
         Math.abs(target.h - cur.h) < 0.08 &&
         Math.abs(target.r - cur.r) < 0.08 &&
@@ -1207,8 +1233,9 @@ export function NotchApp() {
         Math.abs(vel.h) < 0.1 &&
         Math.abs(vel.r) < 0.1 &&
         Math.abs(vel.y) < 0.1 &&
-        Math.abs(vel.f) < 0.1
-      ) {
+        Math.abs(vel.f) < 0.1;
+
+      if (mainSettled) {
         cur.w = target.w;
         cur.h = target.h;
         cur.r = target.r;
@@ -1221,11 +1248,31 @@ export function NotchApp() {
         vel.y = 0;
         vel.f = 0;
         vel.op = 0;
-        settled = true;
       }
 
+      const toastSettled =
+        Math.abs(toastTarget - tm.p) < 0.008 && Math.abs(tm.v) < 0.04;
+      if (toastSettled) {
+        tm.p = toastTarget;
+        tm.v = 0;
+      }
+      if (
+        toastTarget === 0 &&
+        tm.p <= 0.015 &&
+        toastSettled &&
+        renderedToastRef.current !== null
+      ) {
+        tm.p = 0;
+        tm.v = 0;
+        renderedToastRef.current = null;
+        setRenderedToast(null);
+      }
+
+      const settled = mainSettled && toastSettled;
+      const tp = tm.p;
+
       const x = (WIN_W - cur.w) / 2;
-      capsulesRef.current =
+      const nextCapsules: GlassCapsule[] =
         fsHidden && cur.op < 0.02
           ? []
           : [{ x, y: cur.y, w: cur.w, h: cur.h, radius: cur.r, topFillet: cur.f }];
@@ -1240,12 +1287,48 @@ export function NotchApp() {
         cardRef.current.style.opacity = cur.op.toFixed(3);
       }
 
+      const measuredToastH = toastCardRef.current?.offsetHeight || 0;
+      if (measuredToastH > 10) {
+        toastHeightRef.current = measuredToastH;
+      }
+      const toastH = toastHeightRef.current || 58;
+
+      if (
+        tp > 0.015 &&
+        renderedToastRef.current !== null &&
+        !fsHidden &&
+        !expandedRef.current
+      ) {
+        const TOAST_W = 336;
+        const TOAST_GAP = 8;
+        const sx = 0.86 + 0.14 * tp;
+        const sy = 0.84 + 0.16 * tp;
+        const tw = TOAST_W * sx;
+        const th = toastH * sy;
+        const tx = (WIN_W - tw) / 2;
+        const ty = cur.y + cur.h + TOAST_GAP - (1 - tp) * 14;
+        nextCapsules.push({ x: tx, y: ty, w: tw, h: th, radius: 16 });
+        if (toastCardRef.current) {
+          toastCardRef.current.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+          toastCardRef.current.style.transformOrigin = "top left";
+          toastCardRef.current.style.opacity = Math.min(1, Math.max(0, tp * 1.15)).toFixed(3);
+        }
+      } else if (toastCardRef.current) {
+        toastCardRef.current.style.opacity = "0";
+      }
+
+      capsulesRef.current = nextCapsules;
+
       if (settled) {
         animatingRef.current = false;
         requestRenderRef.current?.();
         if (!expandedRef.current) {
           const filPad = macMode ? Math.ceil(cur.f) : 0;
-          if (smartHiddenRef.current) {
+          const toastActive =
+            notifToastRef.current !== null ||
+            toastMorphRef.current.p > 0.015 ||
+            renderedToastRef.current !== null;
+          if (smartHiddenRef.current && !toastActive) {
             sendBackdropRoi([
               Math.round(Math.max(0, x - 24 - filPad)),
               0,
@@ -1253,11 +1336,16 @@ export function NotchApp() {
               36,
             ]);
           } else {
+            const roiW = toastActive ? Math.max(cur.w, 336) : cur.w;
+            const roiX = (WIN_W - roiW) / 2;
+            const roiBottom = toastActive
+              ? cur.y + cur.h + 8 + toastHeightRef.current + 36
+              : cur.y + cur.h + 36;
             sendBackdropRoi([
-              Math.round(Math.max(0, x - 28 - filPad)),
+              Math.round(Math.max(0, roiX - 28 - filPad)),
               0,
-              Math.round(Math.min(WIN_W, cur.w + 56 + filPad * 2)),
-              Math.round(Math.min(WIN_H, cur.y + cur.h + 36)),
+              Math.round(Math.min(WIN_W, roiW + 56 + filPad * 2)),
+              Math.round(Math.min(WIN_H, roiBottom)),
             ]);
           }
         }
@@ -1269,20 +1357,29 @@ export function NotchApp() {
 
     const wakeSpring = () => {
       if (disposed) return;
-      if (expandedRef.current || !smartHiddenRef.current) {
+      const toastActive =
+        !expandedRef.current &&
+        (notifToastRef.current !== null ||
+          toastMorphRef.current.p > 0.015 ||
+          renderedToastRef.current !== null);
+      if (expandedRef.current || !smartHiddenRef.current || toastActive) {
         const cur = morphRef.current;
         if (expandedRef.current) {
           sendBackdropRoi(null);
         } else {
           const t = compactDimsRef.current;
-          const maxW = Math.max(cur.w, t.w);
+          const maxW = Math.max(cur.w, t.w, toastActive ? 336 : 0);
           const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, t.f)) : 0;
           const tx = (WIN_W - maxW) / 2;
+          const bottomBase = Math.max(cur.y, t.y) + Math.max(cur.h, t.h);
+          const roiBottom = toastActive
+            ? bottomBase + 8 + toastHeightRef.current + 36
+            : bottomBase + 36;
           sendBackdropRoi([
             Math.round(Math.max(0, tx - 28 - filPad)),
             0,
             Math.round(Math.min(WIN_W, maxW + 56 + filPad * 2)),
-            Math.round(Math.min(WIN_H, Math.max(cur.y, t.y) + Math.max(cur.h, t.h) + 36)),
+            Math.round(Math.min(WIN_H, roiBottom)),
           ]);
         }
       }
@@ -1325,6 +1422,8 @@ export function NotchApp() {
     compactDims.w,
     compactDims.h,
     compactDims.f,
+    notifToast,
+    renderedToast,
     sendBackdropRoi,
   ]);
 
@@ -2018,7 +2117,7 @@ export function NotchApp() {
                   aria-label="Abrir ajustes"
                   onClick={() => {
                     collapseImmediately();
-                    void invoke("open_settings_window", { section: "notch" }).catch(() => {});
+                    void invoke("open_settings_window", { section: "notch", origin: "notch" }).catch(() => {});
                   }}
                 >
                   <Settings2 size={12} />
@@ -2033,6 +2132,14 @@ export function NotchApp() {
                 onDismiss={dismissNotification}
                 onClearAll={clearAllNotifications}
                 onBack={() => setShowNotifications(false)}
+                onOpenApp={(item) => {
+                  void invoke("open_notification_app", {
+                    aumid: item.aumid,
+                    appName: item.appName,
+                  }).catch(() => {});
+                  dismissNotification(item.id);
+                  collapseImmediately();
+                }}
               />
             ) : (
               <div
@@ -2051,6 +2158,7 @@ export function NotchApp() {
                     trackSwapSeq={trackSwapSeq}
                     trackSwapDir={trackSwapDir}
                     sourceSwapSeq={sourceSwapSeq}
+                    mediaArtBgOpacity={settings.mediaArtBgOpacity ?? 0.25}
                     onMediaPrev={() => handleMediaAction("media_prev")}
                     onMediaPlayPause={() => handleMediaAction("media_play_pause")}
                     onMediaNext={() => handleMediaAction("media_next")}
@@ -2212,10 +2320,10 @@ export function NotchApp() {
         )}
       </div>
 
-      {/* Transient Notification Toast below compact Notch */}
-      {!expanded && notifToast && !isFullscreen && (
+      {/* Transient Liquid Glass Notification Toast below compact Notch */}
+      {!expanded && renderedToast && !isFullscreen && (
         <div
-          className="notif-toast-in"
+          ref={toastCardRef}
           role="button"
           tabIndex={0}
           onClick={() => {
@@ -2230,26 +2338,30 @@ export function NotchApp() {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();
               setNotifToast(null);
+              if (notifToastTimerRef.current !== null) {
+                window.clearTimeout(notifToastTimerRef.current);
+                notifToastTimerRef.current = null;
+              }
               openExpanded({ notifications: true });
             }
           }}
           style={{
             position: "absolute",
-            top: (isMacNotch ? 0 : COMPACT_Y) + compactDims.h + 7,
-            left: "50%",
-            width: 332,
+            top: 0,
+            left: 0,
+            width: 336,
             padding: "8px 10px",
             borderRadius: 16,
-            background: "linear-gradient(180deg, rgba(24, 29, 42, 0.92), rgba(12, 15, 24, 0.95))",
-            border: "1px solid rgba(255, 255, 255, 0.22)",
-            boxShadow: "inset 0 1px 0 rgba(255,255,255,0.2), 0 14px 32px rgba(0,0,0,0.48)",
-            backdropFilter: "blur(22px) saturate(165%)",
-            WebkitBackdropFilter: "blur(22px) saturate(165%)",
+            background: "transparent",
+            border: "none",
+            boxShadow: "none",
             display: "flex",
             alignItems: "center",
             gap: 9,
             zIndex: 5,
             cursor: "pointer",
+            transformOrigin: "top left",
+            opacity: 0,
           }}
         >
           <div
@@ -2260,17 +2372,17 @@ export function NotchApp() {
               boxSizing: "border-box",
               borderRadius: 8,
               overflow: "hidden",
-              background: "rgba(255,255,255,0.1)",
-              border: "1px solid rgba(255,255,255,0.12)",
+              background: "rgba(255,255,255,0.12)",
+              border: "1px solid rgba(255,255,255,0.18)",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
             }}
           >
-            {notifToast.iconDataUrl && !toastIconBroken ? (
+            {renderedToast.iconDataUrl && !toastIconBroken ? (
               <img
-                src={notifToast.iconDataUrl}
+                src={renderedToast.iconDataUrl}
                 alt=""
                 draggable={false}
                 onError={() => setToastIconBroken(true)}
@@ -2290,7 +2402,7 @@ export function NotchApp() {
                 letterSpacing: "0.04em",
               }}
             >
-              {notifToast.appName || "Notificación"}
+              {renderedToast.appName || "Notificación"}
             </div>
             <div
               style={{
@@ -2300,21 +2412,23 @@ export function NotchApp() {
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
+                textShadow: "0 1px 3px rgba(0,0,0,0.35)",
               }}
             >
-              {notifToast.title || notifToast.body}
+              {renderedToast.title || renderedToast.body}
             </div>
-            {notifToast.title && notifToast.body && (
+            {renderedToast.title && renderedToast.body && (
               <div
                 style={{
                   fontSize: 10,
-                  color: "var(--text-secondary)",
+                  color: "rgba(255,255,255,0.82)",
                   whiteSpace: "nowrap",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
+                  textShadow: "0 1px 2px rgba(0,0,0,0.3)",
                 }}
               >
-                {notifToast.body}
+                {renderedToast.body}
               </div>
             )}
           </div>
@@ -2324,7 +2438,7 @@ export function NotchApp() {
             aria-label="Descartar notificación"
             onClick={(e) => {
               e.stopPropagation();
-              dismissNotification(notifToast.id);
+              dismissNotification(renderedToast.id);
             }}
             style={{ width: 20, height: 20, flexShrink: 0 }}
           >

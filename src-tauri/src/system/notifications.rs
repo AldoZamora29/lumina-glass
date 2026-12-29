@@ -1,6 +1,7 @@
 use crate::dock::windows_enum::{
-    expand_known_folder_and_env, extract_icon_data_url, scan_apps_folder, score_mrt_logo_variant,
-    try_appx_manifest_logo, InstalledAppEntry,
+    enumerate_visible_windows, exe_file_name_lower, expand_known_folder_and_env,
+    extract_icon_data_url, friendly_app_name, launch_path, normalize_app_key, scan_apps_folder,
+    score_mrt_logo_variant, try_appx_manifest_logo, InstalledAppEntry,
 };
 use crate::system::media_smtc::{detect_image_mime, encode_base64};
 use image::codecs::png::PngEncoder;
@@ -21,7 +22,8 @@ use windows::UI::Notifications::Management::{
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, S_FALSE, S_OK, WAIT_OBJECT_0,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HWND, S_FALSE, S_OK,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, ReadDirectoryChangesW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
@@ -41,9 +43,14 @@ use windows::Win32::System::Registry::{
     KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, ResetEvent, SetEvent, WaitForMultipleObjects,
+    AttachThreadInput, CreateEventW, GetCurrentThreadId, ResetEvent, SetEvent,
+    WaitForMultipleObjects,
 };
 use windows::Win32::UI::Shell::SHLoadIndirectString;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId,
+    IsIconic, SetForegroundWindow, ShowWindow, ASFW_ANY, SW_RESTORE,
+};
 
 const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 const MAX_ITEMS: usize = 50;
@@ -977,10 +984,165 @@ fn open_watch_dir(dir: &Path) -> Option<HandleGuard> {
     Some(HandleGuard(handle))
 }
 
+pub(crate) fn filter_and_prune_dismissed(
+    items: Vec<NotificationItemDto>,
+    dismissed: &mut HashSet<u32>,
+) -> Vec<NotificationItemDto> {
+    let live_ids: HashSet<u32> = items.iter().map(|i| i.id).collect();
+    dismissed.retain(|id| live_ids.contains(id));
+    items
+        .into_iter()
+        .filter(|i| !dismissed.contains(&i.id))
+        .collect()
+}
+
+fn bring_window_to_foreground(hwnd_raw: isize) {
+    let hwnd = HWND(hwnd_raw as *mut c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let fg = GetForegroundWindow();
+        let cur_tid = GetCurrentThreadId();
+        let fg_tid = if !fg.0.is_null() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, None);
+        let attached_fg = fg_tid != 0
+            && fg_tid != cur_tid
+            && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        if attached_target {
+            let _ = AttachThreadInput(cur_tid, target_tid, false);
+        }
+        if attached_fg {
+            let _ = AttachThreadInput(cur_tid, fg_tid, false);
+        }
+    }
+}
+
+pub fn open_notification_app(
+    aumid: &str,
+    app_name: &str,
+    installed_apps: &[InstalledAppEntry],
+) -> Result<(), String> {
+    let aumid = aumid.trim();
+    let app_name = app_name.trim();
+
+    // Tier 1: Focus already-running visible window (never minimize).
+    let running = enumerate_visible_windows(None);
+    let aumid_lower = aumid.to_ascii_lowercase();
+    let matched_hwnd = if !aumid.is_empty() {
+        running
+            .iter()
+            .find(|w| {
+                w.aumid
+                    .as_deref()
+                    .is_some_and(|wa| !wa.trim().is_empty() && wa.trim().eq_ignore_ascii_case(aumid))
+            })
+            .or_else(|| {
+                running.iter().find(|w| {
+                    let exe_key = normalize_app_key(&w.exe_path);
+                    let fname = exe_file_name_lower(&w.exe_path);
+                    (!exe_key.is_empty() && aumid_lower == exe_key)
+                        || (!fname.is_empty()
+                            && (aumid_lower == fname
+                                || aumid_lower.ends_with(&format!("\\{fname}"))
+                                || aumid_lower.ends_with(&format!("/{fname}"))
+                                || aumid_lower.ends_with(&format!(".{fname}"))))
+                })
+            })
+            .or_else(|| {
+                if app_name.is_empty() || app_name.eq_ignore_ascii_case("Windows") {
+                    None
+                } else {
+                    running
+                        .iter()
+                        .find(|w| friendly_app_name(&w.exe_path, &w.title).eq_ignore_ascii_case(app_name))
+                }
+            })
+            .map(|w| w.hwnd)
+    } else if !app_name.is_empty() && !app_name.eq_ignore_ascii_case("Windows") {
+        running
+            .iter()
+            .find(|w| friendly_app_name(&w.exe_path, &w.title).eq_ignore_ascii_case(app_name))
+            .map(|w| w.hwnd)
+    } else {
+        None
+    };
+
+    if let Some(hwnd) = matched_hwnd {
+        bring_window_to_foreground(hwnd);
+        return Ok(());
+    }
+
+    // Tier 2: Direct file path.
+    if !aumid.is_empty() && Path::new(aumid).exists() {
+        return launch_path(aumid);
+    }
+
+    // Tier 3: Installed apps exact AUMID / shell:AppsFolder\{aumid}.
+    if !aumid.is_empty() {
+        let apps_folder_target = format!(r"shell:AppsFolder\{aumid}");
+        if let Some(entry) = installed_apps
+            .iter()
+            .find(|e| e.target_path.trim().eq_ignore_ascii_case(&apps_folder_target))
+        {
+            if launch_path(&entry.target_path).is_ok() {
+                return Ok(());
+            }
+        }
+        if launch_path(&apps_folder_target).is_ok() {
+            return Ok(());
+        }
+    }
+
+    // Tier 4: Fallback by app_name in installed_apps (or scan_apps_folder_on_sta if empty).
+    if !app_name.is_empty() && !app_name.eq_ignore_ascii_case("Windows") {
+        let scanned;
+        let table: &[InstalledAppEntry] = if installed_apps.is_empty() {
+            scanned = scan_apps_folder_on_sta();
+            &scanned
+        } else {
+            installed_apps
+        };
+        let needle = app_name.to_ascii_lowercase();
+        if let Some(entry) = table
+            .iter()
+            .find(|e| e.name.trim().eq_ignore_ascii_case(app_name))
+        {
+            if launch_path(&entry.target_path).is_ok() {
+                return Ok(());
+            }
+        }
+        if needle.len() >= 4 {
+            if let Some(entry) = table.iter().find(|e| {
+                let en = e.name.trim().to_ascii_lowercase();
+                en.len() >= 4 && (en.starts_with(&needle) || needle.starts_with(&en))
+            }) {
+                if launch_path(&entry.target_path).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    Err("No se pudo abrir la aplicación de la notificación.".to_string())
+}
+
 pub struct NotificationsController {
     app: AppHandle,
     lock_path: PathBuf,
     state: Arc<RwLock<NotificationsStateDto>>,
+    dismissed_ids: Arc<Mutex<HashSet<u32>>>,
     config: Arc<Mutex<NotifConfig>>,
     wake_event: Arc<HandleGuard>,
 }
@@ -1001,6 +1163,7 @@ impl NotificationsController {
         }
 
         let state = Arc::new(RwLock::new(NotificationsStateDto::default()));
+        let dismissed_ids = Arc::new(Mutex::new(HashSet::new()));
         let config = Arc::new(Mutex::new(NotifConfig {
             enabled,
             suppress_toasts,
@@ -1013,6 +1176,7 @@ impl NotificationsController {
         let app_bg = app.clone();
         let lock_path_bg = lock_path.clone();
         let state_bg = Arc::clone(&state);
+        let dismissed_bg = Arc::clone(&dismissed_ids);
         let config_bg = Arc::clone(&config);
         let wake_bg = Arc::clone(&wake_event);
 
@@ -1075,11 +1239,16 @@ impl NotificationsController {
                             access_str = access_status_to_str(status).to_string();
 
                             if status == UserNotificationListenerAccessStatus::Allowed {
-                                if let Some(items) = fetch_notifications(
+                                if let Some(raw_items) = fetch_notifications(
                                     &listener,
                                     &mut logo_cache,
                                     &mut apps_cache,
                                 ) {
+                                    let items = {
+                                        let mut d =
+                                            dismissed_bg.lock().unwrap_or_else(|e| e.into_inner());
+                                        filter_and_prune_dismissed(raw_items, &mut d)
+                                    };
                                     if !has_initial_snapshot {
                                         has_initial_snapshot = true;
                                         for item in &items {
@@ -1198,6 +1367,7 @@ impl NotificationsController {
             app,
             lock_path,
             state,
+            dismissed_ids,
             config,
             wake_event,
         })
@@ -1220,10 +1390,10 @@ impl NotificationsController {
     }
 
     pub fn dismiss(&self, id: u32) -> NotificationsStateDto {
-        let _com = ComMtaGuard::enter();
-        if let Ok(listener) = UserNotificationListener::Current() {
-            let _ = listener.RemoveNotification(id);
-        }
+        self.dismissed_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id);
         let next = {
             let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
             g.items.retain(|item| item.id != id);
@@ -1233,23 +1403,85 @@ impl NotificationsController {
             g.clone()
         };
         let _ = self.app.emit("notifications:changed", next.clone());
-        self.signal_wake();
+
+        let wake = Arc::clone(&self.wake_event);
+        let _ = thread::Builder::new()
+            .name("lumina-notif-dismiss".to_string())
+            .spawn(move || {
+                let _com = ComMtaGuard::enter();
+                if let Ok(listener) = UserNotificationListener::Current() {
+                    let _ = listener.RemoveNotification(id);
+                }
+                thread::sleep(Duration::from_millis(180));
+                if !wake.0.is_invalid() {
+                    unsafe {
+                        let _ = SetEvent(wake.0);
+                    }
+                }
+            });
         next
     }
 
     pub fn clear_all(&self) -> NotificationsStateDto {
-        let _com = ComMtaGuard::enter();
-        if let Ok(listener) = UserNotificationListener::Current() {
-            let _ = listener.ClearNotifications();
-        }
-        let next = {
+        let (ids, next) = {
             let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<u32> = g.items.iter().map(|i| i.id).collect();
             g.items.clear();
             g.latest_new = None;
-            g.clone()
+            (ids, g.clone())
         };
+        {
+            let mut d = self
+                .dismissed_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for &id in &ids {
+                d.insert(id);
+            }
+        }
         let _ = self.app.emit("notifications:changed", next.clone());
-        self.signal_wake();
+
+        let dismissed = Arc::clone(&self.dismissed_ids);
+        let wake = Arc::clone(&self.wake_event);
+        let _ = thread::Builder::new()
+            .name("lumina-notif-clear".to_string())
+            .spawn(move || {
+                let _com = ComMtaGuard::enter();
+                let mut all_ids: HashSet<u32> = ids.into_iter().collect();
+                if let Ok(listener) = UserNotificationListener::Current() {
+                    if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
+                        if let Ok(list) = op.get() {
+                            let count = list.Size().unwrap_or(0);
+                            let mut extra_ids = Vec::new();
+                            for i in 0..count {
+                                if let Ok(un) = list.GetAt(i) {
+                                    if let Ok(id) = un.Id() {
+                                        if all_ids.insert(id) {
+                                            extra_ids.push(id);
+                                        }
+                                    }
+                                }
+                            }
+                            if !extra_ids.is_empty() {
+                                let mut d = dismissed.lock().unwrap_or_else(|e| e.into_inner());
+                                for id in extra_ids {
+                                    d.insert(id);
+                                }
+                            }
+                        }
+                    }
+                    let _ = listener.ClearNotifications();
+                    for id in all_ids {
+                        let _ = listener.RemoveNotification(id);
+                    }
+                }
+                thread::sleep(Duration::from_millis(220));
+                if !wake.0.is_invalid() {
+                    unsafe {
+                        let _ = SetEvent(wake.0);
+                    }
+                }
+            });
         next
     }
 
@@ -1385,5 +1617,36 @@ mod tests {
             Some("name:windows update")
         );
         assert_eq!(logo_cache_key("  ", "  "), None);
+    }
+
+    #[test]
+    fn filter_and_prune_dismissed_hides_active_and_prunes_deleted() {
+        let make_item = |id: u32| NotificationItemDto {
+            id,
+            app_name: "Test".to_string(),
+            aumid: "test.app".to_string(),
+            title: format!("t{id}"),
+            body: String::new(),
+            icon_data_url: None,
+            timestamp_ms: id as u64,
+        };
+
+        let mut dismissed: HashSet<u32> = [2, 3, 99].into_iter().collect();
+        let raw = vec![make_item(1), make_item(2), make_item(4)];
+        let filtered = filter_and_prune_dismissed(raw, &mut dismissed);
+
+        // IDs 3 and 99 are no longer returned by Windows, so they are pruned.
+        assert_eq!(dismissed, [2].into_iter().collect::<HashSet<u32>>());
+        // ID 2 is still returned by Windows, so it stays hidden.
+        let visible_ids: Vec<u32> = filtered.into_iter().map(|i| i.id).collect();
+        assert_eq!(visible_ids, vec![1, 4]);
+
+        // Once Windows finally removes ID 2, dismissed empties completely.
+        let filtered_after = filter_and_prune_dismissed(vec![make_item(1), make_item(4)], &mut dismissed);
+        assert!(dismissed.is_empty());
+        assert_eq!(
+            filtered_after.into_iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![1, 4]
+        );
     }
 }
