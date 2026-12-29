@@ -669,7 +669,7 @@ fn read_reg_string(hkey: HKEY, value_name: &str) -> Option<String> {
         }
         let u16_len = (byte_len as usize) / 2;
         let mut wide = Vec::with_capacity(u16_len);
-        for chunk in raw[..u16_len * 2].chunks_exact(2) {
+        for chunk in raw[..u16_len * 2].as_chunks::<2>().0 {
             wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
         }
         let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
@@ -885,7 +885,7 @@ pub fn enumerate_hidden_app_windows(my_pid: u32) -> Vec<HiddenWindowEntry> {
 }
 
 fn rgba_has_visible_pixel(rgba: &[u8]) -> bool {
-    rgba.chunks_exact(4).any(|px| px[3] != 0)
+    rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 0)
 }
 
 fn encode_rgba_png_data_url(w: u32, h: u32, rgba: &[u8]) -> Option<String> {
@@ -1000,7 +1000,7 @@ unsafe fn render_hicon_to_png_data_url(hicon: HICON) -> Option<String> {
     }
 
     let bgra = std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec();
-    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+    let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
 
     let rgba = if has_alpha {
         bgra_to_rgba_fix_opaque(&bgra)
@@ -1011,7 +1011,7 @@ unsafe fn render_hicon_to_png_data_url(hicon: HICON) -> Option<String> {
         match (black, white) {
             (Some(b_buf), Some(w_buf)) => {
                 let mut recovered = Vec::with_capacity(byte_len);
-                for (bp, wp) in b_buf.chunks_exact(4).zip(w_buf.chunks_exact(4)) {
+                for (bp, wp) in b_buf.as_chunks::<4>().0.iter().zip(w_buf.as_chunks::<4>().0.iter()) {
                     let dr = wp[2] as i32 - bp[2] as i32;
                     let dg = wp[1] as i32 - bp[1] as i32;
                     let db = wp[0] as i32 - bp[0] as i32;
@@ -2460,7 +2460,7 @@ pub fn capture_window_preview_data_url(hwnd_raw: isize) -> Option<String> {
 
         let bgra = bgra?;
         let mut rgb = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(3));
-        for px in bgra.chunks_exact(4) {
+        for px in bgra.as_chunks::<4>().0 {
             rgb.push(px[2]);
             rgb.push(px[1]);
             rgb.push(px[0]);

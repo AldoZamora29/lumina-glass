@@ -65,7 +65,7 @@ pub fn bgra_to_rgba_fix_opaque(bgra: &[u8]) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(bgra.len());
     let mut any_non_zero_alpha = false;
 
-    for px in bgra.chunks_exact(4) {
+    for px in bgra.as_chunks::<4>().0 {
         let a = px[3];
         if a != 0 {
             any_non_zero_alpha = true;
@@ -77,7 +77,7 @@ pub fn bgra_to_rgba_fix_opaque(bgra: &[u8]) -> Vec<u8> {
     }
 
     if !any_non_zero_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }

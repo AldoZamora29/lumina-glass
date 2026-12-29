@@ -259,11 +259,11 @@ impl FftSpectrumAnalyzer {
             if next < 0.002 { 0.0 } else { next }
         };
 
-        for b in 0..8 {
+        for (b, band) in self.bands.iter_mut().enumerate() {
             let lo = f_min * ratio.powf(b as f32 / 8.0);
             let hi = f_min * ratio.powf((b + 1) as f32 / 8.0);
             let target = Self::band_energy(&mags, bin_hz, lo, hi);
-            self.bands[b] = smooth(self.bands[b], target);
+            *band = smooth(*band, target);
         }
 
         let raw_bass = Self::band_energy(&mags, bin_hz, 20.0, 250.0);

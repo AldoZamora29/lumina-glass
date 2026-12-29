@@ -35,14 +35,7 @@ impl Default for VirtualDesktopStateDto {
 }
 
 pub fn parse_virtual_desktop_guids(bytes: &[u8]) -> Vec<[u8; 16]> {
-    bytes
-        .chunks_exact(16)
-        .map(|chunk| {
-            let mut guid = [0u8; 16];
-            guid.copy_from_slice(chunk);
-            guid
-        })
-        .collect()
+    bytes.as_chunks::<16>().0.to_vec()
 }
 
 /// Formats a little-endian Windows binary GUID into `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
@@ -182,7 +175,9 @@ fn read_desktop_name(guid_braced: &str) -> String {
         .is_ok()
         {
             let u16s: Vec<u16> = buf
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());

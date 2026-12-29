@@ -639,7 +639,7 @@ fn read_reg_sz(hkey: HKEY, value_name: &str) -> Option<String> {
         }
         let u16_len = (byte_len as usize) / 2;
         let mut wide = Vec::with_capacity(u16_len);
-        for chunk in raw[..u16_len * 2].chunks_exact(2) {
+        for chunk in raw[..u16_len * 2].as_chunks::<2>().0 {
             wide.push(u16::from_le_bytes([chunk[0], chunk[1]]));
         }
         let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());

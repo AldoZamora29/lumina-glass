@@ -402,7 +402,7 @@ fn gdi_capture_region(
 
         let mut luma_sum = 0.0f64;
         let mut luma_count = 0u64;
-        for px in payload[FRAME_HEADER_LEN..].chunks_exact(4).step_by(16) {
+        for px in payload[FRAME_HEADER_LEN..].as_chunks::<4>().0.iter().step_by(16) {
             let b = px[0] as f64;
             let g = px[1] as f64;
             let r = px[2] as f64;
