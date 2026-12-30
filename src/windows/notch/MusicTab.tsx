@@ -36,6 +36,7 @@ export interface MediaState {
   artist: string;
   album: string;
   sourceApp: string;
+  sourceAumid?: string;
   isPlaying: boolean;
   positionSec: number;
   durationSec: number;
@@ -285,11 +286,32 @@ export function MusicTab({
   };
 
   const renderArtwork = (sizeClass: "lg" | "sm", iconSize: number) => (
-    <div
+    <button
+      type="button"
       key={trackSwapSeq > 0 ? `art-${trackSwapSeq}` : "art"}
       className={`music-art-frame ${sizeClass} ${media.isPlaying ? "playing" : ""} ${
         trackSwapSeq > 0 ? "pop" : ""
-      }`}
+      } ${media.hasSession ? "clickable" : ""}`}
+      disabled={!media.hasSession}
+      title={
+        media.hasSession
+          ? media.sourceApp
+            ? t("media.openAppTooltip", { app: media.sourceApp })
+            : t("media.openPlayerTooltip")
+          : undefined
+      }
+      aria-label={
+        media.hasSession
+          ? media.sourceApp
+            ? t("media.openAppTooltip", { app: media.sourceApp })
+            : t("media.openPlayerTooltip")
+          : undefined
+      }
+      onClick={(e) => {
+        if (!media.hasSession) return;
+        e.stopPropagation();
+        void invoke("open_media_source_app").catch(() => {});
+      }}
     >
       {prevThumb && <img src={prevThumb} alt="" draggable={false} />}
       {validThumb ? (
@@ -304,7 +326,7 @@ export function MusicTab({
       ) : (
         !prevThumb && <Music2 size={iconSize} color="rgba(255,255,255,0.55)" />
       )}
-    </div>
+    </button>
   );
 
   const fftStrip = (

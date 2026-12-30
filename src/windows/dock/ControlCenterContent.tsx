@@ -749,8 +749,39 @@ export function ControlCenterContent({
               gap: 8,
             }}
           >
-            <div
+            <button
+              type="button"
+              disabled={!media.hasSession}
+              aria-label={
+                media.hasSession
+                  ? media.sourceApp && !/screensketch/i.test(media.sourceApp)
+                    ? t("cc.openPlayerNamed", { app: media.sourceApp })
+                    : t("cc.openPlayer")
+                  : undefined
+              }
+              title={
+                media.hasSession
+                  ? media.sourceApp && !/screensketch/i.test(media.sourceApp)
+                    ? t("cc.openPlayerNamed", { app: media.sourceApp })
+                    : t("cc.openPlayer")
+                  : undefined
+              }
+              onClick={(e) => {
+                if (!media.hasSession) return;
+                e.stopPropagation();
+                void invoke("open_media_source_app").catch(() => {});
+              }}
+              onMouseEnter={(e) => {
+                if (media.hasSession) {
+                  e.currentTarget.style.transform = "scale(1.07)";
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = "scale(1)";
+              }}
               style={{
+                appearance: "none",
+                padding: 0,
                 width: 34,
                 height: 34,
                 borderRadius: 10,
@@ -761,6 +792,8 @@ export function ControlCenterContent({
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
+                cursor: media.hasSession ? "pointer" : "default",
+                transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
             >
               {validThumb ? (
@@ -774,7 +807,7 @@ export function ControlCenterContent({
               ) : (
                 <Music2 size={16} color="rgba(255,255,255,0.85)" />
               )}
-            </div>
+            </button>
             <div style={{ minWidth: 0, flex: 1 }}>
               {(() => {
                 const cleanSource =

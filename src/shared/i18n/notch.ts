@@ -44,6 +44,8 @@ const es = {
     "media.thisPlayer": "Este reproductor",
     "media.seekTooltip": "Clic o arrastra para mover la posición",
     "media.seekAria": "Posición de reproducción",
+    "media.openPlayerTooltip": "Abrir reproductor",
+    "media.openAppTooltip": "Abrir {app}",
 
     // Control tab
     "control.muteToggle": "Alternar silencio ({label})",
@@ -344,6 +346,8 @@ const en: Record<NotchI18nKey, string> = {
     "media.thisPlayer": "This player",
     "media.seekTooltip": "Click or drag to seek",
     "media.seekAria": "Playback position",
+    "media.openPlayerTooltip": "Open player",
+    "media.openAppTooltip": "Open {app}",
 
     // Control tab
     "control.muteToggle": "Toggle mute ({label})",

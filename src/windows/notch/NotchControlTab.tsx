@@ -1347,8 +1347,31 @@ export function NotchControlTab({
               transition: "gap 260ms var(--ease-spring)",
             }}
           >
-            <div
+            <button
+              type="button"
+              disabled={!media.hasSession}
+              aria-label={
+                media.hasSession
+                  ? media.sourceApp
+                    ? t("media.openAppTooltip", { app: media.sourceApp })
+                    : t("media.openPlayerTooltip")
+                  : undefined
+              }
+              title={
+                media.hasSession
+                  ? media.sourceApp
+                    ? t("media.openAppTooltip", { app: media.sourceApp })
+                    : t("media.openPlayerTooltip")
+                  : undefined
+              }
+              onClick={(e) => {
+                if (!media.hasSession) return;
+                e.stopPropagation();
+                void invoke("open_media_source_app").catch(() => {});
+              }}
               style={{
+                appearance: "none",
+                padding: 0,
                 position: "relative",
                 width: showTimeline ? 32 : 54,
                 height: showTimeline ? 32 : 54,
@@ -1360,12 +1383,21 @@ export function NotchControlTab({
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
+                cursor: media.hasSession ? "pointer" : "default",
                 transform: isMediaPlaying ? "scale(1.03)" : "scale(0.98)",
                 boxShadow: isMediaPlaying
                   ? "0 8px 20px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255,255,255,0.16)"
                   : "0 4px 12px rgba(0, 0, 0, 0.24)",
                 transition:
                   "width 280ms var(--ease-spring), height 280ms var(--ease-spring), border-radius 240ms ease, transform 260ms var(--ease-spring), box-shadow 260ms ease",
+              }}
+              onMouseEnter={(e) => {
+                if (media.hasSession) {
+                  e.currentTarget.style.transform = "scale(1.07)";
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = isMediaPlaying ? "scale(1.03)" : "scale(0.98)";
               }}
             >
               {prevThumb && (
@@ -1407,7 +1439,7 @@ export function NotchControlTab({
                   />
                 )
               )}
-            </div>
+            </button>
             <div
               key={trackSwapSeq}
               className={trackSwapSeq > 0 ? "media-track-swap" : undefined}

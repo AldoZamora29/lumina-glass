@@ -996,7 +996,7 @@ pub(crate) fn filter_and_prune_dismissed(
         .collect()
 }
 
-fn bring_window_to_foreground(hwnd_raw: isize) {
+pub(crate) fn bring_window_to_foreground(hwnd_raw: isize) {
     let hwnd = HWND(hwnd_raw as *mut c_void);
     unsafe {
         if IsIconic(hwnd).as_bool() {

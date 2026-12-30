@@ -1268,6 +1268,7 @@ pub fn run() {
             commands::system_cmds::media_next,
             commands::system_cmds::media_prev,
             commands::system_cmds::media_seek,
+            commands::system_cmds::open_media_source_app,
             commands::system_cmds::get_system_metrics,
             commands::system_cmds::get_clipboard_history,
             commands::system_cmds::clipboard_restore,

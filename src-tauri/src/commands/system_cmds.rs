@@ -611,6 +611,26 @@ pub fn media_seek(position_sec: f64, state: State<AppState>) -> Result<MediaStat
 }
 
 #[tauri::command]
+pub async fn open_media_source_app(state: State<'_, AppState>) -> Result<(), String> {
+    let media = state.media.get_state();
+    if !media.has_session {
+        return Ok(());
+    }
+    let dock = Arc::clone(&state.dock);
+    tauri::async_runtime::spawn_blocking(move || {
+        let apps = dock.get_installed_apps(false);
+        crate::system::media_open::open_media_source_app(
+            &media.source_aumid,
+            &media.source_app,
+            &media.title,
+            &apps,
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to join open_media_source_app task: {e}"))?
+}
+
+#[tauri::command]
 pub fn get_system_metrics(state: State<AppState>) -> SystemMetrics {
     state.metrics.get_latest()
 }

@@ -864,8 +864,39 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
         {/* MUSIC WIDGET */}
         {kind === "music" && (
           <div style={{ flex: 1, display: "flex", alignItems: "center", gap: 12, minWidth: 0 }}>
-            <div
+            <button
+              type="button"
+              disabled={!media.hasSession}
+              aria-label={
+                media.hasSession
+                  ? media.sourceApp
+                    ? t("cc.openPlayerNamed", { app: media.sourceApp })
+                    : t("cc.openPlayer")
+                  : undefined
+              }
+              title={
+                media.hasSession
+                  ? media.sourceApp
+                    ? t("cc.openPlayerNamed", { app: media.sourceApp })
+                    : t("cc.openPlayer")
+                  : undefined
+              }
+              onClick={(e) => {
+                if (!media.hasSession) return;
+                e.stopPropagation();
+                void invoke("open_media_source_app").catch(() => {});
+              }}
+              onMouseEnter={(e) => {
+                if (media.hasSession) {
+                  e.currentTarget.style.transform = "scale(1.05)";
+                }
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = "scale(1)";
+              }}
               style={{
+                appearance: "none",
+                padding: 0,
                 position: "relative",
                 width: Math.round(64 * scaleFactor),
                 height: Math.round(64 * scaleFactor),
@@ -877,6 +908,8 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
+                cursor: media.hasSession ? "pointer" : "default",
+                transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
             >
               {prevThumb && (
@@ -912,7 +945,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
               ) : (
                 !prevThumb && <Music2 size={24} opacity={0.55} />
               )}
-            </div>
+            </button>
             <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
               <div
                 style={{

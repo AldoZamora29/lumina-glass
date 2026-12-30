@@ -35,6 +35,8 @@ pub struct MediaState {
     pub artist: String,
     pub album: String,
     pub source_app: String,
+    #[serde(default)]
+    pub source_aumid: String,
     pub is_playing: bool,
     pub position_sec: f64,
     pub duration_sec: f64,
@@ -54,6 +56,7 @@ impl Default for MediaState {
             artist: String::new(),
             album: String::new(),
             source_app: String::new(),
+            source_aumid: String::new(),
             is_playing: false,
             position_sec: 0.0,
             duration_sec: 0.0,
@@ -771,6 +774,7 @@ fn read_session_state_from_session(
     );
     let can_seek = controls_seek && duration_sec > 1.0;
 
+    let source_aumid = raw_aumid.clone();
     let cache_key = (raw_aumid, title.clone(), artist.clone(), album.clone());
     let thumbnail_data_url = resolve_thumbnail(
         thumb_cache,
@@ -786,6 +790,7 @@ fn read_session_state_from_session(
         artist,
         album,
         source_app,
+        source_aumid,
         is_playing,
         position_sec,
         duration_sec,
@@ -820,6 +825,7 @@ fn states_meaningfully_different(a: &MediaState, b: &MediaState) -> bool {
         || a.artist != b.artist
         || a.album != b.album
         || a.source_app != b.source_app
+        || a.source_aumid != b.source_aumid
         || a.can_seek != b.can_seek
         || a.thumbnail_data_url != b.thumbnail_data_url
         || a.seek_rejected != b.seek_rejected
