@@ -118,18 +118,38 @@ export function MusicTab({
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsError, setLyricsError] = useState(false);
   const lastFetchedKeyRef = useRef<string>("");
+  const lastBaseTrackRef = useRef<string>("");
+  const lyricsRef = useRef<SyncedLyricsDto | null>(null);
+  lyricsRef.current = lyrics;
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   useEffect(() => {
     setLyricsOpen(showLyrics !== false);
   }, [showLyrics]);
 
-  const lyricsQueryKey =
+  const trackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}|${trackSwapSeq}`;
+
+  useEffect(() => {
+    setScrubPos(null);
+  }, [trackResetKey]);
+
+  const baseLyricsTrackKey =
     media.hasSession && media.title.trim()
-      ? `${media.title.trim()}|${media.artist.trim()}|${media.album.trim()}|${Math.round(
-          media.durationSec || 0
-        )}`
+      ? `${media.title.trim()}|${media.artist.trim()}|${media.album.trim()}`
       : "";
+  const durBucket = media.durationSec > 1 ? Math.round(media.durationSec / 3) * 3 : 0;
+  const lyricsQueryKey = baseLyricsTrackKey ? `${baseLyricsTrackKey}|${durBucket}` : "";
+
+  // Immediately clear old-track lyrics whenever the base track changes (no stale flash during debounce).
+  useEffect(() => {
+    if (lastBaseTrackRef.current === baseLyricsTrackKey) return;
+    lastBaseTrackRef.current = baseLyricsTrackKey;
+    lastFetchedKeyRef.current = "";
+    lyricsRef.current = null;
+    setLyrics(null);
+    setLyricsError(false);
+    setLyricsLoading(Boolean(baseLyricsTrackKey));
+  }, [baseLyricsTrackKey]);
 
   // Always queries in "auto" mode: backend seamlessly falls back LRCLIB -> NetEase -> Kugou -> Kuwo -> Lyrics.ovh
   // Debounce briefly when durationSec <= 0 so a fresh duration update avoids a redundant lookup.
@@ -137,11 +157,14 @@ export function MusicTab({
     if (!lyricsOpen || !lyricsQueryKey) return;
     if (lastFetchedKeyRef.current === lyricsQueryKey) return;
     let cancelled = false;
+    const isBackgroundRefetch = Boolean(lyricsRef.current?.synced);
     const delayMs = media.durationSec > 0 ? 0 : 350;
     const tid = window.setTimeout(() => {
       if (cancelled) return;
-      setLyricsLoading(true);
-      setLyricsError(false);
+      if (!isBackgroundRefetch) {
+        setLyricsLoading(true);
+        setLyricsError(false);
+      }
       invoke<SyncedLyricsDto>("get_synced_lyrics", {
         title: media.title,
         artist: media.artist,
@@ -152,16 +175,20 @@ export function MusicTab({
         .then((res) => {
           if (cancelled) return;
           lastFetchedKeyRef.current = lyricsQueryKey;
-          setLyrics(res ?? null);
+          if (!isBackgroundRefetch || res?.synced) {
+            setLyrics(res ?? null);
+          }
         })
         .catch(() => {
           if (cancelled) return;
-          lastFetchedKeyRef.current = "";
-          setLyrics(null);
-          setLyricsError(true);
+          if (!isBackgroundRefetch) {
+            lastFetchedKeyRef.current = "";
+            setLyrics(null);
+            setLyricsError(true);
+          }
         })
         .finally(() => {
-          if (!cancelled) setLyricsLoading(false);
+          if (!cancelled && !isBackgroundRefetch) setLyricsLoading(false);
         });
     }, delayMs);
     return () => {
@@ -169,15 +196,6 @@ export function MusicTab({
       window.clearTimeout(tid);
     };
   }, [lyricsOpen, lyricsQueryKey, media.title, media.artist, media.album, media.durationSec]);
-
-  useEffect(() => {
-    if (!lyricsQueryKey) {
-      lastFetchedKeyRef.current = "";
-      setLyrics(null);
-      setLyricsError(false);
-      setLyricsLoading(false);
-    }
-  }, [lyricsQueryKey]);
 
   const validThumb =
     media.thumbnailDataUrl && brokenThumbUrl !== media.thumbnailDataUrl
@@ -274,11 +292,6 @@ export function MusicTab({
   }
 
   const duration = Math.max(0, media.durationSec);
-  const trackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}|${trackSwapSeq}`;
-
-  useEffect(() => {
-    setScrubPos(null);
-  }, [trackResetKey]);
 
   const renderArtwork = (sizeClass: "lg" | "sm", iconSize: number) => (
     <button
@@ -404,7 +417,7 @@ export function MusicTab({
         blurPx={36}
         saturate={1.55}
         brightness={0.76}
-        insetPx={-34}
+        insetPx={-44}
         driftClassName="music-ambient-drift-wrap"
         zIndex={0}
       />
@@ -484,6 +497,7 @@ export function MusicTab({
                 onSeek(sec);
               }}
               onUnsupportedSeek={onUnsupportedSeek}
+              onScrubPreview={setScrubPos}
               onScrubbingChange={(scrubbing) => {
                 if (!scrubbing) setScrubPos(null);
                 onScrubbingChange?.(scrubbing);

@@ -22,17 +22,20 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
-    GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowLongW, ShowWindow, ShowWindowAsync, GWL_EXSTYLE,
-    STYLESTRUCT, SWP_NOMOVE, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS, WM_NCDESTROY,
-    WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, BringWindowToTop, FindWindowExW, FindWindowW, GetClassNameW,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS,
+    WM_NCDESTROY, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 pub const WEBVIEW2_BROWSER_ARGS: &str = "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size";
@@ -613,6 +616,7 @@ pub fn set_window_allow_focus(window: &WebviewWindow, allow: bool) {
         {
             guard.allow_focus.store(allow, Ordering::Release);
         }
+        let _ = window.set_focusable(allow);
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -620,6 +624,15 @@ pub fn set_window_allow_focus(window: &WebviewWindow, allow: bool) {
             if desired != ex_style {
                 SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
             }
+            let _ = SetWindowPos(
+                hwnd,
+                HWND::default(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 }
@@ -647,15 +660,21 @@ pub fn focus_overlay_window(window: &WebviewWindow) -> Option<isize> {
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
             let fg = GetForegroundWindow();
-            let prev_fg = if !fg.0.is_null() && fg != hwnd && !is_shell_transient_window(fg) {
+            let mut fg_pid = 0u32;
+            let fg_thread = if !fg.0.is_null() {
+                GetWindowThreadProcessId(fg, Some(&mut fg_pid))
+            } else {
+                0
+            };
+            let current_pid = GetCurrentProcessId();
+            let prev_fg = if !fg.0.is_null()
+                && fg != hwnd
+                && fg_pid != current_pid
+                && !is_shell_transient_window(fg)
+            {
                 Some(fg.0 as isize)
             } else {
                 None
-            };
-            let fg_thread = if !fg.0.is_null() {
-                GetWindowThreadProcessId(fg, None)
-            } else {
-                0
             };
             let target_thread = {
                 let t = GetWindowThreadProcessId(hwnd, None);
@@ -668,8 +687,10 @@ pub fn focus_overlay_window(window: &WebviewWindow) -> Option<isize> {
             let attached = fg_thread != 0
                 && fg_thread != target_thread
                 && AttachThreadInput(target_thread, fg_thread, true).as_bool();
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(hwnd);
             if attached {
                 let _ = AttachThreadInput(target_thread, fg_thread, false);
             }
@@ -1551,7 +1572,11 @@ pub fn reposition_all_overlays(
         let compact_h = (46.0 * scale).round() as i32;
         let compact_x = x + (phys_w - compact_w) / 2;
         let compact_y = y + (4.0 * scale).round() as i32;
-        notch_rect = (compact_x, compact_y, compact_w, compact_h);
+        if !reload_dxgi && snap.notch_hit_rect.3 > compact_h {
+            notch_rect = snap.notch_hit_rect;
+        } else {
+            notch_rect = (compact_x, compact_y, compact_w, compact_h);
+        }
         let notch_active = settings.notch_enabled && !snap.fullscreen_active;
         backdrop.set_region("notch", x, y, phys_w as u32, phys_h as u32, notch_active);
     }
@@ -1590,6 +1615,7 @@ pub fn reposition_all_overlays(
 
     interaction.update_layout_rects(mon, notch_rect, hud_rect);
     let _ = app.emit("dock:reposition", ());
+    let _ = app.emit("notch:reposition", ());
     if reload_dxgi {
         backdrop.request_reload();
     }

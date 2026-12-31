@@ -16,10 +16,12 @@ export interface MediaScrubberProps {
   seekHint?: string | null;
   compact?: boolean;
   accentOnHover?: boolean;
+  interactive?: boolean;
   labels: MediaScrubberLabels;
   onSeek: (sec: number) => void;
   onUnsupportedSeek?: () => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
+  onScrubPreview?: (sec: number | null) => void;
 }
 
 function formatDuration(sec: number): string {
@@ -38,23 +40,35 @@ export function MediaScrubber({
   seekHint,
   compact = false,
   accentOnHover = true,
+  interactive = true,
   labels,
   onSeek,
   onUnsupportedSeek,
   onScrubbingChange,
+  onScrubPreview,
 }: MediaScrubberProps) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const [dragPct, setDragPct] = useState<number | null>(null);
   const [hovered, setHovered] = useState(false);
   const onScrubbingChangeRef = useRef(onScrubbingChange);
   onScrubbingChangeRef.current = onScrubbingChange;
+  const onScrubPreviewRef = useRef(onScrubPreview);
+  onScrubPreviewRef.current = onScrubPreview;
 
   // Immediately clear any in-progress scrub when the active track changes
   useEffect(() => {
     if (draggingRef.current) {
+      const el = barRef.current;
+      const pointerId = activePointerIdRef.current;
+      if (el && pointerId !== null && el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture(pointerId);
+      }
       draggingRef.current = false;
+      activePointerIdRef.current = null;
       onScrubbingChangeRef.current?.(false);
+      onScrubPreviewRef.current?.(null);
     }
     setDragPct(null);
   }, [trackResetKey]);
@@ -62,8 +76,15 @@ export function MediaScrubber({
   useEffect(() => {
     return () => {
       if (draggingRef.current) {
+        const el = barRef.current;
+        const pointerId = activePointerIdRef.current;
+        if (el && pointerId !== null && el.hasPointerCapture(pointerId)) {
+          el.releasePointerCapture(pointerId);
+        }
         draggingRef.current = false;
+        activePointerIdRef.current = null;
         onScrubbingChangeRef.current?.(false);
+        onScrubPreviewRef.current?.(null);
       }
     };
   }, []);
@@ -97,7 +118,7 @@ export function MediaScrubber({
       <div
         ref={barRef}
         role="slider"
-        tabIndex={hasSession && duration > 0 ? 0 : -1}
+        tabIndex={interactive && hasSession && duration > 0 ? 0 : -1}
         aria-label={labels.seekAria}
         aria-valuemin={0}
         aria-valuemax={Math.round(duration)}
@@ -106,7 +127,7 @@ export function MediaScrubber({
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onKeyDown={(e) => {
-          if (!hasSession || duration <= 0) return;
+          if (!interactive || !hasSession || duration <= 0) return;
           if (!canSeek) {
             if (
               e.key === "ArrowLeft" ||
@@ -141,38 +162,61 @@ export function MediaScrubber({
             : labels.seekUnsupported
         }
         onPointerDown={(e) => {
-          if (!hasSession || duration <= 0) return;
-          e.stopPropagation();
+          if (e.button !== 0 || !interactive) return;
+          if (!hasSession) return;
           if (!canSeek) {
+            e.stopPropagation();
             onUnsupportedSeek?.();
             return;
           }
+          if (duration <= 0) return;
+          e.stopPropagation();
           e.currentTarget.setPointerCapture(e.pointerId);
+          activePointerIdRef.current = e.pointerId;
           const pct = pctFromClientX(e.clientX);
           draggingRef.current = true;
           setDragPct(pct);
           onScrubbingChange?.(true);
+          onScrubPreview?.(pct * duration);
         }}
         onPointerMove={(e) => {
           if (!draggingRef.current) return;
+          if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+            return;
+          }
           e.stopPropagation();
-          setDragPct(pctFromClientX(e.clientX));
+          const pct = pctFromClientX(e.clientX);
+          setDragPct(pct);
+          onScrubPreview?.(pct * duration);
         }}
         onPointerUp={(e) => {
           if (!draggingRef.current) return;
+          if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+            return;
+          }
           e.stopPropagation();
           if (e.currentTarget.hasPointerCapture(e.pointerId)) {
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
           const pct = pctFromClientX(e.clientX);
+          activePointerIdRef.current = null;
           draggingRef.current = false;
+          onScrubPreview?.(null);
           setDragPct(null);
           onScrubbingChange?.(false);
           onSeek(pct * duration);
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(e) => {
           if (!draggingRef.current) return;
+          if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) {
+            return;
+          }
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+          activePointerIdRef.current = null;
           draggingRef.current = false;
+          onScrubPreview?.(null);
           setDragPct(null);
           onScrubbingChange?.(false);
         }}
@@ -222,7 +266,7 @@ export function MediaScrubber({
                   : "width 140ms linear, background 150ms ease, box-shadow 180ms ease",
             }}
           />
-          {hasSession && canSeek && (
+          {hasSession && canSeek && duration > 0 && (
             <div
               style={{
                 position: "absolute",

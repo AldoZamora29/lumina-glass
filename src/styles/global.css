@@ -2691,18 +2691,16 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
 
 @keyframes mediaAmbientBreathe {
   0%, 100% {
-    transform: scale(1.02) translateZ(0);
-    filter: blur(22px) saturate(1.35) brightness(0.95);
+    transform: scale(1.03) translateZ(0);
   }
   50% {
     transform: scale(1.1) translateZ(0);
-    filter: blur(26px) saturate(1.55) brightness(1.06);
   }
 }
 
 .media-ambient-breathe {
   animation: mediaAmbientBreathe 6s ease-in-out infinite;
-  will-change: transform, filter;
+  will-change: transform;
 }
 
 @keyframes mediaIdleFloat {

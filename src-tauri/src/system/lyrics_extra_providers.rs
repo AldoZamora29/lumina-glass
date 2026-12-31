@@ -1,6 +1,6 @@
 use crate::system::lyrics::{decode_html_entities, parse_lrc, url_encode, LyricLineDto, SyncedLyricsDto};
 use crate::system::lyrics_providers::{
-    clean_track_metadata, is_credit_line, norm_ascii_words, winhttp_get_https_with_headers,
+    clean_track_metadata, is_credit_line, norm_ascii_words, winhttp_get_https_with_timeout,
 };
 
 fn base64_val(b: u8) -> Option<u8> {
@@ -76,18 +76,21 @@ fn score_candidate(
     target_title: &str,
     target_artist: &str,
     duration_sec: f64,
-) -> i32 {
+) -> (i32, bool) {
     let t_norm = norm_ascii_words(target_title);
     let a_norm = norm_ascii_words(target_artist);
     let ct = norm_ascii_words(cand_title);
     let ca = norm_ascii_words(cand_artist);
 
     let mut score = 0i32;
+    let mut title_matched = t_norm.is_empty();
     if !t_norm.is_empty() {
         if ct == t_norm {
             score += 65;
+            title_matched = true;
         } else if !ct.is_empty() && (ct.contains(&t_norm) || t_norm.contains(&ct)) {
             score += 30;
+            title_matched = true;
         }
     }
     if !a_norm.is_empty() {
@@ -116,7 +119,7 @@ fn score_candidate(
             }
         }
     }
-    score
+    (score, title_matched)
 }
 
 pub fn pick_best_kugou_candidate(
@@ -150,14 +153,18 @@ pub fn pick_best_kugou_candidate(
             .get("duration")
             .and_then(|v| v.as_f64())
             .map(|ms| ms / 1000.0);
-        let score = score_candidate(song, singer, dur_sec, title, artist, duration_sec);
+        let (score, title_matched) =
+            score_candidate(song, singer, dur_sec, title, artist, duration_sec);
+        if !title_matched || score < 35 {
+            continue;
+        }
         match &best {
             Some((bs, _, _)) if score <= *bs => {}
             _ => best = Some((score, id, accesskey.to_string())),
         }
     }
 
-    best.and_then(|(score, id, key)| (score >= 15).then_some((id, key)))
+    best.map(|(_, id, key)| (id, key))
 }
 
 pub fn parse_kugou_download_response(
@@ -228,7 +235,7 @@ pub fn fetch_kugou(
             search_path.push_str(&format!("&duration={dur_ms}"));
         }
         let Some(search_body) =
-            winhttp_get_https_with_headers("krcs.kugou.com", &search_path, &headers)
+            winhttp_get_https_with_timeout("krcs.kugou.com", &search_path, &headers, 3200)
         else {
             continue;
         };
@@ -243,7 +250,7 @@ pub fn fetch_kugou(
             url_encode(&accesskey)
         );
         if let Some(dl_body) =
-            winhttp_get_https_with_headers("krcs.kugou.com", &dl_path, &headers)
+            winhttp_get_https_with_timeout("krcs.kugou.com", &dl_path, &headers, 3200)
         {
             if let Some(parsed) =
                 parse_kugou_download_response(&dl_body, &clean_t, &clean_a, track_key)
@@ -288,14 +295,18 @@ pub fn pick_best_kuwo_rid(
             v.as_f64()
                 .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
         });
-        let score = score_candidate(name, art, dur_sec, title, artist, duration_sec);
+        let (score, title_matched) =
+            score_candidate(name, art, dur_sec, title, artist, duration_sec);
+        if !title_matched || score < 35 {
+            continue;
+        }
         match &best {
             Some((bs, _)) if score <= *bs => {}
             _ => best = Some((score, rid)),
         }
     }
 
-    best.and_then(|(score, rid)| (score >= 15).then_some(rid))
+    best.map(|(_, rid)| rid)
 }
 
 pub fn parse_kuwo_lyric_response(
@@ -377,10 +388,11 @@ pub fn fetch_kuwo(
         "/search/searchMusicBykeyWord?vipver=1&client=kt&ft=music&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1&show_copyright_off=1&pn=0&rn=5&all={}",
         url_encode(&query_text)
     );
-    let search_body = winhttp_get_https_with_headers("www.kuwo.cn", &search_path, &headers)?;
+    let search_body =
+        winhttp_get_https_with_timeout("www.kuwo.cn", &search_path, &headers, 3200)?;
     let rid = pick_best_kuwo_rid(&search_body, &clean_t, &clean_a, duration_sec)?;
     let lyric_path = format!("/openapi/v1/www/lyric/getlyric?musicId={}", url_encode(&rid));
-    let lyric_body = winhttp_get_https_with_headers("kuwo.cn", &lyric_path, &headers)?;
+    let lyric_body = winhttp_get_https_with_timeout("kuwo.cn", &lyric_path, &headers, 3200)?;
     parse_kuwo_lyric_response(&lyric_body, &clean_t, &clean_a, track_key)
 }
 
@@ -457,5 +469,24 @@ mod tests {
         assert!(parsed.synced);
         assert_eq!(parsed.lines.len(), 2);
         assert!((parsed.lines[0].time_sec - 13.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_duration_only_title_mismatches() {
+        let kugou_search = r#"{"candidates":[
+            {"id":"1","accesskey":"k1","song":"Wrong Song","singer":"The Weeknd","duration":200000}
+        ]}"#;
+        assert_eq!(
+            pick_best_kugou_candidate(kugou_search, "Blinding Lights", "The Weeknd", 200.0),
+            None
+        );
+
+        let kuwo_search = r#"{"abslist":[
+            {"MUSICRID":"MUSIC_1","SONGNAME":"Wrong Song","ARTIST":"The Weeknd","DURATION":"200"}
+        ]}"#;
+        assert_eq!(
+            pick_best_kuwo_rid(kuwo_search, "Blinding Lights", "The Weeknd", 200.0),
+            None
+        );
     }
 }

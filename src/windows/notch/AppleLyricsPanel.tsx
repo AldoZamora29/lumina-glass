@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
 import type { LyricLineDto, MediaState, SyncedLyricsDto } from "./MusicTab";
@@ -41,9 +41,14 @@ export function computeAppleLyricsLineState(
   const start = lines[activeIdx].timeSec;
   const next = activeIdx + 1 < lines.length ? lines[activeIdx + 1].timeSec : start + 4.0;
   const span = Math.max(0.6, next - start);
-  const rawProgress = (pos - start) / Math.min(span, 7.5);
+  const vocalDur = Math.min(span, 7.5);
+  const rawProgress = (pos - start) / vocalDur;
   const lineProgress = Math.max(0, Math.min(1, rawProgress));
-  const interlude = activeIdx + 1 < lines.length && span >= 5.5 && pos - start >= 3.8;
+  const interlude =
+    activeIdx + 1 < lines.length &&
+    span >= 7.0 &&
+    pos - start >= Math.min(span * 0.72, 6.2) &&
+    next - pos >= 2.0;
 
   return { activeIdx, lineProgress, interlude };
 }
@@ -171,8 +176,11 @@ export function AppleLyricsPanel({
   useEffect(() => {
     lineRefs.current = [];
     wordRefs.current = [];
-    scrollInitedRef.current = false;
+    scrollPosRef.current = 0;
     scrollVelRef.current = 0;
+    scrollInitedRef.current = false;
+    userScrollUntilRef.current = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
     syncOffsetRef.current = 0;
     setSyncOffsetSec(0);
     if (lyrics?.synced && lyrics.lines.length > 0) {
@@ -181,15 +189,56 @@ export function AppleLyricsPanel({
       const next = { activeIdx: st.activeIdx, interlude: st.interlude };
       displayStateRef.current = next;
       setDisplayState(next);
-      if (scrollRef.current) {
-        scrollPosRef.current = scrollRef.current.scrollTop;
-      }
     } else {
       const empty = { activeIdx: -1, interlude: false };
       displayStateRef.current = empty;
       setDisplayState(empty);
     }
   }, [lyrics]);
+
+  const paintActiveWords = useCallback((pos: number, st: AppleLyricsLineState) => {
+    const curLyrics = lyricsRef.current;
+    if (!curLyrics?.synced || st.activeIdx < 0 || st.activeIdx >= curLyrics.lines.length) return;
+    if (st.activeIdx !== displayStateRef.current.activeIdx) return;
+    const line = curLyrics.lines[st.activeIdx];
+    const progresses = computeWordProgresses(line, pos, st.lineProgress);
+    for (let i = 0; i < progresses.length; i++) {
+      const el = wordRefs.current[i];
+      if (!el) continue;
+      const p = progresses[i];
+      // Smooth active crest peaks mid-word for Apple Music vocal buoyancy
+      const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
+      const glow = p >= 1 ? 0.24 : 0.42 * crest;
+      const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
+      const [stopA, stopB] = computeWordGradientStops(p);
+      el.style.setProperty("--wp-a", `${stopA.toFixed(1)}%`);
+      el.style.setProperty("--wp-b", `${stopB.toFixed(1)}%`);
+      el.style.setProperty("--wglow", glow.toFixed(3));
+      el.style.setProperty("--wlift", lift.toFixed(3));
+    }
+  }, []);
+
+  // Immediately illuminate active line words on seeks or sync-offset changes even while paused
+  useLayoutEffect(() => {
+    const curLyrics = lyricsRef.current;
+    if (!curLyrics?.synced || curLyrics.lines.length === 0) return;
+    const basePos =
+      scrubPosRef.current !== null
+        ? scrubPosRef.current
+        : computeLivePosition(mediaRef.current, Date.now());
+    const pos = Math.max(0, basePos + syncOffsetRef.current);
+    const st = computeAppleLyricsLineState(curLyrics.lines, pos);
+    paintActiveWords(pos, st);
+  }, [
+    displayState.activeIdx,
+    lyrics,
+    media.anchorPositionSec,
+    media.anchorUpdatedUnixMs,
+    media.isPlaying,
+    scrubPos,
+    syncOffsetSec,
+    paintActiveWords,
+  ]);
 
   // 60fps rAF kinetic engine: per-word illumination + second-order spring scroll
   useEffect(() => {
@@ -219,31 +268,16 @@ export function AppleLyricsPanel({
         st.activeIdx !== displayStateRef.current.activeIdx ||
         st.interlude !== displayStateRef.current.interlude
       ) {
-        wordRefs.current = [];
+        if (st.activeIdx !== displayStateRef.current.activeIdx) {
+          wordRefs.current = [];
+        }
         const next = { activeIdx: st.activeIdx, interlude: st.interlude };
         displayStateRef.current = next;
         setDisplayState(next);
       }
 
       // Direct 60fps DOM update for per-word illumination & micro-lift on active line
-      if (st.activeIdx >= 0 && st.activeIdx < curLyrics.lines.length) {
-        const line = curLyrics.lines[st.activeIdx];
-        const progresses = computeWordProgresses(line, pos, st.lineProgress);
-        for (let i = 0; i < progresses.length; i++) {
-          const el = wordRefs.current[i];
-          if (!el) continue;
-          const p = progresses[i];
-          // Smooth active crest peaks mid-word for Apple Music vocal buoyancy
-          const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
-          const glow = p >= 1 ? 0.24 : 0.42 * crest;
-          const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
-          const [stopA, stopB] = computeWordGradientStops(p);
-          el.style.setProperty("--wp-a", `${stopA.toFixed(1)}%`);
-          el.style.setProperty("--wp-b", `${stopB.toFixed(1)}%`);
-          el.style.setProperty("--wglow", glow.toFixed(3));
-          el.style.setProperty("--wlift", lift.toFixed(3));
-        }
-      }
+      paintActiveWords(pos, st);
 
       // Second-order spring scroll for organic Apple Music inertia
       let scrolling = false;
@@ -304,6 +338,7 @@ export function AppleLyricsPanel({
     media.playbackRate,
     scrubPos,
     syncOffsetSec,
+    paintActiveWords,
   ]);
 
   const handleWheel = () => {

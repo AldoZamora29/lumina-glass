@@ -45,6 +45,21 @@ describe("computeAppleLyricsLineState", () => {
     expect(state.activeIdx).toBe(1);
     expect(state.interlude).toBe(true);
   });
+
+  it("does not show premature interlude dots during slow ballad lines", () => {
+    const balladLines = [
+      { timeSec: 10, text: "Holding on softly through the night" },
+      { timeSec: 16.5, text: "Next line arrives gently" },
+      { timeSec: 28.5, text: "After a real instrumental break" },
+    ];
+    const duringBallad = computeAppleLyricsLineState(balladLines, 13.8);
+    expect(duringBallad.activeIdx).toBe(0);
+    expect(duringBallad.interlude).toBe(false);
+
+    const duringBreak = computeAppleLyricsLineState(balladLines, 23.5);
+    expect(duringBreak.activeIdx).toBe(1);
+    expect(duringBreak.interlude).toBe(true);
+  });
 });
 
 describe("splitLineWords & computeWordProgresses", () => {

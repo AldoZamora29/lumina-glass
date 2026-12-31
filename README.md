@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.5.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.1-x64-setup.exe)
+[![Descargar v2.5.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.2-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,22 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.5.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.1-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.5.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.2-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.5.2
+
+- **Clima — Edición de ciudad estable sin cerrar el Notch:**
+  - Activación real del foco de teclado en Win32/WebView2 (`window.set_focusable`, `SWP_FRAMECHANGED`, `AllowSetForegroundWindow` y `Webview::set_focus()` en el hilo principal) evitando el falso blur que provocaba el colapso del Notch al hacer clic en la ciudad o al usar `Enter`/`Escape`.
+  - Gestión unificada de foco entre `NotchApp` y `NotchWeatherTab` (`data-notch-managed-edit="true"`), soporte `onMouseDown` en sugerencias y botones para no perder el foco antes del clic, y navegación por teclado (`ArrowUp` / `ArrowDown` / `Enter` / `Escape`).
+  - Preservación de la zona interactiva expandida (`notch_hit_rect`) al recalcular `rcWork`, emisión de `notch:reposition`, búsqueda con región (`"San Buenaventura, Coahuila"`), deduplicación de peticiones HTTP de clima y protección contra sobrescritura de ciudad manual al iniciar.
+- **Música — Tiempo restante y barra interactiva siempre disponibles:**
+  - Corrección del bloqueo en `media_timeline.rs` que suprimía `duration_sec` a `0.0` (`--:--` y `can_seek = false`) con reproductores Electron/Chromium como *BitChord* cuando `LastUpdatedTime` no se actualiza continuamente.
+  - Detección de timestamps obsoletos usando posición extrapolada real, prevención de envenenamiento de `stale_duration_sec`, ventana de supresión acotada, manejo correcto de cambios entre apps (`aumid`) y actualizaciones SMTC fuera de orden, y protección contra rebote (*snap-back*) al arrastrar/soltar la barra en `NotchApp` y `ControlCenterContent`.
+  - Corrección de orden de hooks en `MusicTab.tsx` (evita crash al alternar `hasSession`), previsualización de letras al arrastrar el scrubber (`onScrubPreview`), mejoras en caché/parsing/filtrado de letras (duración en cubetas, TTL en `not_found`, palabras líderes Enhanced LRC, corchetes post-timestamp, entidades latinas y umbrales mínimos contra falsos positivos) y eliminación de doble blur y saltos al pausar en `AmbientArtBackdrop`.
 
 ---
 

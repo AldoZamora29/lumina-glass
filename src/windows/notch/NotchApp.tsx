@@ -208,9 +208,9 @@ export function NotchApp() {
       ? compactMedia.thumbnailDataUrl
       : null;
   const trackKey = media.hasSession
-    ? `${media.sourceApp.trim().toLowerCase()}\u0000${media.title.trim()}\u0000${media.artist.trim()}`
+    ? `${(media.sourceAumid || media.sourceApp).trim().toLowerCase()}\u0000${media.title.trim()}\u0000${media.artist.trim()}`
     : "";
-  const sourceKey = media.hasSession ? media.sourceApp.trim().toLowerCase() : "";
+  const sourceKey = media.hasSession ? (media.sourceAumid || media.sourceApp).trim().toLowerCase() : "";
   const [trackSwapSeq, setTrackSwapSeq] = useState(0);
   const [trackSwapDir, setTrackSwapDir] = useState<1 | -1>(1);
   const [sourceSwapSeq, setSourceSwapSeq] = useState(0);
@@ -227,6 +227,9 @@ export function NotchApp() {
   const lastThumbRef = useRef<string | null>(null);
   const thumbFadeTimerRef = useRef<number | null>(null);
   const scrubbingRef = useRef(false);
+  const mediaScrubbingRef = useRef(false);
+  const pendingSeekRef = useRef<{ targetSec: number; untilMs: number } | null>(null);
+  const mediaEventSeqRef = useRef(0);
   const seekHintTimerRef = useRef<number | null>(null);
 
   // System metrics + rolling sparkline history
@@ -331,10 +334,17 @@ export function NotchApp() {
   const adaptiveTintTargetRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const editingInputRef = useRef(false);
   const notchKeyboardFocusedRef = useRef(false);
-  const setNotchKeyboardFocus = useCallback((active: boolean) => {
-    if (notchKeyboardFocusedRef.current === active) return;
+  const suppressWindowBlurUntilRef = useRef(0);
+  const pushNotchHitRectRef = useRef<(() => void) | null>(null);
+  const setNotchKeyboardFocus = useCallback((active: boolean): Promise<void> => {
+    suppressWindowBlurUntilRef.current = performance.now() + 450;
+    if (!active && !notchKeyboardFocusedRef.current) {
+      return Promise.resolve();
+    }
     notchKeyboardFocusedRef.current = active;
-    void invoke("set_notch_keyboard_focus", { active }).catch(() => {});
+    return invoke("set_notch_keyboard_focus", { active })
+      .then(() => {})
+      .catch(() => {});
   }, []);
   const audioBandsRef = useRef<number[]>(ZERO_BANDS_8);
   const lastBandsUiUpdateRef = useRef<number>(0);
@@ -423,7 +433,7 @@ export function NotchApp() {
   const collapseImmediately = useCallback(() => {
     clearCollapseTimer();
     editingInputRef.current = false;
-    setNotchKeyboardFocus(false);
+    void setNotchKeyboardFocus(false);
     isHoveredRef.current = false;
     setIsHovered(false);
     expandedRef.current = false;
@@ -702,23 +712,41 @@ export function NotchApp() {
       .catch(() => {});
   }, []);
 
-  // Immediately re-sync livePosition whenever track, anchor, or duration updates
-  useEffect(() => {
-    if (!scrubbingRef.current) {
-      setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
+  const applyLivePosition = useCallback((st: MediaState, nowMs: number) => {
+    if (mediaScrubbingRef.current) return;
+    const computed = computeLivePosition(st, nowMs);
+    const pending = pendingSeekRef.current;
+    if (pending) {
+      if (nowMs >= pending.untilMs || Math.abs(computed - pending.targetSec) <= 3.5) {
+        pendingSeekRef.current = null;
+        setLivePosition(computed);
+      }
+      return;
     }
-  }, [trackKey, media.anchorPositionSec, media.anchorUpdatedUnixMs, media.durationSec]);
+    setLivePosition(computed);
+  }, []);
+
+  // Immediately re-sync livePosition whenever track, anchor, duration, playback state or rate updates
+  useEffect(() => {
+    applyLivePosition(mediaRef.current, Date.now());
+  }, [
+    applyLivePosition,
+    trackKey,
+    media.anchorPositionSec,
+    media.anchorUpdatedUnixMs,
+    media.durationSec,
+    media.isPlaying,
+    media.playbackRate,
+  ]);
 
   // Smooth 200ms anchor-based extrapolation for live media timeline
   useEffect(() => {
     if (!media.hasSession || !media.isPlaying) return;
     const id = window.setInterval(() => {
-      if (!scrubbingRef.current) {
-        setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
-      }
+      applyLivePosition(mediaRef.current, Date.now());
     }, 200);
     return () => clearInterval(id);
-  }, [media.hasSession, media.isPlaying]);
+  }, [applyLivePosition, media.hasSession, media.isPlaying]);
 
   // Initial hydration + event listeners
   useEffect(() => {
@@ -771,12 +799,13 @@ export function NotchApp() {
       }
     });
     const hydrateMediaState = (st: MediaState) => {
+      mediaEventSeqRef.current += 1;
       if (!mediaHydratedRef.current) {
         mediaHydratedRef.current = true;
         prevTrackKeyRef.current = st.hasSession
-          ? `${st.sourceApp.trim().toLowerCase()}\u0000${st.title.trim()}\u0000${st.artist.trim()}`
+          ? `${(st.sourceAumid || st.sourceApp).trim().toLowerCase()}\u0000${st.title.trim()}\u0000${st.artist.trim()}`
           : "";
-        prevSourceKeyRef.current = st.hasSession ? st.sourceApp.trim().toLowerCase() : "";
+        prevSourceKeyRef.current = st.hasSession ? (st.sourceAumid || st.sourceApp).trim().toLowerCase() : "";
         prevMediaWakeRef.current = {
           sourceApp: st.sourceApp,
           title: st.title,
@@ -784,10 +813,26 @@ export function NotchApp() {
           isPlaying: st.isPlaying,
         };
       }
-      setMedia(st);
-      if (!scrubbingRef.current) {
-        setLivePosition(computeLivePosition(st, Date.now()));
+      const pending = pendingSeekRef.current;
+      const nowMs = Date.now();
+      if (pending && nowMs < pending.untilMs) {
+        const incomingPos = computeLivePosition(st, nowMs);
+        if (Math.abs(incomingPos - pending.targetSec) > 3.5 && !st.seekRejected) {
+          // Preserve optimistic seek anchor until player converges or timeout expires
+          mediaRef.current = {
+            ...st,
+            anchorPositionSec: pending.targetSec,
+            anchorUpdatedUnixMs: nowMs,
+            positionSec: pending.targetSec,
+          };
+          setMedia(st);
+          return;
+        }
+        pendingSeekRef.current = null;
       }
+      mediaRef.current = st;
+      setMedia(st);
+      applyLivePosition(st, nowMs);
     };
 
     const unlistenMedia = listen<MediaState>("media:changed", (ev) => {
@@ -895,6 +940,11 @@ export function NotchApp() {
       setSmartHidden(false);
       isHoveredRef.current = true;
       setIsHovered(true);
+    });
+    const unlistenNotchReposition = listen("notch:reposition", () => {
+      if (!cancelled) {
+        pushNotchHitRectRef.current?.();
+      }
     });
     const unlistenMediaSessions = listen<MediaSessionInfoDto[]>("media:sessions", (ev) => {
       if (!cancelled && Array.isArray(ev.payload)) {
@@ -1037,12 +1087,15 @@ export function NotchApp() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (e.defaultPrevented || editingInputRef.current) return;
         collapseImmediately();
       }
     };
     const onWindowBlur = () => {
+      if (performance.now() < suppressWindowBlurUntilRef.current) return;
       if (
         expandedRef.current &&
+        !isHoveredRef.current &&
         !scrubbingRef.current &&
         !editingInputRef.current &&
         !oleDragActiveRef.current
@@ -1072,6 +1125,7 @@ export function NotchApp() {
       unlistenTimer,
       unlistenNotifications,
       unlistenEdgeWake,
+      unlistenNotchReposition,
       unlistenMediaSessions,
       unlistenDragDrop,
     ];
@@ -1123,6 +1177,7 @@ export function NotchApp() {
     };
   }, [
     addPathsToShelf,
+    applyLivePosition,
     applyNotificationsState,
     applyTimerState,
     clearCollapseTimer,
@@ -1277,7 +1332,7 @@ export function NotchApp() {
   }, [media.sourceApp, media.title, media.artist, media.isPlaying]);
 
   // Inform Rust dynamic click-through hit rect whenever expanded, smart peek, banner, or compact pill changes
-  useEffect(() => {
+  const pushNotchHitRect = useCallback(() => {
     if (!expanded && smartHidden && !notifToast && !renderedToast && !activeLiveActivity && !renderedLive) {
       const peekW = isMacNotch ? 132 : 120;
       void invoke("set_notch_hit_rect", {
@@ -1289,7 +1344,7 @@ export function NotchApp() {
       }).catch(() => {});
       return;
     }
-    const target = expanded ? expandedTarget : compactDims;
+    const target = expanded ? expandedTarget : compactDimsRef.current;
     const hasLive = !expanded && Boolean(activeLiveActivity || renderedLive);
     const hasToast = !expanded && !hasLive && Boolean(notifToast || renderedToast);
     const liveCap = hasLive
@@ -1316,7 +1371,22 @@ export function NotchApp() {
       h: anchorTopEdge ? baseH + COMPACT_Y : baseH,
       smartHidden: false,
     }).catch(() => {});
-  }, [expanded, smartHidden, isMacNotch, settings.notchDisplayMode, expandedTarget, compactDims, notifToast, renderedToast, activeLiveActivity, renderedLive]);
+  }, [
+    expanded,
+    smartHidden,
+    isMacNotch,
+    settings.notchDisplayMode,
+    expandedTarget,
+    notifToast,
+    renderedToast,
+    activeLiveActivity,
+    renderedLive,
+  ]);
+  pushNotchHitRectRef.current = pushNotchHitRect;
+
+  useEffect(() => {
+    pushNotchHitRect();
+  }, [pushNotchHitRect, compactDims.w, compactDims.h, compactDims.f, expandedTarget.w, expandedTarget.h, expandedTarget.f]);
 
   // Wheel scroll switches tabs when Notch is expanded (respecting sliders and scrollable lists)
   useEffect(() => {
@@ -1934,6 +2004,7 @@ export function NotchApp() {
 
   const handleMediaAction = (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === "media_prev" || cmd === "media_next") {
+      pendingSeekRef.current = null;
       lastNavDirRef.current = cmd === "media_prev" ? -1 : 1;
       if (lastNavDirTimerRef.current !== null) {
         window.clearTimeout(lastNavDirTimerRef.current);
@@ -1943,17 +2014,51 @@ export function NotchApp() {
         lastNavDirRef.current = null;
       }, 1500);
     }
+    const seqAtCall = mediaEventSeqRef.current;
     invoke<MediaState>(cmd, args)
       .then((st) => {
-        setMedia(st);
-        setLivePosition(computeLivePosition(st, Date.now()));
+        if (!st) return;
         if (st.seekRejected) {
+          pendingSeekRef.current = null;
           showTemporarySeekHint(
             t("media.seekRejected", { source: st.sourceApp || t("media.thisPlayer") })
           );
         }
+        // Ignore stale IPC reply if a newer media:changed event already arrived
+        if (mediaEventSeqRef.current !== seqAtCall && !st.seekRejected) {
+          return;
+        }
+        const nowMs = Date.now();
+        const pending = pendingSeekRef.current;
+        if (pending && nowMs < pending.untilMs && !st.seekRejected) {
+          const respPos = computeLivePosition(st, nowMs);
+          if (Math.abs(respPos - pending.targetSec) > 3.5) {
+            return;
+          }
+          pendingSeekRef.current = null;
+        }
+        mediaRef.current = st;
+        setMedia(st);
+        applyLivePosition(st, nowMs);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cmd === "media_seek") {
+          pendingSeekRef.current = null;
+        }
+      });
+  };
+
+  const handleSeekMedia = (sec: number) => {
+    const nowMs = Date.now();
+    pendingSeekRef.current = { targetSec: sec, untilMs: nowMs + 950 };
+    mediaRef.current = {
+      ...mediaRef.current,
+      anchorPositionSec: sec,
+      anchorUpdatedUnixMs: nowMs,
+      positionSec: sec,
+    };
+    setLivePosition(sec);
+    handleMediaAction("media_seek", { positionSec: sec });
   };
 
   const selectPomoMode = (nextMode: PomodoroMode) => {
@@ -2116,27 +2221,39 @@ export function NotchApp() {
       onPointerDownCapture={(e) => {
         const target = e.target as HTMLElement | null;
         const inputEl = target?.closest("input, textarea") as HTMLElement | null;
-        if (inputEl) {
+        if (!inputEl) return;
+        // Managed edit forms (e.g. Weather city input) handle focus via onRequestKeyboardFocus
+        if (inputEl.closest('[data-notch-managed-edit="true"]')) {
           editingInputRef.current = true;
           clearCollapseTimer();
-          setNotchKeyboardFocus(true);
+          return;
+        }
+        editingInputRef.current = true;
+        clearCollapseTimer();
+        void setNotchKeyboardFocus(true).then(() => {
           window.requestAnimationFrame(() => {
             if (editingInputRef.current) {
               inputEl.focus();
             }
           });
-        }
+        });
       }}
       onBlurCapture={(e) => {
         const target = e.target as HTMLElement | null;
         if (!target?.matches("input, textarea")) return;
+        // Managed edit forms release focus cleanly through onEditingChange / onRequestKeyboardFocus
+        if (target.closest('[data-notch-managed-edit="true"]')) return;
         const related = e.relatedTarget as HTMLElement | null;
         if (related?.matches("input, textarea")) return;
-        editingInputRef.current = false;
-        setNotchKeyboardFocus(false);
-        if (!isHoveredRef.current) {
-          scheduleCollapse();
-        }
+        window.requestAnimationFrame(() => {
+          if (performance.now() < suppressWindowBlurUntilRef.current) return;
+          if (document.activeElement?.matches("input, textarea")) return;
+          editingInputRef.current = false;
+          void setNotchKeyboardFocus(false);
+          if (!isHoveredRef.current) {
+            scheduleCollapse();
+          }
+        });
       }}
       style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}
     >
@@ -2224,6 +2341,8 @@ export function NotchApp() {
             headerInner={compactHeaderInner}
             onCollapse={() => {
               clearCollapseTimer();
+              editingInputRef.current = false;
+              void setNotchKeyboardFocus(false);
               expandedRef.current = false;
               setExpanded(false);
               setShowNotifications(false);
@@ -2295,13 +2414,13 @@ export function NotchApp() {
                     onMediaPrev={() => handleMediaAction("media_prev")}
                     onMediaPlayPause={() => handleMediaAction("media_play_pause")}
                     onMediaNext={() => handleMediaAction("media_next")}
-                    onSeek={(sec) => {
-                      setLivePosition(sec);
-                      handleMediaAction("media_seek", { positionSec: sec });
-                    }}
+                    onSeek={handleSeekMedia}
                     onUnsupportedSeek={() => showTemporarySeekHint(unsupportedSeekHint)}
                     onCloseNotch={collapseImmediately}
                     onStatusChanged={refreshSystemStatus}
+                    onMediaScrubbingChange={(scrubbing) => {
+                      mediaScrubbingRef.current = scrubbing;
+                    }}
                     onScrubbingChange={(scrubbing) => {
                       scrubbingRef.current = scrubbing;
                       if (!scrubbing && !isHoveredRef.current) {
@@ -2316,9 +2435,12 @@ export function NotchApp() {
                     lang={lang}
                     weather={weather}
                     onWeatherChange={(next) => setWeather(next)}
+                    onRequestKeyboardFocus={setNotchKeyboardFocus}
                     onEditingChange={(editing) => {
                       editingInputRef.current = editing;
-                      if (!editing && !isHoveredRef.current) {
+                      if (editing) {
+                        clearCollapseTimer();
+                      } else if (!isHoveredRef.current) {
                         scheduleCollapse();
                       }
                     }}
@@ -2338,11 +2460,13 @@ export function NotchApp() {
                     showLyrics={settings.notchShowLyrics}
                     sessions={mediaSessions}
                     onSelectSession={(aumid) => {
+                      pendingSeekRef.current = null;
                       invoke<MediaState>("select_media_session", { aumid })
                         .then((st) => {
                           if (st) {
+                            mediaRef.current = st;
                             setMedia(st);
-                            setLivePosition(computeLivePosition(st, Date.now()));
+                            applyLivePosition(st, Date.now());
                           }
                         })
                         .catch(() => {});
@@ -2350,12 +2474,10 @@ export function NotchApp() {
                     onPlayPause={() => handleMediaAction("media_play_pause")}
                     onNext={() => handleMediaAction("media_next")}
                     onPrev={() => handleMediaAction("media_prev")}
-                    onSeek={(sec) => {
-                      setLivePosition(sec);
-                      handleMediaAction("media_seek", { positionSec: sec });
-                    }}
+                    onSeek={handleSeekMedia}
                     onUnsupportedSeek={() => showTemporarySeekHint(unsupportedSeekHint)}
                     onScrubbingChange={(scrubbing) => {
+                      mediaScrubbingRef.current = scrubbing;
                       scrubbingRef.current = scrubbing;
                       if (!scrubbing && !isHoveredRef.current) {
                         scheduleCollapse();

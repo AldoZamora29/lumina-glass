@@ -370,13 +370,6 @@ function normalizeBtTileState(st: BluetoothMenuStateDto): BluetoothMenuStateDto 
   };
 }
 
-function formatDuration(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
 interface NotchControlTabProps {
   lang?: ResolvedLanguage;
   sysStatus: SystemStatusDto;
@@ -401,6 +394,7 @@ interface NotchControlTabProps {
   onUnsupportedSeek?: () => void;
   onCloseNotch: () => void;
   onScrubbingChange?: (scrubbing: boolean) => void;
+  onMediaScrubbingChange?: (scrubbing: boolean) => void;
   onStatusChanged?: () => void;
 }
 
@@ -427,6 +421,7 @@ export function NotchControlTab({
   onUnsupportedSeek,
   onCloseNotch,
   onScrubbingChange,
+  onMediaScrubbingChange,
   onStatusChanged,
 }: NotchControlTabProps) {
   const [submenu, setSubmenu] = useState<"wifi" | "bluetooth" | "audio" | null>(null);
@@ -518,6 +513,8 @@ export function NotchControlTab({
   const mountedRef = useRef(true);
   const onScrubbingChangeRef = useRef(onScrubbingChange);
   onScrubbingChangeRef.current = onScrubbingChange;
+  const onMediaScrubbingChangeRef = useRef(onMediaScrubbingChange);
+  onMediaScrubbingChangeRef.current = onMediaScrubbingChange;
 
   const emitScrubbingState = () => {
     onScrubbingChange?.(
@@ -531,6 +528,7 @@ export function NotchControlTab({
       mountedRef.current = false;
       if (draggingSeekRef.current) {
         draggingSeekRef.current = false;
+        onMediaScrubbingChangeRef.current?.(false);
         onScrubbingChangeRef.current?.(
           draggingAudioRef.current || draggingBrightRef.current
         );
@@ -874,7 +872,6 @@ export function NotchControlTab({
   const mediaDuration = media.hasSession ? Math.max(0, media.durationSec) : 0;
   const baseMediaPos = livePosition ?? media.positionSec;
   const mediaTrackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}|${trackSwapSeq}`;
-  void formatDuration;
 
   return (
     <div
@@ -1289,7 +1286,7 @@ export function NotchControlTab({
             playing={isMediaPlaying}
             blurPx={22}
             saturate={1.45}
-            insetPx={-18}
+            insetPx={-28}
             driftClassName="media-ambient-breathe"
             zIndex={0}
           />
@@ -1490,6 +1487,7 @@ export function NotchControlTab({
               seekHint={seekHint}
               compact
               accentOnHover={false}
+              interactive={showTimeline}
               labels={{
                 seekAria: t("media.seekAria"),
                 seekTooltip: t("media.seekTooltip"),
@@ -1503,6 +1501,7 @@ export function NotchControlTab({
               onScrubbingChange={(scrubbing) => {
                 draggingSeekRef.current = scrubbing;
                 setIsSeeking(scrubbing);
+                onMediaScrubbingChange?.(scrubbing);
                 emitScrubbingState();
               }}
             />

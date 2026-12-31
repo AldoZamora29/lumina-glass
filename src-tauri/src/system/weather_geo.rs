@@ -134,7 +134,6 @@ pub fn detect_windows_geolocation() -> WindowsGeoOutcome {
 /// while preserving real city names such as `"Ciudad de México"`.
 pub fn clean_locality_name(raw: &str) -> String {
     let trimmed = raw.trim();
-    let lower = trimmed.to_lowercase();
     for prefix in [
         "municipio de ",
         "municipality of ",
@@ -143,14 +142,80 @@ pub fn clean_locality_name(raw: &str) -> String {
         "alcaldía ",
         "alcaldia ",
     ] {
-        if lower.starts_with(prefix) && trimmed.len() > prefix.len() {
-            let rest = trimmed[prefix.len()..].trim();
-            if !rest.is_empty() {
-                return rest.to_string();
+        let prefix_chars = prefix.chars().count();
+        if let Some((byte_idx, _)) = trimmed.char_indices().nth(prefix_chars) {
+            if trimmed[..byte_idx].to_lowercase() == prefix {
+                let rest = trimmed[byte_idx..].trim();
+                if !rest.is_empty() {
+                    return rest.to_string();
+                }
             }
         }
     }
     trimmed.to_string()
+}
+
+pub fn split_city_and_region_hint(query: &str) -> (String, Option<String>) {
+    let trimmed = query.trim();
+    if let Some((left, right)) = trimmed.split_once(',') {
+        let city = left.trim().to_string();
+        let hint = right.trim();
+        if hint.is_empty() {
+            (city, None)
+        } else {
+            (city, Some(hint.to_string()))
+        }
+    } else {
+        (trimmed.to_string(), None)
+    }
+}
+
+pub fn fold_ascii_lower(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars().flat_map(char::to_lowercase) {
+        let mapped = match ch {
+            'á' | 'à' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ê' => 'e',
+            'í' | 'ì' | 'î' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            other => other,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+pub fn rank_city_options_with_hint(
+    mut opts: Vec<WeatherCityOptionDto>,
+    hint: Option<&str>,
+) -> Vec<WeatherCityOptionDto> {
+    let Some(raw_hint) = hint else {
+        return opts;
+    };
+    let tokens: Vec<String> = raw_hint
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(fold_ascii_lower)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return opts;
+    }
+
+    opts.sort_by_key(|opt| {
+        let region_f = fold_ascii_lower(&opt.region);
+        let country_f = fold_ascii_lower(&opt.country);
+        let matches = tokens
+            .iter()
+            .filter(|tok| region_f.contains(tok.as_str()) || country_f.contains(tok.as_str()))
+            .count();
+        std::cmp::Reverse(matches)
+    });
+    opts
 }
 
 pub fn parse_bigdatacloud_reverse(body: &str) -> Option<String> {
@@ -211,8 +276,8 @@ pub fn parse_open_meteo_city_options(body: &str) -> Vec<WeatherCityOptionDto> {
         return Vec::new();
     };
 
-    let mut out = Vec::with_capacity(arr.len().min(6));
-    for item in arr.iter().take(6) {
+    let mut out = Vec::with_capacity(arr.len().min(10));
+    for item in arr.iter().take(10) {
         let Some(name) = item
             .get("name")
             .and_then(|v| v.as_str())
@@ -254,19 +319,20 @@ pub fn parse_open_meteo_city_options(body: &str) -> Vec<WeatherCityOptionDto> {
 }
 
 pub fn search_weather_cities(query: &str) -> Vec<WeatherCityOptionDto> {
-    let trimmed = query.trim();
-    if trimmed.len() < 2 {
+    let (city_part, hint) = split_city_and_region_hint(query);
+    if city_part.len() < 2 {
         return Vec::new();
     }
     let path = format!(
-        "/v1/search?name={}&count=6&language=es",
-        url_encode(trimmed)
+        "/v1/search?name={}&count=10&language=es",
+        url_encode(&city_part)
     );
     let Some(body) = winhttp_get_https_with_headers("geocoding-api.open-meteo.com", &path, &[])
     else {
         return Vec::new();
     };
-    parse_open_meteo_city_options(&body)
+    let opts = parse_open_meteo_city_options(&body);
+    rank_city_options_with_hint(opts, hint.as_deref())
 }
 
 #[cfg(test)]
@@ -309,5 +375,54 @@ mod tests {
         assert_eq!(opts[0].name, "San Buenaventura");
         assert_eq!(opts[0].region, "Estado de Coahuila de Zaragoza");
         assert_eq!(opts[1].region, "Estado de Chihuahua");
+    }
+
+    #[test]
+    fn splits_and_ranks_city_queries_with_region_hint() {
+        assert_eq!(
+            split_city_and_region_hint("San Buenaventura, Coahuila"),
+            ("San Buenaventura".to_string(), Some("Coahuila".to_string()))
+        );
+        assert_eq!(
+            split_city_and_region_hint("San Buenaventura"),
+            ("San Buenaventura".to_string(), None)
+        );
+        assert_eq!(
+            split_city_and_region_hint("Ciudad de México, "),
+            ("Ciudad de México".to_string(), None)
+        );
+
+        assert_eq!(fold_ascii_lower("Ciudad de México"), "ciudad de mexico");
+        assert_eq!(fold_ascii_lower("São Paulo"), "sao paulo");
+        assert_eq!(fold_ascii_lower("España · Güémez"), "espana · guemez");
+
+        let body = r#"{"results":[
+            {"name":"San Buenaventura","admin1":"Estado de Chihuahua","country":"México","latitude":29.84348,"longitude":-107.46078},
+            {"name":"San Buenaventura","admin1":"Estado de Coahuila de Zaragoza","country":"México","latitude":27.06193,"longitude":-101.54891},
+            {"name":"San Buenaventura","admin1":"Usulután","country":"El Salvador","latitude":13.53333,"longitude":-88.38333}
+        ]}"#;
+        let opts = parse_open_meteo_city_options(body);
+        let ranked = rank_city_options_with_hint(opts.clone(), Some("Coahuila"));
+        assert_eq!(ranked[0].region, "Estado de Coahuila de Zaragoza");
+        assert_eq!(ranked[1].region, "Estado de Chihuahua");
+
+        let ranked_no_hint = rank_city_options_with_hint(opts.clone(), None);
+        assert_eq!(ranked_no_hint[0].region, "Estado de Chihuahua");
+
+        let ranked_unmatched = rank_city_options_with_hint(opts, Some("Nuevo León"));
+        assert_eq!(ranked_unmatched[0].region, "Estado de Chihuahua");
+
+        let cdmx_body = r#"{"results":[
+            {"name":"Ciudad de México","admin1":"Ciudad de México","country":"México","latitude":19.42847,"longitude":-99.12766}
+        ]}"#;
+        let cdmx = rank_city_options_with_hint(parse_open_meteo_city_options(cdmx_body), Some("Mexico"));
+        assert_eq!(cdmx[0].name, "Ciudad de México");
+    }
+
+    #[test]
+    fn clean_locality_name_handles_multibyte_utf8_safely() {
+        assert_eq!(clean_locality_name("Alcaldía de Álvaro Obregón"), "Álvaro Obregón");
+        assert_eq!(clean_locality_name("İstanbul"), "İstanbul");
+        assert_eq!(clean_locality_name("Épila"), "Épila");
     }
 }

@@ -1,5 +1,6 @@
 use crate::system::weather_geo::{
-    detect_windows_geolocation, reverse_geocode_coords, WindowsGeoOutcome,
+    detect_windows_geolocation, parse_open_meteo_city_options, rank_city_options_with_hint,
+    reverse_geocode_coords, split_city_and_region_hint, WindowsGeoOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
@@ -274,31 +275,26 @@ fn extract_hour_label(iso_time: &str) -> String {
     iso_time.trim().to_string()
 }
 
-fn parse_geocoding_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
-    let val: serde_json::Value = serde_json::from_str(body).ok()?;
-    let first = val.get("results")?.as_array()?.first()?;
-    let lat = parse_f64_value(first.get("latitude")?)?;
-    let lon = parse_f64_value(first.get("longitude")?)?;
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-        return None;
-    }
-    let city = first
-        .get("name")
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if city.is_empty() {
-        return None;
-    }
+fn parse_geocoding_response_with_hint(
+    body: &str,
+    hint: Option<&str>,
+    now_unix: u64,
+) -> Option<GeoLocation> {
+    let opts = parse_open_meteo_city_options(body);
+    let best = rank_city_options_with_hint(opts, hint).into_iter().next()?;
     Some(GeoLocation {
-        lat,
-        lon,
-        city,
+        lat: best.lat,
+        lon: best.lon,
+        city: best.name,
         fetched_at_unix: now_unix,
         manual: true,
         source: "manual".to_string(),
     })
+}
+
+#[cfg(test)]
+fn parse_geocoding_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
+    parse_geocoding_response_with_hint(body, None, now_unix)
 }
 
 fn parse_ipwho_response(body: &str, now_unix: u64) -> Option<GeoLocation> {
@@ -656,19 +652,20 @@ fn save_cached_geo(cache_path: &Path, geo: &GeoLocation) {
 }
 
 fn geocode_city(query: &str, now_unix: u64) -> Option<GeoLocation> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
+    let (city_part, hint) = split_city_and_region_hint(query);
+    if city_part.is_empty() {
         return None;
     }
     let path = format!(
-        "/v1/search?name={}&count=1&language=es",
-        url_encode_query(trimmed)
+        "/v1/search?name={}&count=10&language=es",
+        url_encode_query(&city_part)
     );
     let body = winhttp_get_https("geocoding-api.open-meteo.com", &path)?;
-    parse_geocoding_response(&body, now_unix)
+    parse_geocoding_response_with_hint(&body, hint.as_deref(), now_unix)
 }
 
-fn resolve_initial_geo(cache_path: &Path) -> (GeoLocation, bool) {
+/// Computes the initial geo without persisting to disk, returning `(geo, perm_needed, should_save)`.
+fn resolve_initial_geo_no_save(cache_path: &Path) -> (GeoLocation, bool, bool) {
     let now = unix_now_secs();
     let cached = load_cached_geo(cache_path);
     if let Some(ref g) = cached {
@@ -683,16 +680,16 @@ fn resolve_initial_geo(cache_path: &Path) -> (GeoLocation, bool) {
                     ..g.clone()
                 },
                 false,
+                false,
             );
         }
     }
     let (auto_geo, perm_needed) = detect_best_auto_geo(now);
     if let Some(geo) = auto_geo {
-        save_cached_geo(cache_path, &geo);
-        return (geo, perm_needed);
+        return (geo, perm_needed, true);
     }
     if let Some(g) = cached {
-        return (g, perm_needed);
+        return (g, perm_needed, false);
     }
     let (tz_key, bias) = read_windows_timezone();
     let guess_city = map_windows_tz_to_city(&tz_key, bias);
@@ -703,7 +700,14 @@ fn resolve_initial_geo(cache_path: &Path) -> (GeoLocation, bool) {
             ..g
         })
         .unwrap_or_else(|| default_fallback_geo(bias, now));
-    save_cached_geo(cache_path, &geo);
+    (geo, perm_needed, true)
+}
+
+fn resolve_initial_geo(cache_path: &Path) -> (GeoLocation, bool) {
+    let (geo, perm_needed, should_save) = resolve_initial_geo_no_save(cache_path);
+    if should_save {
+        save_cached_geo(cache_path, &geo);
+    }
     (geo, perm_needed)
 }
 
@@ -732,6 +736,8 @@ struct WeatherControlFlags {
     fullscreen_paused: bool,
     force_refresh: bool,
     pending_geo: Option<(GeoLocation, bool)>,
+    skip_next_fetch: bool,
+    geo_generation: u64,
     shutdown: bool,
 }
 
@@ -763,12 +769,22 @@ impl WeatherController {
                 let mut has_succeeded_once = false;
 
                 loop {
-                    let (paused, power_saver, forced, pending_geo, shutdown) = {
+                    let (paused, power_saver, forced, pending_geo, skip_fetch, gen_before, shutdown) = {
                         let mut guard = flags_bg.0.lock().unwrap_or_else(|e| e.into_inner());
                         let f = guard.force_refresh;
                         guard.force_refresh = false;
                         let pg = guard.pending_geo.take();
-                        (guard.fullscreen_paused, guard.power_saver, f, pg, guard.shutdown)
+                        let skip = guard.skip_next_fetch;
+                        guard.skip_next_fetch = false;
+                        (
+                            guard.fullscreen_paused,
+                            guard.power_saver,
+                            f,
+                            pg,
+                            skip,
+                            guard.geo_generation,
+                            guard.shutdown,
+                        )
                     };
                     if shutdown {
                         break;
@@ -786,12 +802,13 @@ impl WeatherController {
                         WEATHER_REFRESH_NORMAL
                     };
 
-                    if !paused || forced {
+                    if !skip_fetch && (!paused || forced) {
                         let now = unix_now_secs();
                         let need_geo = match cached_geo.as_ref() {
                             Some(g) => now.saturating_sub(g.fetched_at_unix) >= GEO_CACHE_TTL_SECS,
                             None => true,
                         };
+                        let mut superseded = false;
                         if need_geo {
                             if let Some(existing) = cached_geo.take() {
                                 let persisted = load_cached_geo(&cache_path_bg).unwrap_or(existing);
@@ -803,27 +820,61 @@ impl WeatherController {
                                     });
                                 } else {
                                     let (auto_geo, perm_needed) = detect_best_auto_geo(now);
-                                    cached_perm_needed = perm_needed;
-                                    let refreshed = if let Some(g) = auto_geo {
-                                        save_cached_geo(&cache_path_bg, &g);
-                                        g
+                                    let cur_gen = flags_bg
+                                        .0
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .geo_generation;
+                                    if cur_gen != gen_before {
+                                        superseded = true;
                                     } else {
-                                        persisted
-                                    };
-                                    cached_geo = Some(GeoLocation {
-                                        fetched_at_unix: now,
-                                        ..refreshed
-                                    });
+                                        cached_perm_needed = perm_needed;
+                                        let refreshed = if let Some(g) = auto_geo {
+                                            save_cached_geo(&cache_path_bg, &g);
+                                            g
+                                        } else {
+                                            persisted
+                                        };
+                                        cached_geo = Some(GeoLocation {
+                                            fetched_at_unix: now,
+                                            ..refreshed
+                                        });
+                                    }
                                 }
                             } else {
-                                let (geo, perm_needed) = resolve_initial_geo(&cache_path_bg);
-                                cached_geo = Some(geo);
-                                cached_perm_needed = perm_needed;
+                                let (geo, perm_needed, should_save) =
+                                    resolve_initial_geo_no_save(&cache_path_bg);
+                                let cur_gen = flags_bg
+                                    .0
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .geo_generation;
+                                if cur_gen != gen_before {
+                                    superseded = true;
+                                } else {
+                                    if should_save {
+                                        save_cached_geo(&cache_path_bg, &geo);
+                                    }
+                                    cached_geo = Some(geo);
+                                    cached_perm_needed = perm_needed;
+                                }
                             }
+                        }
+
+                        if superseded {
+                            continue;
                         }
 
                         if let Some(ref geo) = cached_geo {
                             if let Some(next) = fetch_weather_for_geo(geo, cached_perm_needed) {
+                                let cur_gen = flags_bg
+                                    .0
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .geo_generation;
+                                if cur_gen != gen_before {
+                                    continue;
+                                }
                                 has_succeeded_once = true;
                                 has_retried_initial = false;
                                 let changed = {
@@ -912,6 +963,8 @@ impl WeatherController {
             let (lock, cvar) = &*self.flags;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_geo = Some((geo, perm_needed));
+            guard.skip_next_fetch = true;
+            guard.geo_generation = guard.geo_generation.wrapping_add(1);
             cvar.notify_all();
         }
         let _ = self.app.emit("weather:changed", next.clone());
@@ -936,6 +989,8 @@ impl WeatherController {
             let (lock, cvar) = &*self.flags;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_geo = Some((geo, perm_needed));
+            guard.skip_next_fetch = true;
+            guard.geo_generation = guard.geo_generation.wrapping_add(1);
             cvar.notify_all();
         }
         let _ = self.app.emit("weather:changed", next.clone());
@@ -971,6 +1026,8 @@ impl WeatherController {
             let (lock, cvar) = &*self.flags;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_geo = Some((geo, false));
+            guard.skip_next_fetch = true;
+            guard.geo_generation = guard.geo_generation.wrapping_add(1);
             cvar.notify_all();
         }
         let _ = self.app.emit("weather:changed", next.clone());
@@ -1000,6 +1057,8 @@ impl WeatherController {
             let (lock, cvar) = &*self.flags;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.pending_geo = Some((geo, false));
+            guard.skip_next_fetch = true;
+            guard.geo_generation = guard.geo_generation.wrapping_add(1);
             cvar.notify_all();
         }
 
@@ -1171,5 +1230,35 @@ mod tests {
         assert!(!should_prompt_location_permission(
             WindowsGeoOutcome::Coords { lat: 27.0, lon: -101.5 }
         ));
+    }
+
+    #[test]
+    fn geocodes_with_region_hint_and_preserves_fallback_order() {
+        let body = r#"{"results":[
+            {"name":"San Buenaventura","admin1":"Estado de Chihuahua","country":"México","latitude":29.84348,"longitude":-107.46078},
+            {"name":"San Buenaventura","admin1":"Estado de Coahuila de Zaragoza","country":"México","latitude":27.06193,"longitude":-101.54891}
+        ]}"#;
+        let (city_q, hint_coah) = split_city_and_region_hint("San Buenaventura, Coahuila");
+        assert_eq!(city_q, "San Buenaventura");
+        let coah = parse_geocoding_response_with_hint(body, hint_coah.as_deref(), 100)
+            .expect("should select Coahuila");
+        assert_eq!(coah.city, "San Buenaventura");
+        assert!((coah.lat - 27.06193).abs() < 1e-4);
+        assert!((coah.lon + 101.54891).abs() < 1e-4);
+
+        let (_, hint_none) = split_city_and_region_hint("San Buenaventura");
+        let default_pick = parse_geocoding_response_with_hint(body, hint_none.as_deref(), 100)
+            .expect("should pick first result");
+        assert!((default_pick.lat - 29.84348).abs() < 1e-4);
+
+        let cdmx_body = r#"{"results":[
+            {"name":"Ciudad de México","admin1":"Ciudad de México","country":"México","latitude":19.42847,"longitude":-99.12766}
+        ]}"#;
+        let (cdmx_q, cdmx_hint) = split_city_and_region_hint("Ciudad de México");
+        assert_eq!(cdmx_q, "Ciudad de México");
+        let cdmx = parse_geocoding_response_with_hint(cdmx_body, cdmx_hint.as_deref(), 100)
+            .expect("should parse CDMX");
+        assert_eq!(cdmx.city, "Ciudad de México");
+        assert!((cdmx.lat - 19.42847).abs() < 1e-4);
     }
 }

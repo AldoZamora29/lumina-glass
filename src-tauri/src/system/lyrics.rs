@@ -3,6 +3,7 @@ use serde::Serialize;
 use std::sync::Mutex;
 
 const MAX_CACHE_ENTRIES: usize = 36;
+const NOT_FOUND_TTL: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -111,14 +112,24 @@ fn parse_lrc_offset_ms(tag: &str) -> Option<f64> {
 
 /// Parses Enhanced LRC inline word tags (`<mm:ss.xx>word` / `<mm:ss.xxx>word`)
 /// into `(clean_text, words)`. Returns an empty `words` vec for plain LRC lines.
-fn parse_enhanced_words(raw: &str) -> (String, Vec<LyricWordDto>) {
+fn parse_enhanced_words(raw: &str, line_time_sec: f64) -> (String, Vec<LyricWordDto>) {
     if !raw.contains('<') || !raw.contains('>') {
         return (raw.trim().to_string(), Vec::new());
     }
     let mut clean = String::with_capacity(raw.len());
     let mut words: Vec<LyricWordDto> = Vec::new();
     let mut rest = raw;
-    let mut pending_time: Option<f64> = None;
+    let mut pending_time: Option<f64> = Some(line_time_sec);
+    let mut saw_word_tag = false;
+
+    let emit_segment = |segment: &str, time: f64, out: &mut Vec<LyricWordDto>| {
+        for token in segment.split_whitespace() {
+            out.push(LyricWordDto {
+                time_sec: time,
+                text: token.to_string(),
+            });
+        }
+    };
 
     while let Some(open_idx) = rest.find('<') {
         let before = &rest[..open_idx];
@@ -128,16 +139,11 @@ fn parse_enhanced_words(raw: &str) -> (String, Vec<LyricWordDto>) {
         };
         let inside = &after_open[..close_idx];
         if let Some(t) = parse_lrc_timestamp(inside) {
+            saw_word_tag = true;
             if !before.is_empty() {
                 clean.push_str(before);
-                let token = before.trim();
-                if !token.is_empty() {
-                    if let Some(prev_t) = pending_time.take() {
-                        words.push(LyricWordDto {
-                            time_sec: prev_t,
-                            text: token.to_string(),
-                        });
-                    }
+                if let Some(prev_t) = pending_time.take() {
+                    emit_segment(before, prev_t, &mut words);
                 }
             }
             pending_time = Some(t);
@@ -150,18 +156,15 @@ fn parse_enhanced_words(raw: &str) -> (String, Vec<LyricWordDto>) {
 
     if !rest.is_empty() {
         clean.push_str(rest);
-        let token = rest.trim();
-        if !token.is_empty() {
-            if let Some(prev_t) = pending_time.take() {
-                words.push(LyricWordDto {
-                    time_sec: prev_t,
-                    text: token.to_string(),
-                });
-            }
+        if let Some(prev_t) = pending_time.take() {
+            emit_segment(rest, prev_t, &mut words);
         }
     }
 
     let normalized_clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !saw_word_tag {
+        return (normalized_clean, Vec::new());
+    }
     (normalized_clean, words)
 }
 
@@ -177,17 +180,44 @@ fn decode_html_entities_once(input: &str) -> String {
         if let Some(semi_idx) = after_amp.find(';').filter(|&i| i > 0 && i <= 10) {
             let entity = &after_amp[..semi_idx];
             let decoded_str: Option<&str> = match entity {
-                "apos" => Some("'"),
-                "quot" => Some("\""),
-                "amp" => Some("&"),
-                "lt" => Some("<"),
-                "gt" => Some(">"),
-                "nbsp" => Some(" "),
+                "aacute" => Some("á"),
+                "Aacute" => Some("Á"),
+                "eacute" => Some("é"),
+                "Eacute" => Some("É"),
+                "iacute" => Some("í"),
+                "Iacute" => Some("Í"),
+                "oacute" => Some("ó"),
+                "Oacute" => Some("Ó"),
+                "uacute" => Some("ú"),
+                "Uacute" => Some("Ú"),
+                "ntilde" => Some("ñ"),
+                "Ntilde" => Some("Ñ"),
+                "uuml" => Some("ü"),
+                "Uuml" => Some("Ü"),
+                "ccedil" => Some("ç"),
+                "Ccedil" => Some("Ç"),
+                "iexcl" => Some("¡"),
+                "iquest" => Some("¿"),
+                "agrave" => Some("à"),
+                "egrave" => Some("è"),
+                "ograve" => Some("ò"),
+                "ugrave" => Some("ù"),
+                "acirc" => Some("â"),
+                "ecirc" => Some("ê"),
+                "icirc" => Some("î"),
+                "ocirc" => Some("ô"),
+                "ucirc" => Some("û"),
                 "lsquo" | "rsquo" => Some("'"),
                 "ldquo" | "rdquo" => Some("\""),
                 "ndash" => Some("–"),
                 "mdash" => Some("—"),
                 "hellip" => Some("…"),
+                other if other.eq_ignore_ascii_case("apos") => Some("'"),
+                other if other.eq_ignore_ascii_case("quot") => Some("\""),
+                other if other.eq_ignore_ascii_case("amp") => Some("&"),
+                other if other.eq_ignore_ascii_case("lt") => Some("<"),
+                other if other.eq_ignore_ascii_case("gt") => Some(">"),
+                other if other.eq_ignore_ascii_case("nbsp") => Some(" "),
                 _ => None,
             };
             if let Some(s) = decoded_str {
@@ -255,24 +285,40 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
                 timestamps.clear();
                 rest = "";
                 break;
-            } else {
+            } else if timestamps.is_empty() {
                 // Metadata tag like [ar:Artist] or [ti:Title]
                 timestamps.clear();
                 rest = "";
+                break;
+            } else {
+                // Bracketed label after timestamp (e.g. [00:12.00][Chorus] Hello)
                 break;
             }
         }
 
         let normalized = decode_html_entities(&rest.replace('\u{00A0}', " "));
-        let (text, words) = parse_enhanced_words(&normalized);
+        let first_ts = timestamps.first().copied().unwrap_or(0.0);
+        let (text, words) = parse_enhanced_words(&normalized, first_ts);
         if timestamps.is_empty() || text.is_empty() {
             continue;
         }
         for time_sec in timestamps {
+            let delta = time_sec - first_ts;
+            let shifted_words = if delta == 0.0 || words.is_empty() {
+                words.clone()
+            } else {
+                words
+                    .iter()
+                    .map(|w| LyricWordDto {
+                        time_sec: (w.time_sec + delta).max(0.0),
+                        text: w.text.clone(),
+                    })
+                    .collect()
+            };
             lines.push(LyricLineDto {
                 time_sec,
                 text: text.clone(),
-                words: words.clone(),
+                words: shifted_words,
             });
         }
     }
@@ -293,7 +339,7 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
 }
 
 pub struct LyricsCache {
-    entries: Mutex<Vec<(String, SyncedLyricsDto)>>,
+    entries: Mutex<Vec<(String, std::time::Instant, SyncedLyricsDto)>>,
 }
 
 impl Default for LyricsCache {
@@ -317,32 +363,61 @@ impl LyricsCache {
         duration_sec: f64,
         preferred_provider: Option<&str>,
     ) -> SyncedLyricsDto {
+        self.get_or_fetch_with(
+            title,
+            artist,
+            album,
+            duration_sec,
+            preferred_provider,
+            fetch_lyrics_for_provider,
+        )
+    }
+
+    fn get_or_fetch_with<F>(
+        &self,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_sec: f64,
+        preferred_provider: Option<&str>,
+        fetcher: F,
+    ) -> SyncedLyricsDto
+    where
+        F: FnOnce(&str, &str, &str, f64, &str, LyricsProvider) -> SyncedLyricsDto,
+    {
         let clean_title = title.trim();
         let clean_artist = artist.trim();
         let clean_album = album.trim();
         let provider = LyricsProvider::from_str_opt(preferred_provider);
         let track_key = format!(
             "{}::{}",
-            clean_artist.to_ascii_lowercase(),
-            clean_title.to_ascii_lowercase()
+            clean_artist.to_lowercase(),
+            clean_title.to_lowercase()
         );
-        let cache_key = format!("{track_key}::{}", provider.as_str());
+        let dur_bucket = if duration_sec.is_finite() && duration_sec > 1.0 {
+            (duration_sec.round() as u64) / 2
+        } else {
+            0
+        };
+        let cache_key = format!("{track_key}::{}::{dur_bucket}", provider.as_str());
 
         if clean_title.is_empty() {
             return SyncedLyricsDto::not_found(track_key);
         }
 
+        let now = std::time::Instant::now();
         {
             let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = guard.iter().position(|(k, _)| k == &cache_key) {
+            guard.retain(|(_, ts, dto)| dto.found || now.duration_since(*ts) < NOT_FOUND_TTL);
+            if let Some(pos) = guard.iter().position(|(k, _, _)| k == &cache_key) {
                 let item = guard.remove(pos);
-                let result = item.1.clone();
+                let result = item.2.clone();
                 guard.push(item);
                 return result;
             }
         }
 
-        let fetched = fetch_lyrics_for_provider(
+        let fetched = fetcher(
             clean_title,
             clean_artist,
             clean_album,
@@ -351,13 +426,16 @@ impl LyricsCache {
             provider,
         );
 
+        let inserted_at = std::time::Instant::now();
         {
             let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|(k, _)| k != &cache_key);
+            guard.retain(|(k, ts, dto)| {
+                k != &cache_key && (dto.found || inserted_at.duration_since(*ts) < NOT_FOUND_TTL)
+            });
             if guard.len() >= MAX_CACHE_ENTRIES {
                 guard.remove(0);
             }
-            guard.push((cache_key, fetched.clone()));
+            guard.push((cache_key, inserted_at, fetched.clone()));
         }
 
         fetched
@@ -441,5 +519,77 @@ mod tests {
             decode_html_entities("&amp;quot;Hi&#x27;s&#39;"),
             "\"Hi's'"
         );
+        assert_eq!(
+            decode_html_entities("&iexcl;Caf&eacute; con ni&ntilde;o &uuml; &ccedil; &Aacute;rbol&iquest;"),
+            "¡Café con niño ü ç Árbol¿"
+        );
+        assert_eq!(decode_html_entities("&APOS;&QUOT;&AMP;&LT;&GT;&NBSP;"), "'\"&<> ");
+    }
+
+    #[test]
+    fn parse_lrc_keeps_leading_enhanced_words_and_bracket_labels_and_shifts_multi_ts() {
+        let leading = parse_lrc("[00:10.00]Oh yeah <00:10.50>baby <00:11.00>now");
+        assert_eq!(leading.len(), 1);
+        assert_eq!(leading[0].text, "Oh yeah baby now");
+        assert_eq!(leading[0].words.len(), 4);
+        assert_eq!(leading[0].words[0].text, "Oh");
+        assert!((leading[0].words[0].time_sec - 10.0).abs() < 1e-6);
+        assert_eq!(leading[0].words[1].text, "yeah");
+        assert!((leading[0].words[1].time_sec - 10.0).abs() < 1e-6);
+        assert_eq!(leading[0].words[2].text, "baby");
+        assert!((leading[0].words[2].time_sec - 10.5).abs() < 1e-6);
+
+        let chorus = parse_lrc("[00:12.00][Chorus] Hello");
+        assert_eq!(chorus.len(), 1);
+        assert!((chorus[0].time_sec - 12.0).abs() < 1e-6);
+        assert_eq!(chorus[0].text, "[Chorus] Hello");
+
+        let multi = parse_lrc("[00:10.00][01:10.00]<00:10.00>Hi <00:10.75>there");
+        assert_eq!(multi.len(), 2);
+        assert!((multi[0].words[1].time_sec - 10.75).abs() < 1e-6);
+        assert!((multi[1].words[0].time_sec - 70.0).abs() < 1e-6);
+        assert!((multi[1].words[1].time_sec - 70.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lyrics_cache_buckets_duration_and_expires_not_found() {
+        let cache = LyricsCache::new();
+        let mut calls = 0usize;
+
+        // First fetch with duration=0 returns not_found
+        let r0 = cache.get_or_fetch_with("Song", "Artist", "", 0.0, None, |_, _, _, _, tk, _| {
+            calls += 1;
+            SyncedLyricsDto::not_found(tk.to_string())
+        });
+        assert!(!r0.found);
+        assert_eq!(calls, 1);
+
+        // Request with duration > 0 MUST NOT hit the dur_bucket==0 entry
+        let r1 = cache.get_or_fetch_with("Song", "Artist", "", 180.0, None, |_, _, _, _, tk, _| {
+            calls += 1;
+            SyncedLyricsDto {
+                found: true,
+                synced: true,
+                track_key: tk.to_string(),
+                lines: Vec::new(),
+                plain_text: Some("ok".to_string()),
+                provider: Some("lrclib".to_string()),
+            }
+        });
+        assert!(r1.found);
+        assert_eq!(calls, 2);
+
+        // Backdate the dur_bucket==0 not_found entry past TTL -> must refetch
+        {
+            let mut guard = cache.entries.lock().unwrap();
+            if let Some(entry) = guard.iter_mut().find(|(k, _, _)| k.ends_with("::0")) {
+                entry.1 = std::time::Instant::now() - std::time::Duration::from_secs(25);
+            }
+        }
+        let _r2 = cache.get_or_fetch_with("Song", "Artist", "", 0.0, None, |_, _, _, _, tk, _| {
+            calls += 1;
+            SyncedLyricsDto::not_found(tk.to_string())
+        });
+        assert_eq!(calls, 3);
     }
 }

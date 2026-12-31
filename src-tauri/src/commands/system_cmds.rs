@@ -491,26 +491,64 @@ pub fn set_notch_hit_rect(
 
 #[tauri::command]
 pub fn set_notch_keyboard_focus(active: bool, app: tauri::AppHandle, state: State<AppState>) {
-    if let Some(notch) = app.get_webview_window("notch") {
-        if active {
-            set_window_allow_focus(&notch, true);
-            set_window_cloaked(&notch, false);
-            let _ = notch.set_ignore_cursor_events(false);
-            let prev = focus_overlay_window(&notch);
-            if prev.is_some() {
-                *state.prev_fg_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = prev;
-            }
-            let _ = notch.set_focus();
+    let Some(notch) = app.get_webview_window("notch") else {
+        return;
+    };
+    let is_owner_thread = notch
+        .hwnd()
+        .ok()
+        .map(|raw_hwnd| unsafe {
+            let hwnd = windows::Win32::Foundation::HWND(raw_hwnd.0 as _);
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, None)
+                == windows::Win32::System::Threading::GetCurrentThreadId()
+        })
+        .unwrap_or(false);
+
+    if active {
+        let notch_c = notch.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<isize>>(1);
+        let task = move || {
+            set_window_allow_focus(&notch_c, true);
+            set_window_cloaked(&notch_c, false);
+            let _ = notch_c.set_ignore_cursor_events(false);
+            let prev = focus_overlay_window(&notch_c);
+            let webview: &tauri::Webview = notch_c.as_ref();
+            let _ = webview.set_focus();
+            let _ = tx.try_send(prev);
+        };
+        let prev_res = if is_owner_thread {
+            task();
+            rx.try_recv().ok()
+        } else if notch.run_on_main_thread(task).is_ok() {
+            rx.recv_timeout(Duration::from_millis(250)).ok()
         } else {
-            let prev = state
-                .prev_fg_hwnd
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            set_window_allow_focus(&notch, false);
-            if let Some(raw) = prev {
-                restore_focus_if_current(&notch, raw);
+            None
+        };
+        if let Some(Some(prev)) = prev_res {
+            let mut guard = state.prev_fg_hwnd.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                *guard = Some(prev);
             }
+        }
+    } else {
+        let prev = state
+            .prev_fg_hwnd
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let notch_c = notch.clone();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let task = move || {
+            set_window_allow_focus(&notch_c, false);
+            if let Some(raw) = prev {
+                restore_focus_if_current(&notch_c, raw);
+            }
+            let _ = tx.try_send(());
+        };
+        if is_owner_thread {
+            task();
+        } else if notch.run_on_main_thread(task).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_millis(250));
         }
     }
 }

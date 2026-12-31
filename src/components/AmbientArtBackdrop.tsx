@@ -36,48 +36,84 @@ export function AmbientArtBackdrop({
     imageUrl,
     null,
   ]);
+  const [visible, setVisible] = useState<boolean>(() => Boolean(imageUrl));
   const activeSlotRef = useRef<0 | 1>(0);
   activeSlotRef.current = activeSlot;
+  const slotsRef = useRef<[string | null, string | null]>(slots);
+  slotsRef.current = slots;
+  const visibleRef = useRef<boolean>(visible);
+  visibleRef.current = visible;
   const currentUrlRef = useRef<string | null>(imageUrl);
   const reqIdRef = useRef(0);
   const clearTimerRef = useRef<number | null>(null);
+  const clearSlotsTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (clearTimerRef.current !== null) {
-      window.clearTimeout(clearTimerRef.current);
-      clearTimerRef.current = null;
-    }
+    const cancelClearTimers = () => {
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
+      if (clearSlotsTimerRef.current !== null) {
+        window.clearTimeout(clearSlotsTimerRef.current);
+        clearSlotsTimerRef.current = null;
+      }
+    };
 
-    if (imageUrl === currentUrlRef.current) return;
+    cancelClearTimers();
 
     if (!imageUrl) {
       reqIdRef.current += 1;
+      if (!visibleRef.current && !slotsRef.current[0] && !slotsRef.current[1]) {
+        currentUrlRef.current = null;
+        return;
+      }
       clearTimerRef.current = window.setTimeout(() => {
         clearTimerRef.current = null;
-        currentUrlRef.current = null;
-        setSlots([null, null]);
+        setVisible(false);
+        clearSlotsTimerRef.current = window.setTimeout(() => {
+          clearSlotsTimerRef.current = null;
+          currentUrlRef.current = null;
+          setSlots([null, null]);
+        }, 760);
       }, 950);
       return;
     }
 
+    // Cancel any in-flight decode/commit first (prevents rapid A -> B -> A pops)
     const thisReq = ++reqIdRef.current;
+
+    if (slotsRef.current[activeSlotRef.current] === imageUrl && visibleRef.current) {
+      currentUrlRef.current = imageUrl;
+      return;
+    }
+
+    if (slotsRef.current[activeSlotRef.current] === imageUrl && !visibleRef.current) {
+      currentUrlRef.current = imageUrl;
+      setVisible(true);
+      return;
+    }
+
     const targetSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
     let committed = false;
+    let raf1 = 0;
+    let raf2 = 0;
 
     const commit = () => {
       if (committed || reqIdRef.current !== thisReq) return;
       committed = true;
-      currentUrlRef.current = imageUrl;
       setSlots((prev) => {
         const next: [string | null, string | null] = [prev[0], prev[1]];
         next[targetSlot] = imageUrl;
         return next;
       });
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
           if (reqIdRef.current !== thisReq) return;
+          currentUrlRef.current = imageUrl;
           activeSlotRef.current = targetSlot;
           setActiveSlot(targetSlot);
+          setVisible(true);
         });
       });
     };
@@ -110,6 +146,8 @@ export function AmbientArtBackdrop({
 
     return () => {
       window.clearTimeout(fallbackTid);
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
     };
   }, [imageUrl]);
 
@@ -118,6 +156,10 @@ export function AmbientArtBackdrop({
       if (clearTimerRef.current !== null) {
         window.clearTimeout(clearTimerRef.current);
         clearTimerRef.current = null;
+      }
+      if (clearSlotsTimerRef.current !== null) {
+        window.clearTimeout(clearSlotsTimerRef.current);
+        clearSlotsTimerRef.current = null;
       }
       reqIdRef.current += 1;
     };
@@ -132,18 +174,19 @@ export function AmbientArtBackdrop({
   return (
     <div
       aria-hidden="true"
-      className={playing && driftClassName ? driftClassName : undefined}
+      className={driftClassName || undefined}
       style={{
         position: "absolute",
         inset: insetPx,
         pointerEvents: "none",
         zIndex,
+        animationPlayState: driftClassName ? (playing ? "running" : "paused") : undefined,
         willChange: "transform",
       }}
     >
       {([0, 1] as const).map((slot) => {
         const src = slots[slot];
-        const visible = Boolean(src) && activeSlot === slot;
+        const slotVisible = visible && Boolean(src) && activeSlot === slot;
         return (
           <div
             key={slot}
@@ -154,7 +197,7 @@ export function AmbientArtBackdrop({
               backgroundSize: "cover",
               backgroundPosition: "center",
               filter: filterStr,
-              opacity: visible ? clampedOpacity : 0,
+              opacity: slotVisible ? clampedOpacity : 0,
               transition: "opacity 720ms cubic-bezier(0.22, 1, 0.36, 1)",
               willChange: "opacity",
             }}

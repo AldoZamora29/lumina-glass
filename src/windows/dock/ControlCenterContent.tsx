@@ -151,6 +151,8 @@ export function ControlCenterContent({
   mediaRef.current = media;
   const mediaScrubbingRef = useRef(false);
   mediaScrubbingRef.current = mediaScrubbing;
+  const pendingSeekRef = useRef<{ targetSec: number; untilMs: number } | null>(null);
+  const mediaEventSeqRef = useRef(0);
   const seekHintTimerRef = useRef<number | null>(null);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
   const [brightness, setBrightness] = useState<BrightnessState>({
@@ -267,13 +269,30 @@ export function ControlCenterContent({
     };
   }, []);
 
+  const applyLivePosition = useCallback((st: MediaState) => {
+    if (mediaScrubbingRef.current) return;
+    const now = Date.now();
+    const nextPos = computeLivePosition(st, now);
+    const pending = pendingSeekRef.current;
+    if (pending) {
+      if (now < pending.untilMs) {
+        if (Math.abs(nextPos - pending.targetSec) <= 3.5) {
+          pendingSeekRef.current = null;
+          setLivePosition(nextPos);
+        }
+        return;
+      }
+      pendingSeekRef.current = null;
+    }
+    setLivePosition(nextPos);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     const unlistenMedia = listen<MediaState>("media:changed", (ev) => {
+      mediaEventSeqRef.current += 1;
       setMedia(ev.payload);
-      if (!mediaScrubbingRef.current) {
-        setLivePosition(computeLivePosition(ev.payload, Date.now()));
-      }
+      applyLivePosition(ev.payload);
     });
     const unlistenBright = listen<BrightnessState>("brightness:changed", (ev) =>
       setBrightness(ev.payload)
@@ -334,9 +353,7 @@ export function ControlCenterContent({
     invoke<MediaState>("get_media_state")
       .then((st) => {
         setMedia(st);
-        if (!mediaScrubbingRef.current) {
-          setLivePosition(computeLivePosition(st, Date.now()));
-        }
+        applyLivePosition(st);
       })
       .catch(() => {});
     invoke<AudioStateDto>("get_audio_state").then(onAudioChange).catch(() => {});
@@ -430,42 +447,14 @@ export function ControlCenterContent({
       ? media.thumbnailDataUrl
       : null;
 
-  const [displayedThumb, setDisplayedThumb] = useState<string | null>(validThumb);
-  const [prevThumb, setPrevThumb] = useState<string | null>(null);
-  const [thumbFading, setThumbFading] = useState(true);
-  void displayedThumb;
-  void prevThumb;
-  void thumbFading;
-  const prevThumbRef = useRef<string | null>(validThumb);
-  useEffect(() => {
-    if (prevThumbRef.current === validThumb) return;
-    const oldThumb = prevThumbRef.current;
-    prevThumbRef.current = validThumb;
-    setPrevThumb(oldThumb);
-    setDisplayedThumb(validThumb);
-    setThumbFading(false);
-    const rafId = window.requestAnimationFrame(() => {
-      setThumbFading(true);
-    });
-    const tid = window.setTimeout(() => {
-      setPrevThumb((cur) => (cur === oldThumb ? null : cur));
-    }, 340);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(tid);
-    };
-  }, [validThumb]);
-
   useEffect(() => {
     if (!isOpen || !media.hasSession || !media.isPlaying) return;
-    setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
+    applyLivePosition(mediaRef.current);
     const id = window.setInterval(() => {
-      if (!mediaScrubbingRef.current) {
-        setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
-      }
+      applyLivePosition(mediaRef.current);
     }, 200);
     return () => clearInterval(id);
-  }, [isOpen, media.hasSession, media.isPlaying, media.anchorPositionSec, media.anchorUpdatedUnixMs]);
+  }, [isOpen, media.hasSession, media.isPlaying, media.anchorPositionSec, media.anchorUpdatedUnixMs, applyLivePosition]);
 
   useEffect(() => {
     return () => {
@@ -774,7 +763,7 @@ export function ControlCenterContent({
             playing={media.hasSession && media.isPlaying}
             blurPx={22}
             saturate={1.45}
-            insetPx={-18}
+            insetPx={-28}
             driftClassName="media-ambient-breathe"
             zIndex={0}
           />
@@ -896,7 +885,7 @@ export function ControlCenterContent({
             style={{
               position: "relative",
               zIndex: 1,
-              maxHeight: showMediaTimeline ? 26 : 0,
+              maxHeight: showMediaTimeline ? 30 : 0,
               opacity: showMediaTimeline ? (media.hasSession ? 1 : 0.45) : 0,
               transform: showMediaTimeline ? "translateY(0)" : "translateY(4px)",
               overflow: "hidden",
@@ -914,6 +903,7 @@ export function ControlCenterContent({
               seekHint={seekHint}
               compact
               accentOnHover={false}
+              interactive={showMediaTimeline}
               labels={{
                 seekAria: t("cc.seekAria"),
                 seekTooltip: t("cc.seekTooltip"),
@@ -923,19 +913,43 @@ export function ControlCenterContent({
                 noActiveMedia: t("cc.noMedia"),
               }}
               onSeek={(sec) => {
+                const seekSeq = mediaEventSeqRef.current;
+                const now = Date.now();
+                pendingSeekRef.current = { targetSec: sec, untilMs: now + 950 };
+                mediaRef.current = {
+                  ...mediaRef.current,
+                  anchorPositionSec: sec,
+                  anchorUpdatedUnixMs: now,
+                  positionSec: sec,
+                };
                 setLivePosition(sec);
                 invoke<MediaState>("media_seek", { positionSec: sec })
                   .then((st) => {
-                    if (!st) return;
-                    setMedia(st);
-                    setLivePosition(computeLivePosition(st, Date.now()));
+                    if (!st || !mountedRef.current) return;
+                    if (mediaEventSeqRef.current !== seekSeq || mediaScrubbingRef.current) return;
+                    const stPos = computeLivePosition(st, Date.now());
                     if (st.seekRejected) {
+                      pendingSeekRef.current = null;
+                      setMedia(st);
+                      setLivePosition(stPos);
                       showSeekHint(
                         t("cc.seekRejected", {
                           source: st.sourceApp || t("cc.thisPlayer"),
                         })
                       );
+                      return;
                     }
+                    setMedia(st);
+                    const pending = pendingSeekRef.current;
+                    if (
+                      pending &&
+                      Date.now() < pending.untilMs &&
+                      Math.abs(stPos - pending.targetSec) > 3.5
+                    ) {
+                      return;
+                    }
+                    pendingSeekRef.current = null;
+                    setLivePosition(stPos);
                   })
                   .catch(() => {});
               }}

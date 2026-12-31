@@ -372,6 +372,7 @@ where
 struct OptimisticSeekHold {
     until: Instant,
     pre_seek_updated_ticks: i64,
+    pre_seek_pos_sec: f64,
     target_pos_sec: f64,
     set_at_unix_ms: f64,
 }
@@ -505,7 +506,8 @@ impl Drop for SessionSubscription {
 
 pub(crate) fn should_hold_prev_during_track_switch(prev: &MediaState, next: &MediaState) -> bool {
     let prev_valid = prev.has_session && (prev.is_playing || !prev.title.trim().is_empty());
-    let next_empty = !next.has_session || (!next.is_playing && next.title.trim().is_empty());
+    let next_empty =
+        !next.has_session || (next.title.trim().is_empty() && next.artist.trim().is_empty());
     prev_valid && next_empty
 }
 
@@ -702,7 +704,8 @@ fn read_session_state_from_session(
         Err(_) => (false, 1.0, false),
     };
 
-    if !is_playing && title.trim().is_empty() && artist.trim().is_empty() {
+    let both_empty = title.trim().is_empty() && artist.trim().is_empty();
+    if both_empty && (!is_playing || timeline_tracker.is_tracking_named_aumid(&raw_aumid)) {
         return MediaState::default();
     }
 
@@ -713,7 +716,12 @@ fn read_session_state_from_session(
             let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
             let updated = tl.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
             let dur = ticks_to_secs(end.saturating_sub(start));
-            let cur = ticks_to_secs(pos.saturating_sub(start)).clamp(0.0, dur.max(0.0));
+            let raw_cur = ticks_to_secs(pos.saturating_sub(start));
+            let cur = if dur > 0.0 {
+                raw_cur.clamp(0.0, dur)
+            } else {
+                raw_cur.max(0.0)
+            };
             (cur, dur, updated)
         }
         Err(_) => (0.0, 0.0, 0),
@@ -732,6 +740,7 @@ fn read_session_state_from_session(
             duration_sec,
             last_updated_ticks,
             is_playing,
+            playback_rate,
             now_ms,
         },
     );
@@ -742,14 +751,34 @@ fn read_session_state_from_session(
         *seek_hold = None;
     }
 
-    // Keep optimistic seek target briefly until player pushes a newer LastUpdatedTime
+    // Keep optimistic seek target briefly until player settles near the target
     if let Some(hold) = seek_hold.as_ref() {
         let player_updated =
             last_updated_ticks != 0 && last_updated_ticks != hold.pre_seek_updated_ticks;
-        if player_updated || Instant::now() >= hold.until {
+        let updated_extrap = extrapolate_position(
+            raw_anchor_pos,
+            win_ticks_to_unix_ms(last_updated_ticks).unwrap_or(now_ms),
+            now_ms,
+            duration_sec,
+            is_playing,
+            playback_rate,
+        );
+        let close_to_target = (updated_extrap - hold.target_pos_sec).abs() <= 3.5;
+        let moved_toward_target = (updated_extrap - hold.target_pos_sec).abs()
+            < (hold.pre_seek_pos_sec - hold.target_pos_sec).abs() - 0.5;
+        let settled_after_seek = win_ticks_to_unix_ms(last_updated_ticks)
+            .is_some_and(|ms| ms >= hold.set_at_unix_ms + 250.0)
+            && moved_toward_target;
+        if Instant::now() >= hold.until
+            || (player_updated && (close_to_target || settled_after_seek))
+        {
             *seek_hold = None;
         } else {
-            anchor_position_sec = hold.target_pos_sec.clamp(0.0, duration_sec.max(0.0));
+            anchor_position_sec = if duration_sec > 0.0 {
+                hold.target_pos_sec.clamp(0.0, duration_sec)
+            } else {
+                hold.target_pos_sec.max(0.0)
+            };
             anchor_updated_unix_ms = hold.set_at_unix_ms;
         }
     }
@@ -820,7 +849,8 @@ fn states_meaningfully_different(a: &MediaState, b: &MediaState) -> bool {
         || a.thumbnail_data_url != b.thumbnail_data_url
         || a.seek_rejected != b.seek_rejected
         || (a.anchor_position_sec - b.anchor_position_sec).abs() >= 0.15
-        || (a.anchor_updated_unix_ms - b.anchor_updated_unix_ms).abs() >= 80.0
+        || ((a.is_playing || b.is_playing)
+            && (a.anchor_updated_unix_ms - b.anchor_updated_unix_ms).abs() >= 80.0)
         || (a.duration_sec - b.duration_sec).abs() >= 0.5
         || (a.playback_rate - b.playback_rate).abs() >= 0.01
 }
@@ -906,6 +936,7 @@ impl MediaController {
                                 MediaCmd::RefreshNow | MediaCmd::MediaPropertiesUpdated => {
                                     let mut force_thumb =
                                         matches!(cmd, MediaCmd::MediaPropertiesUpdated);
+                                    let mut handled_action = false;
                                     // Coalesce bursty WinRT events arriving within the same tick
                                     while let Ok(next) = rx.try_recv() {
                                         match next {
@@ -914,6 +945,7 @@ impl MediaController {
                                                 force_thumb = true;
                                             }
                                             other => {
+                                                handled_action = true;
                                                 Self::handle_action_cmd(
                                                     other,
                                                     mgr_opt,
@@ -934,24 +966,26 @@ impl MediaController {
                                             }
                                         }
                                     }
-                                    if let Some(mgr) = mgr_opt {
-                                        Self::sync_and_read(
-                                            mgr,
-                                            &tx_worker,
-                                            &mut sess_sub,
-                                            &mut thumb_cache,
-                                            &mut timeline_tracker,
-                                            &mut seek_hold,
-                                            &mut track_switch_hold_until,
-                                            &mut pinned_aumid,
-                                            &latest_worker,
-                                            &sessions_worker,
-                                            &mut prev_state,
-                                            &mut prev_sessions,
-                                            on_change.as_deref(),
-                                            on_sessions_change.as_deref(),
-                                            force_thumb,
-                                        );
+                                    if !handled_action {
+                                        if let Some(mgr) = mgr_opt {
+                                            Self::sync_and_read(
+                                                mgr,
+                                                &tx_worker,
+                                                &mut sess_sub,
+                                                &mut thumb_cache,
+                                                &mut timeline_tracker,
+                                                &mut seek_hold,
+                                                &mut track_switch_hold_until,
+                                                &mut pinned_aumid,
+                                                &latest_worker,
+                                                &sessions_worker,
+                                                &mut prev_state,
+                                                &mut prev_sessions,
+                                                on_change.as_deref(),
+                                                on_sessions_change.as_deref(),
+                                                force_thumb,
+                                            );
+                                        }
                                     }
                                 }
                                 other => {
@@ -1156,6 +1190,7 @@ impl MediaController {
                     let tl = s.GetTimelineProperties()?;
                     let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
                     let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
+                    let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
                     let min_seek = tl.MinSeekTime().map(|t| t.Duration).unwrap_or(0);
                     let max_seek = tl.MaxSeekTime().map(|t| t.Duration).unwrap_or(0);
                     let pre_updated = tl.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
@@ -1167,8 +1202,9 @@ impl MediaController {
                     if ok {
                         timeline_tracker.notify_user_seek();
                         *seek_hold = Some(OptimisticSeekHold {
-                            until: Instant::now() + Duration::from_millis(550),
+                            until: Instant::now() + Duration::from_millis(1000),
                             pre_seek_updated_ticks: pre_updated,
+                            pre_seek_pos_sec: ticks_to_secs(pos.saturating_sub(start)),
                             target_pos_sec: ticks_to_secs(clamped_target.saturating_sub(start)),
                             set_at_unix_ms: now_unix_ms(),
                         });
@@ -1298,11 +1334,15 @@ impl MediaController {
             Some(session) => {
                 let raw_ptr = session.as_raw() as usize;
                 let aumid = session_aumid(&session);
+                let prev_aumid = sess_sub.as_ref().map(|sub| sub.aumid.as_str());
                 let needs_resub = match sess_sub.as_ref() {
                     Some(sub) => sub.raw_ptr != raw_ptr || sub.aumid != aumid,
                     None => true,
                 };
                 if needs_resub {
+                    if prev_aumid.is_some_and(|p| p != aumid) {
+                        *seek_hold = None;
+                    }
                     *sess_sub = Some(SessionSubscription::new(session.clone(), aumid, tx_worker));
                 }
                 read_session_state_from_session(
@@ -1664,8 +1704,17 @@ mod tests {
             ..Default::default()
         };
 
+        let blank_playing = MediaState {
+            has_session: true,
+            title: String::new(),
+            artist: String::new(),
+            is_playing: true,
+            ..Default::default()
+        };
+
         assert!(should_hold_prev_during_track_switch(&playing, &empty_blip));
         assert!(should_hold_prev_during_track_switch(&playing, &blank_paused));
+        assert!(should_hold_prev_during_track_switch(&playing, &blank_playing));
         assert!(should_hold_prev_during_track_switch(&paused_titled, &empty_blip));
         assert!(!should_hold_prev_during_track_switch(&playing, &next_track));
         assert!(!should_hold_prev_during_track_switch(&empty_blip, &empty_blip));

@@ -153,6 +153,7 @@ interface NotchWeatherTabProps {
   weather: WeatherStateDto;
   onWeatherChange: (next: WeatherStateDto) => void;
   onEditingChange?: (editing: boolean) => void;
+  onRequestKeyboardFocus?: (active: boolean) => Promise<void>;
 }
 
 export function NotchWeatherTab({
@@ -160,6 +161,7 @@ export function NotchWeatherTab({
   weather,
   onWeatherChange,
   onEditingChange,
+  onRequestKeyboardFocus,
 }: NotchWeatherTabProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [editingCity, setEditingCity] = useState(false);
@@ -171,6 +173,7 @@ export function NotchWeatherTab({
   const [refreshPulseSeq, setRefreshPulseSeq] = useState(0);
   const [savingCity, setSavingCity] = useState(false);
   const [cityOptions, setCityOptions] = useState<WeatherCityOptionDto[]>([]);
+  const [activeOptionIdx, setActiveOptionIdx] = useState(-1);
   const [cityError, setCityError] = useState<string | null>(null);
   const [cityBtnHover, setCityBtnHover] = useState(false);
   const [hoveredHour, setHoveredHour] = useState<number | null>(null);
@@ -181,27 +184,50 @@ export function NotchWeatherTab({
   const refreshDoneTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
   const awaitingLocationGrantRef = useRef(false);
+  const didSelectOnOpenRef = useRef(false);
   const cityInputRef = useRef<HTMLInputElement | null>(null);
   const onEditingChangeRef = useRef(onEditingChange);
   onEditingChangeRef.current = onEditingChange;
+  const onRequestKeyboardFocusRef = useRef(onRequestKeyboardFocus);
+  onRequestKeyboardFocusRef.current = onRequestKeyboardFocus;
 
   useEffect(() => {
-    if (editingCity) {
-      onEditingChangeRef.current?.(true);
-      void invoke("set_notch_keyboard_focus", { active: true })
-        .then(() => {
-          window.requestAnimationFrame(() => {
-            cityInputRef.current?.focus();
-            cityInputRef.current?.select();
-          });
-        })
-        .catch(() => {});
-      return () => {
-        onEditingChangeRef.current?.(false);
-        void invoke("set_notch_keyboard_focus", { active: false }).catch(() => {});
-      };
-    }
-    return undefined;
+    if (!editingCity) return undefined;
+    let cancelled = false;
+    onEditingChangeRef.current?.(true);
+    const req = onRequestKeyboardFocusRef.current
+      ? onRequestKeyboardFocusRef.current(true)
+      : Promise.resolve();
+    void req
+      .then(() => {
+        if (cancelled || !mountedRef.current) return;
+        window.requestAnimationFrame(() => {
+          if (cancelled || !mountedRef.current) return;
+          const el = cityInputRef.current;
+          if (!el) return;
+          el.focus();
+          if (!didSelectOnOpenRef.current) {
+            didSelectOnOpenRef.current = true;
+            el.select();
+          }
+        });
+      })
+      .catch(() => {});
+
+    const handleWinFocus = () => {
+      if (cancelled || !mountedRef.current) return;
+      const el = cityInputRef.current;
+      if (el && document.activeElement !== el) {
+        el.focus();
+      }
+    };
+    window.addEventListener("focus", handleWinFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", handleWinFocus);
+      onEditingChangeRef.current?.(false);
+      void onRequestKeyboardFocusRef.current?.(false).catch(() => {});
+    };
   }, [editingCity]);
 
   useEffect(() => {
@@ -258,6 +284,7 @@ export function NotchWeatherTab({
       if (!mountedRef.current) return;
       if (result.status === "fulfilled" && result.value && result.value.available) {
         onWeatherChange(result.value);
+        setShowLocPermHint(Boolean(result.value.locationPermissionNeeded));
         setRefreshPulseSeq((n) => n + 1);
         setRefreshDoneLabel(t("weather.updated"));
         setRefreshDone(true);
@@ -350,23 +377,29 @@ export function NotchWeatherTab({
   useEffect(() => {
     if (!editingCity) {
       setCityOptions([]);
+      setActiveOptionIdx(-1);
       return;
     }
     const q = cityQuery.trim();
     if (q.length < 2) {
       setCityOptions([]);
+      setActiveOptionIdx(-1);
       return;
     }
     let cancelled = false;
     const tid = window.setTimeout(() => {
       void invoke<WeatherCityOptionDto[]>("search_weather_cities", { query: q })
         .then((opts) => {
-          if (!cancelled && Array.isArray(opts)) {
+          if (!cancelled && mountedRef.current && Array.isArray(opts)) {
             setCityOptions(opts.slice(0, 4));
+            setActiveOptionIdx(-1);
           }
         })
         .catch(() => {
-          if (!cancelled) setCityOptions([]);
+          if (!cancelled && mountedRef.current) {
+            setCityOptions([]);
+            setActiveOptionIdx(-1);
+          }
         });
     }, 260);
     return () => {
@@ -376,44 +409,56 @@ export function NotchWeatherTab({
   }, [editingCity, cityQuery]);
 
   const handleSelectCityOption = async (opt: WeatherCityOptionDto) => {
+    if (savingCity) return;
     setSavingCity(true);
     setCityError(null);
     setCityOptions([]);
+    setActiveOptionIdx(-1);
     try {
       const updated = await invoke<WeatherStateDto>("set_weather_coordinates", {
         lat: opt.lat,
         lon: opt.lon,
         city: opt.name,
       });
+      if (!mountedRef.current) return;
       if (updated) onWeatherChange(updated);
       setShowLocPermHint(false);
       setEditingCity(false);
       setCityQuery("");
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
       setCityError(msg || t("weather.cityNotFound"));
     } finally {
-      setSavingCity(false);
+      if (mountedRef.current) {
+        setSavingCity(false);
+      }
     }
   };
 
   const handleSaveCity = async () => {
+    if (savingCity) return;
     const q = cityQuery.trim();
     if (!q) return;
     setSavingCity(true);
     setCityError(null);
     try {
       const updated = await invoke<WeatherStateDto>("set_weather_city", { query: q });
+      if (!mountedRef.current) return;
       if (updated) onWeatherChange(updated);
       setShowLocPermHint(false);
       setCityOptions([]);
+      setActiveOptionIdx(-1);
       setEditingCity(false);
       setCityQuery("");
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
       setCityError(msg || t("weather.cityNotFound"));
     } finally {
-      setSavingCity(false);
+      if (mountedRef.current) {
+        setSavingCity(false);
+      }
     }
   };
 
@@ -457,6 +502,15 @@ export function NotchWeatherTab({
         <Cloud size={32} opacity={0.55} />
         <div style={{ fontSize: 13, fontWeight: 650 }}>{t("weather.noData")}</div>
         <form
+          data-notch-managed-edit="true"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              e.currentTarget.querySelector("input")?.blur();
+              setCityError(null);
+            }
+          }}
           onSubmit={(e) => {
             e.preventDefault();
             void handleSaveCity();
@@ -469,19 +523,25 @@ export function NotchWeatherTab({
             placeholder={t("weather.searchPlaceholder")}
             onChange={(e) => setCityQuery(e.target.value)}
             onPointerDown={(e) => {
+              e.stopPropagation();
               const el = e.currentTarget;
               onEditingChangeRef.current?.(true);
-              void invoke("set_notch_keyboard_focus", { active: true })
-                .then(() => el.focus())
+              const req = onRequestKeyboardFocusRef.current
+                ? onRequestKeyboardFocusRef.current(true)
+                : Promise.resolve();
+              void req
+                .then(() => {
+                  if (mountedRef.current) el.focus();
+                })
                 .catch(() => {});
             }}
             onFocus={() => {
               onEditingChangeRef.current?.(true);
-              void invoke("set_notch_keyboard_focus", { active: true }).catch(() => {});
+              void onRequestKeyboardFocusRef.current?.(true).catch(() => {});
             }}
             onBlur={() => {
               onEditingChangeRef.current?.(false);
-              void invoke("set_notch_keyboard_focus", { active: false }).catch(() => {});
+              void onRequestKeyboardFocusRef.current?.(false).catch(() => {});
             }}
             style={{
               flex: 1,
@@ -499,6 +559,7 @@ export function NotchWeatherTab({
           <button
             type="submit"
             disabled={!cityQuery.trim() || savingCity}
+            onMouseDown={(e) => e.preventDefault()}
             className="shelf-seg-btn active"
             style={{
               background: "var(--accent)",
@@ -519,6 +580,7 @@ export function NotchWeatherTab({
               transition: "background 160ms ease, color 160ms ease",
             }}
             disabled={locating || refreshing}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleDetectLocation()}
             title={t("weather.detectLocationTooltip")}
             aria-label={t("weather.detectLocationTooltip")}
@@ -544,6 +606,7 @@ export function NotchWeatherTab({
               transition: "background 160ms ease, color 160ms ease",
             }}
             disabled={refreshing || locating}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleRefresh()}
             title={t("weather.retry")}
             aria-label={t("weather.retry")}
@@ -602,6 +665,17 @@ export function NotchWeatherTab({
           {editingCity ? (
             <form
               className="weather-city-input-enter"
+              data-notch-managed-edit="true"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCityOptions([]);
+                  setActiveOptionIdx(-1);
+                  setEditingCity(false);
+                  setCityError(null);
+                }
+              }}
               onSubmit={(e) => {
                 e.preventDefault();
                 void handleSaveCity();
@@ -611,23 +685,37 @@ export function NotchWeatherTab({
               <input
                 ref={cityInputRef}
                 type="text"
-                autoFocus
+                role="combobox"
+                aria-expanded={cityOptions.length > 0}
+                aria-activedescendant={
+                  activeOptionIdx >= 0 && cityOptions[activeOptionIdx]
+                    ? `weather-city-opt-${activeOptionIdx}`
+                    : undefined
+                }
                 value={cityQuery}
                 placeholder={t("weather.cityPlaceholder")}
                 onChange={(e) => setCityQuery(e.target.value)}
                 onPointerDown={(e) => {
-                  const el = e.currentTarget;
+                  e.stopPropagation();
                   onEditingChangeRef.current?.(true);
-                  void invoke("set_notch_keyboard_focus", { active: true })
-                    .then(() => el.focus())
-                    .catch(() => {});
+                  void onRequestKeyboardFocusRef.current?.(true).catch(() => {});
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
-                    setCityOptions([]);
-                    setEditingCity(false);
-                    setCityError(null);
+                  if (e.key === "ArrowDown" && cityOptions.length > 0) {
+                    e.preventDefault();
+                    setActiveOptionIdx((prev) => (prev + 1) % cityOptions.length);
+                  } else if (e.key === "ArrowUp" && cityOptions.length > 0) {
+                    e.preventDefault();
+                    setActiveOptionIdx((prev) =>
+                      prev <= 0 ? cityOptions.length - 1 : prev - 1
+                    );
+                  } else if (
+                    e.key === "Enter" &&
+                    activeOptionIdx >= 0 &&
+                    cityOptions[activeOptionIdx]
+                  ) {
+                    e.preventDefault();
+                    void handleSelectCityOption(cityOptions[activeOptionIdx]);
                   }
                 }}
                 style={{
@@ -646,6 +734,7 @@ export function NotchWeatherTab({
               />
               {cityOptions.length > 0 && (
                 <div
+                  role="listbox"
                   style={{
                     position: "absolute",
                     top: 26,
@@ -663,6 +752,7 @@ export function NotchWeatherTab({
                   }}
                 >
                   {cityOptions.map((opt, idx) => {
+                    const isActive = idx === activeOptionIdx;
                     const sub = [
                       opt.region.replace(/^Estado de /i, ""),
                       opt.country,
@@ -671,13 +761,17 @@ export function NotchWeatherTab({
                       .join(", ");
                     return (
                       <button
+                        id={`weather-city-opt-${idx}`}
+                        role="option"
+                        aria-selected={isActive}
                         key={`${opt.name}-${opt.lat}-${opt.lon}-${idx}`}
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleSelectCityOption(opt)}
                         style={{
                           appearance: "none",
                           border: "none",
-                          background: "transparent",
+                          background: isActive ? "rgba(255,255,255,0.14)" : "transparent",
                           color: "#fff",
                           textAlign: "left",
                           borderRadius: 7,
@@ -688,12 +782,8 @@ export function NotchWeatherTab({
                           gap: 1,
                           fontFamily: "inherit",
                         }}
-                        onMouseEnter={(e) => {
-                          e.currentTarget.style.background = "rgba(255,255,255,0.12)";
-                        }}
-                        onMouseLeave={(e) => {
-                          e.currentTarget.style.background = "transparent";
-                        }}
+                        onMouseEnter={() => setActiveOptionIdx(idx)}
+                        onMouseLeave={() => setActiveOptionIdx((prev) => (prev === idx ? -1 : prev))}
                       >
                         <span style={{ fontSize: 10.5, fontWeight: 660, lineHeight: 1.15 }}>
                           {opt.name}
@@ -719,6 +809,7 @@ export function NotchWeatherTab({
               <button
                 type="submit"
                 disabled={savingCity || !cityQuery.trim()}
+                onMouseDown={(e) => e.preventDefault()}
                 className="shelf-icon-btn"
                 title={t("weather.saveCity")}
                 style={{ width: 20, height: 20, color: "#6ee7b7" }}
@@ -729,7 +820,10 @@ export function NotchWeatherTab({
                 type="button"
                 className="shelf-icon-btn"
                 title={t("weather.cancel")}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  setCityOptions([]);
+                  setActiveOptionIdx(-1);
                   setEditingCity(false);
                   setCityError(null);
                 }}
@@ -744,8 +838,14 @@ export function NotchWeatherTab({
                 type="button"
                 onMouseEnter={() => setCityBtnHover(true)}
                 onMouseLeave={() => setCityBtnHover(false)}
-                onClick={() => {
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCityBtnHover(false);
+                  onEditingChangeRef.current?.(true);
+                  didSelectOnOpenRef.current = false;
                   setCityQuery(weather.city || "");
+                  setActiveOptionIdx(-1);
                   setEditingCity(true);
                   setCityError(null);
                 }}
