@@ -6,9 +6,18 @@ const MAX_CACHE_ENTRIES: usize = 36;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct LyricWordDto {
+    pub time_sec: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct LyricLineDto {
     pub time_sec: f64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<LyricWordDto>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -100,9 +109,65 @@ fn parse_lrc_offset_ms(tag: &str) -> Option<f64> {
     ms.is_finite().then_some(ms)
 }
 
+/// Parses Enhanced LRC inline word tags (`<mm:ss.xx>word` / `<mm:ss.xxx>word`)
+/// into `(clean_text, words)`. Returns an empty `words` vec for plain LRC lines.
+fn parse_enhanced_words(raw: &str) -> (String, Vec<LyricWordDto>) {
+    if !raw.contains('<') || !raw.contains('>') {
+        return (raw.trim().to_string(), Vec::new());
+    }
+    let mut clean = String::with_capacity(raw.len());
+    let mut words: Vec<LyricWordDto> = Vec::new();
+    let mut rest = raw;
+    let mut pending_time: Option<f64> = None;
+
+    while let Some(open_idx) = rest.find('<') {
+        let before = &rest[..open_idx];
+        let after_open = &rest[open_idx + 1..];
+        let Some(close_idx) = after_open.find('>') else {
+            break;
+        };
+        let inside = &after_open[..close_idx];
+        if let Some(t) = parse_lrc_timestamp(inside) {
+            if !before.is_empty() {
+                clean.push_str(before);
+                let token = before.trim();
+                if !token.is_empty() {
+                    if let Some(prev_t) = pending_time.take() {
+                        words.push(LyricWordDto {
+                            time_sec: prev_t,
+                            text: token.to_string(),
+                        });
+                    }
+                }
+            }
+            pending_time = Some(t);
+            rest = &after_open[close_idx + 1..];
+        } else {
+            clean.push_str(&rest[..open_idx + 1 + close_idx + 1]);
+            rest = &after_open[close_idx + 1..];
+        }
+    }
+
+    if !rest.is_empty() {
+        clean.push_str(rest);
+        let token = rest.trim();
+        if !token.is_empty() {
+            if let Some(prev_t) = pending_time.take() {
+                words.push(LyricWordDto {
+                    time_sec: prev_t,
+                    text: token.to_string(),
+                });
+            }
+        }
+    }
+
+    let normalized_clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    (normalized_clean, words)
+}
+
 /// Parses an LRC string into sorted `LyricLineDto` entries.
 /// Supports `[mm:ss.xx]`, `[mm:ss.xxx]`, multi-timestamp lines (`[00:12.00][01:02.50]Chorus`),
-/// LRC `[offset:N]` tags (milliseconds: positive advances lyrics, negative delays them),
+/// Enhanced LRC word tags (`<00:12.50>word`), LRC `[offset:N]` tags (milliseconds),
 /// and normalizes non-breaking spaces (`\u{00A0}`) to standard ASCII spaces.
 pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
     let mut lines = Vec::new();
@@ -134,14 +199,15 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
         }
 
         let normalized = rest.replace('\u{00A0}', " ");
-        let text = normalized.trim();
+        let (text, words) = parse_enhanced_words(&normalized);
         if timestamps.is_empty() || text.is_empty() {
             continue;
         }
         for time_sec in timestamps {
             lines.push(LyricLineDto {
                 time_sec,
-                text: text.to_string(),
+                text: text.clone(),
+                words: words.clone(),
             });
         }
     }
@@ -151,6 +217,9 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
         for line in &mut lines {
             // Standard LRC spec: +offset displays lyrics earlier (subtract shift), -offset later.
             line.time_sec = (line.time_sec - shift_sec).max(0.0);
+            for w in &mut line.words {
+                w.time_sec = (w.time_sec - shift_sec).max(0.0);
+            }
         }
     }
 
@@ -278,5 +347,21 @@ mod tests {
         let minus = "[offset:-250]\n[00:10.00]Delayed";
         let m = parse_lrc(minus);
         assert!((m[0].time_sec - 10.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_lrc_supports_enhanced_word_timestamps_and_offset() {
+        let sample = "[offset:+200]\n[00:10.00]<00:10.00>Hello <00:10.50>bright <00:11.25>world";
+        let parsed = parse_lrc(sample);
+        assert_eq!(parsed.len(), 1);
+        assert!((parsed[0].time_sec - 9.8).abs() < 1e-6);
+        assert_eq!(parsed[0].text, "Hello bright world");
+        assert_eq!(parsed[0].words.len(), 3);
+        assert_eq!(parsed[0].words[0].text, "Hello");
+        assert!((parsed[0].words[0].time_sec - 9.8).abs() < 1e-6);
+        assert_eq!(parsed[0].words[1].text, "bright");
+        assert!((parsed[0].words[1].time_sec - 10.3).abs() < 1e-6);
+        assert_eq!(parsed[0].words[2].text, "world");
+        assert!((parsed[0].words[2].time_sec - 11.05).abs() < 1e-6);
     }
 }

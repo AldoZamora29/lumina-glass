@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowUpFromLine,
+  Bell,
   Bluetooth,
   Check,
   ChevronLeft,
@@ -25,6 +26,7 @@ import {
   resolveBluetoothVisualKind,
   type BluetoothVisualKind,
 } from "./btVisuals";
+import type { NotificationItemDto } from "./NotchNotificationsTab";
 import {
   formatDriveCapacity,
   type LiveActivityItem,
@@ -138,6 +140,8 @@ export interface NotchLiveActivityBannerProps {
   onMouseEnter: () => void;
   onMouseLeave: () => void;
   onVirtualDesktopChanged: (next: VirtualDesktopStateDto) => void;
+  onOpenNotification?: (item: NotificationItemDto) => void;
+  onDismissNotification?: (id: string | number) => void;
 }
 
 export function NotchLiveActivityBanner({
@@ -148,15 +152,19 @@ export function NotchLiveActivityBanner({
   onMouseEnter,
   onMouseLeave,
   onVirtualDesktopChanged,
+  onOpenNotification,
+  onDismissNotification,
 }: NotchLiveActivityBannerProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [ejectState, setEjectState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [ejectMsg, setEjectMsg] = useState<string>("");
   const [vdBusy, setVdBusy] = useState(false);
+  const [notifIconBroken, setNotifIconBroken] = useState(false);
 
   useEffect(() => {
     setEjectState("idle");
     setEjectMsg("");
+    setNotifIconBroken(false);
   }, [activity.key]);
 
   const stopAnd = (e: MouseEvent, fn: () => void) => {
@@ -346,6 +354,71 @@ export function NotchLiveActivityBanner({
               <X size={12} />
             </button>
           </>
+        );
+      })()}
+
+      {activity.kind === "notification" && (() => {
+        const item = activity.payload;
+        return (
+          <div
+            role="button"
+            tabIndex={0}
+            className="notch-live-notif-row"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenNotification?.(item);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenNotification?.(item);
+              }
+            }}
+          >
+            <div className="notch-live-icon notif">
+              {item.iconDataUrl && !notifIconBroken ? (
+                <img
+                  src={item.iconDataUrl}
+                  alt=""
+                  draggable={false}
+                  onError={() => setNotifIconBroken(true)}
+                  style={{ width: "100%", height: "100%", objectFit: "contain", padding: 3 }}
+                />
+              ) : (
+                <Bell size={15} />
+              )}
+            </div>
+            <div className="notch-live-meta">
+              <div className="notch-live-kicker">
+                {item.appName || t("toast.defaultApp")}
+              </div>
+              <div className="notch-live-title" title={item.title || item.body}>
+                {item.title || item.body}
+              </div>
+              {item.title && item.body && (
+                <div className="notch-live-sub" title={item.body}>
+                  {item.body}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              className="shelf-icon-btn"
+              aria-label={t("toast.dismissAria")}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onDismissNotification) {
+                  onDismissNotification(item.id);
+                } else {
+                  onDismiss();
+                }
+              }}
+              style={{ width: 20, height: 20, flexShrink: 0 }}
+            >
+              <X size={12} />
+            </button>
+          </div>
         );
       })()}
 

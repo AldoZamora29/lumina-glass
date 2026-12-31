@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { NotificationItemDto } from "./NotchNotificationsTab";
 
 export interface BluetoothLiveEventDto {
   id: string;
@@ -58,6 +59,13 @@ export type LiveActivityItem =
     }
   | {
       key: string;
+      kind: "notification";
+      createdAt: number;
+      durationMs: number;
+      payload: NotificationItemDto;
+    }
+  | {
+      key: string;
       kind: "virtual-desktop";
       createdAt: number;
       durationMs: number;
@@ -67,8 +75,10 @@ export type LiveActivityItem =
 export function getLiveActivityPriority(kind: LiveActivityItem["kind"]): number {
   switch (kind) {
     case "usb":
-      return 3;
+      return 4;
     case "bluetooth":
+      return 3;
+    case "notification":
       return 2;
     case "virtual-desktop":
       return 1;
@@ -95,8 +105,8 @@ export interface LiveActivityQueueState {
 
 /**
  * Pure priority queue reducer for ephemeral Notch Live Activities.
- * - `usb` (3) > `bluetooth` (2) > `virtual-desktop` (1)
- * - Same-kind `virtual-desktop` updates replace in-place cleanly when active.
+ * - `usb` (4) > `bluetooth` (3) > `notification` (2) > `virtual-desktop` (1)
+ * - Same-kind `virtual-desktop` and `notification` updates replace in-place cleanly.
  * - Higher priority events preempt lower ones and push the displaced item back to queue.
  */
 export function enqueueLiveActivity(
@@ -110,6 +120,10 @@ export function enqueueLiveActivity(
   }
 
   if (incoming.kind === "virtual-desktop" && active.kind === "virtual-desktop") {
+    return { active: incoming, queue };
+  }
+
+  if (incoming.kind === "notification" && active.kind === "notification") {
     return { active: incoming, queue };
   }
 
@@ -139,9 +153,11 @@ export function enqueueLiveActivity(
   const activePrio = getLiveActivityPriority(active.kind);
 
   if (incomingPrio > activePrio) {
-    const filteredQueue = queue.filter(
-      (item) => !(item.kind === "virtual-desktop" && incoming.kind === "virtual-desktop")
-    );
+    const filteredQueue = queue.filter((item) => {
+      if (incoming.kind === "virtual-desktop" && item.kind === "virtual-desktop") return false;
+      if (incoming.kind === "notification" && item.kind === "notification") return false;
+      return true;
+    });
     const nextQueue = [active, ...filteredQueue].slice(0, 6);
     return { active: incoming, queue: nextQueue };
   }
@@ -149,6 +165,14 @@ export function enqueueLiveActivity(
   if (incoming.kind === "virtual-desktop") {
     const withoutVd = queue.filter((item) => item.kind !== "virtual-desktop");
     return { active, queue: [...withoutVd, incoming].slice(0, 6) };
+  }
+
+  if (incoming.kind === "notification") {
+    const withoutNotif = queue.filter((item) => item.kind !== "notification");
+    const nextQueue = [...withoutNotif, incoming]
+      .sort((a, b) => getLiveActivityPriority(b.kind) - getLiveActivityPriority(a.kind))
+      .slice(0, 6);
+    return { active, queue: nextQueue };
   }
 
   const nextQueue = [...queue, incoming]
@@ -196,11 +220,58 @@ export function useNotchLiveActivities({
   }, []);
 
   const push = useCallback((item: LiveActivityItem) => {
-    if (!enabledRef.current) return;
+    if (item.kind !== "notification" && !enabledRef.current) return;
     if (dndRef.current && item.kind !== "virtual-desktop") return;
     if (expandedRef.current) return;
     setState((prev) => enqueueLiveActivity(prev, item));
   }, []);
+
+  const pushNotification = useCallback(
+    (notif: NotificationItemDto) => {
+      push({
+        key: `notif-${String(notif.id)}-${Date.now()}`,
+        kind: "notification",
+        createdAt: Date.now(),
+        durationMs: 5000,
+        payload: notif,
+      });
+    },
+    [push]
+  );
+
+  const dismissNotificationById = useCallback(
+    (id: string | number) => {
+      const targetId = String(id);
+      setState((prev) => {
+        const nextQueue = prev.queue.filter(
+          (item) => !(item.kind === "notification" && String(item.payload.id) === targetId)
+        );
+        if (
+          prev.active &&
+          prev.active.kind === "notification" &&
+          String(prev.active.payload.id) === targetId
+        ) {
+          clearTimer();
+          setHovered(false);
+          return dequeueNextLiveActivity({ active: prev.active, queue: nextQueue });
+        }
+        return nextQueue.length === prev.queue.length ? prev : { ...prev, queue: nextQueue };
+      });
+    },
+    [clearTimer]
+  );
+
+  const clearInlineNotifications = useCallback(() => {
+    setState((prev) => {
+      const nextQueue = prev.queue.filter((item) => item.kind !== "notification");
+      if (prev.active?.kind === "notification") {
+        clearTimer();
+        setHovered(false);
+        return dequeueNextLiveActivity({ active: prev.active, queue: nextQueue });
+      }
+      return nextQueue.length === prev.queue.length ? prev : { ...prev, queue: nextQueue };
+    });
+  }, [clearTimer]);
 
   const dismissActivity = useCallback(() => {
     clearTimer();
@@ -219,11 +290,24 @@ export function useNotchLiveActivities({
     setState((prev) => enqueueLiveActivity(prev, item));
   }, []);
 
+  // When expanded, clear everything. When non-notification Live Activities toggle turns off, keep inline notifications.
   useEffect(() => {
-    if (!enabled || expanded) {
+    if (expanded) {
       clearTimer();
       setHovered(false);
       setState({ active: null, queue: [] });
+      return;
+    }
+    if (!enabled) {
+      setState((prev) => {
+        const nextQueue = prev.queue.filter((item) => item.kind === "notification");
+        if (prev.active && prev.active.kind !== "notification") {
+          clearTimer();
+          setHovered(false);
+          return dequeueNextLiveActivity({ active: prev.active, queue: nextQueue });
+        }
+        return nextQueue.length === prev.queue.length ? prev : { ...prev, queue: nextQueue };
+      });
     }
   }, [enabled, expanded, clearTimer]);
 
@@ -281,6 +365,9 @@ export function useNotchLiveActivities({
   return {
     activeActivity: state.active,
     dismissActivity,
+    pushNotification,
+    dismissNotificationById,
+    clearInlineNotifications,
     updateVirtualDesktop,
     setBannerHovered: setHovered,
   };

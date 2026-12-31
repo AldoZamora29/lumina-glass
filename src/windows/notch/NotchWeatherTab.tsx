@@ -174,6 +174,7 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
   const mountedRef = useRef(true);
   const refreshDoneTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
+  const awaitingLocationGrantRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -387,6 +388,19 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
       setSavingCity(false);
     }
   };
+
+  const mountedHandleDetectRef = useRef(handleDetectLocation);
+  mountedHandleDetectRef.current = handleDetectLocation;
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (!awaitingLocationGrantRef.current) return;
+      awaitingLocationGrantRef.current = false;
+      void mountedHandleDetectRef.current();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
 
   const isDay = weather.isDay !== false;
   const hourly = (weather.hourly ?? []).slice(0, 6);
@@ -805,7 +819,11 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
             <button
               type="button"
               onClick={() => {
-                void invoke("open_system_uri", { uri: "ms-settings:privacy-location" }).catch(() => {});
+                awaitingLocationGrantRef.current = true;
+                void invoke("open_system_uri", { uri: "ms-settings:privacy-location" }).catch(() => {
+                  awaitingLocationGrantRef.current = false;
+                  showTempError(t("weather.detectLocationError"));
+                });
               }}
               style={{
                 appearance: "none",

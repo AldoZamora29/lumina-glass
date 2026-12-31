@@ -61,4 +61,29 @@ describe("computeInlineLiveCapsule", () => {
     expect(cap.y).toBe(10);
     expect(cap.f).toBe(0);
   });
+
+  it("sizes inline notification capsule generously for icon, title, and body", () => {
+    const cap = computeInlineLiveCapsule(
+      {
+        key: "notif-1",
+        kind: "notification",
+        createdAt: 0,
+        durationMs: 5000,
+        payload: {
+          id: 1,
+          appName: "WhatsApp",
+          aumid: "WhatsApp",
+          title: "Nuevo mensaje",
+          body: "Hola!",
+          timestampMs: 1,
+        },
+      },
+      true,
+      6
+    );
+    expect(cap.w).toBe(404);
+    expect(cap.h).toBe(62);
+    expect(cap.y).toBe(0);
+    expect(cap.f).toBe(14);
+  });
 });

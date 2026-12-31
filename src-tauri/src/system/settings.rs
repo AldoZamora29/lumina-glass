@@ -127,6 +127,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_notch_notification_style() -> String {
+    "inline".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -149,6 +153,8 @@ pub struct AppSettings {
     pub notch_smart_hide_delay_ms: u64,
     pub notch_handle_notifications: bool,
     pub notch_suppress_windows_toasts: bool,
+    #[serde(default = "default_notch_notification_style")]
+    pub notch_notification_style: String,
     #[serde(default = "default_true")]
     pub notch_live_activities_enabled: bool,
     pub media_art_bg_opacity: f64,
@@ -223,6 +229,7 @@ impl Default for AppSettings {
             notch_smart_hide_delay_ms: 1500,
             notch_handle_notifications: true,
             notch_suppress_windows_toasts: true,
+            notch_notification_style: default_notch_notification_style(),
             notch_live_activities_enabled: true,
             media_art_bg_opacity: 0.25,
             launch_at_startup: false,
@@ -310,6 +317,9 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
     }
     if !matches!(s.notch_display_mode.as_str(), "fixed" | "smart") {
         s.notch_display_mode = "fixed".to_string();
+    }
+    if !matches!(s.notch_notification_style.as_str(), "inline" | "toast") {
+        s.notch_notification_style = "inline".to_string();
     }
     s.notch_smart_hide_delay_ms = s.notch_smart_hide_delay_ms.clamp(300, 15000);
     s.media_art_bg_opacity = clamp_finite(s.media_art_bg_opacity, 0.25, 0.0, 0.85);
@@ -948,5 +958,22 @@ mod tests {
         let bad = sanitize_settings(bad);
         assert_eq!(bad.performance_mode, "eco");
         assert!(bad.power_saver_mode);
+    }
+
+    #[test]
+    fn notch_notification_style_defaults_to_inline_and_sanitizes() {
+        let legacy: AppSettings = serde_json::from_str(r#"{ "notchEnabled": true }"#).unwrap();
+        let legacy = sanitize_settings(legacy);
+        assert_eq!(legacy.notch_notification_style, "inline");
+
+        let toast: AppSettings =
+            serde_json::from_str(r#"{ "notchNotificationStyle": "toast" }"#).unwrap();
+        let toast = sanitize_settings(toast);
+        assert_eq!(toast.notch_notification_style, "toast");
+
+        let invalid: AppSettings =
+            serde_json::from_str(r#"{ "notchNotificationStyle": "popup" }"#).unwrap();
+        let invalid = sanitize_settings(invalid);
+        assert_eq!(invalid.notch_notification_style, "inline");
     }
 }

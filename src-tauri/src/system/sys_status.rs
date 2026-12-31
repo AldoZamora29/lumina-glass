@@ -387,6 +387,9 @@ pub fn is_allowed_system_uri(uri: &str) -> bool {
             | "ms-availablenetworks:"
             | "ms-settings:network-wifi"
             | "ms-settings:bluetooth"
+            | "ms-settings:privacy-location"
+            | "ms-settings:privacy-notifications"
+            | "ms-settings:sound"
             | "ms-phone:"
             | "ms-settings:"
     )
@@ -686,6 +689,9 @@ mod tests {
         assert!(is_allowed_system_uri("ms-screenclip:"));
         assert!(is_allowed_system_uri("ms-availablenetworks:"));
         assert!(is_allowed_system_uri("ms-settings:bluetooth"));
+        assert!(is_allowed_system_uri("ms-settings:privacy-location"));
+        assert!(is_allowed_system_uri("ms-settings:privacy-notifications"));
+        assert!(is_allowed_system_uri("ms-settings:sound"));
         assert!(!is_allowed_system_uri("cmd.exe"));
         assert!(!is_allowed_system_uri("https://example.com"));
     }

@@ -62,12 +62,12 @@ export function NotchExpandedHeader({
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   const tabs: { id: NotchTab; label: string; icon: ReactNode }[] = [
-    { id: "control", label: t("header.tab.control"), icon: <SlidersHorizontal size={11} /> },
-    { id: "weather", label: t("header.tab.weather"), icon: <CloudSun size={11} /> },
-    { id: "music", label: t("header.tab.music"), icon: <Music2 size={11} /> },
-    { id: "clock", label: t("header.tab.clock"), icon: <Clock size={11} /> },
-    { id: "metrics", label: t("header.tab.metrics"), icon: <Activity size={11} /> },
-    { id: "shelf", label: t("header.tab.shelf"), icon: <FolderOpen size={11} /> },
+    { id: "control", label: t("header.tab.control"), icon: <SlidersHorizontal size={10} /> },
+    { id: "weather", label: t("header.tab.weather"), icon: <CloudSun size={10} /> },
+    { id: "music", label: t("header.tab.music"), icon: <Music2 size={10} /> },
+    { id: "clock", label: t("header.tab.clock"), icon: <Clock size={10} /> },
+    { id: "metrics", label: t("header.tab.metrics"), icon: <Activity size={10} /> },
+    { id: "shelf", label: t("header.tab.shelf"), icon: <FolderOpen size={10} /> },
   ];
 
   return (
@@ -108,18 +108,34 @@ export function NotchExpandedHeader({
         style={{
           flex: 1,
           minHeight: 0,
-          padding: "2px 14px 13px",
+          padding: "2px 12px 13px",
           display: "flex",
           flexDirection: "column",
           gap: 9,
         }}
       >
       {/* Tab Navigation with sliding indicator */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 6,
+          width: "100%",
+          minWidth: 0,
+        }}
+      >
         <div
           ref={tabBarRef}
           className="notch-tab-bar"
-          style={{ position: "relative", display: "flex", alignItems: "center", gap: 1 }}
+          style={{
+            position: "relative",
+            display: "flex",
+            alignItems: "center",
+            gap: 1,
+            minWidth: 0,
+            flexShrink: 1,
+          }}
         >
           {tabIndicator.ready && !showNotifications && (
             <span
@@ -143,9 +159,11 @@ export function NotchExpandedHeader({
                 style={{
                   position: "relative",
                   zIndex: 1,
-                  padding: "4px 6.5px",
-                  fontSize: 10.5,
-                  gap: 3.5,
+                  padding: "3.5px 5.5px",
+                  fontSize: 10,
+                  lineHeight: 1.15,
+                  whiteSpace: "nowrap",
+                  gap: 3,
                   background: "transparent",
                   borderColor: "transparent",
                 }}
@@ -157,7 +175,7 @@ export function NotchExpandedHeader({
           })}
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 3, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 2, flexShrink: 0 }}>
           {!showNotifications && pinCurrentKind && (
             <button
               type="button"
@@ -166,9 +184,9 @@ export function NotchExpandedHeader({
               onClick={() => {
                 void invoke("pin_desktop_widget", { kind: pinCurrentKind }).catch(() => {});
               }}
-              style={{ color: "var(--accent)" }}
+              style={{ width: 21, height: 21, color: "var(--accent)" }}
             >
-              <Pin size={11.5} />
+              <Pin size={11} />
             </button>
           )}
           <button
@@ -177,8 +195,9 @@ export function NotchExpandedHeader({
             title={t("header.spotlight")}
             aria-label={t("header.spotlight")}
             onClick={onOpenSpotlight}
+            style={{ width: 21, height: 21 }}
           >
-            <Search size={12} />
+            <Search size={11.5} />
           </button>
           <button
             type="button"
@@ -188,13 +207,15 @@ export function NotchExpandedHeader({
             onClick={onToggleNotifications}
             style={{
               position: "relative",
+              width: 21,
+              height: 21,
               color: showNotifications ? "#ffffff" : undefined,
               background: showNotifications ? "var(--accent-soft)" : undefined,
             }}
           >
             <Bell
               key={notifPulseSeq}
-              size={12}
+              size={11.5}
               className={notifRinging ? "notif-bell-ring" : undefined}
             />
             {notifCount > 0 && (
@@ -203,15 +224,15 @@ export function NotchExpandedHeader({
                 className="tabular-nums timer-pill-pop"
                 style={{
                   position: "absolute",
-                  top: 1,
-                  right: 1,
-                  minWidth: 12,
-                  height: 12,
-                  padding: "0 3px",
+                  top: 0,
+                  right: 0,
+                  minWidth: 11.5,
+                  height: 11.5,
+                  padding: "0 2.5px",
                   borderRadius: 999,
                   background: "var(--accent)",
                   color: "#052030",
-                  fontSize: 8,
+                  fontSize: 7.5,
                   fontWeight: 800,
                   display: "inline-flex",
                   alignItems: "center",
@@ -229,8 +250,9 @@ export function NotchExpandedHeader({
             title={t("header.settings")}
             aria-label={t("header.openSettingsAria")}
             onClick={onOpenSettings}
+            style={{ width: 21, height: 21 }}
           >
-            <Settings2 size={12} />
+            <Settings2 size={11.5} />
           </button>
         </div>
       </div>

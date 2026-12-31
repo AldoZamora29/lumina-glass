@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
+import { MediaScrubber } from "../../components/MediaScrubber";
 import {
   ConnectivitySubmenu,
   invokeWithTimeout,
@@ -485,14 +486,12 @@ export function NotchControlTab({
 
   const draggingAudioRef = useRef(false);
   const draggingBrightRef = useRef(false);
-  const seekBarRef = useRef<HTMLDivElement | null>(null);
   const draggingSeekRef = useRef(false);
-  const [seekDragPct, setSeekDragPct] = useState<number | null>(null);
-  const [hoverSeekBar, setHoverSeekBar] = useState(false);
+  const [isSeeking, setIsSeeking] = useState(false);
   const [mediaHovered, setMediaHovered] = useState(false);
   const [prevBtnPulse, setPrevBtnPulse] = useState(0);
   const [nextBtnPulse, setNextBtnPulse] = useState(0);
-  const showTimeline = mediaHovered || seekDragPct !== null || Boolean(seekHint);
+  const showTimeline = mediaHovered || isSeeking || Boolean(seekHint);
   const artBgOpacity = Math.max(0, Math.min(0.85, mediaArtBgOpacity ?? 0.25));
   const cleanSource =
     media.sourceApp && !/screensketch/i.test(media.sourceApp) ? media.sourceApp : "";
@@ -873,22 +872,8 @@ export function NotchControlTab({
 
   const mediaDuration = media.hasSession ? Math.max(0, media.durationSec) : 0;
   const baseMediaPos = livePosition ?? media.positionSec;
-  const effectiveMediaPos =
-    seekDragPct !== null
-      ? seekDragPct * mediaDuration
-      : Math.min(baseMediaPos, mediaDuration || baseMediaPos);
-  const mediaProgressPct =
-    mediaDuration > 0
-      ? Math.max(0, Math.min(100, (effectiveMediaPos / mediaDuration) * 100))
-      : 0;
-
-  const pctFromSeekClientX = (clientX: number) => {
-    const el = seekBarRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  };
+  const mediaTrackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}|${trackSwapSeq}`;
+  void formatDuration;
 
   return (
     <div
@@ -1523,180 +1508,31 @@ export function NotchControlTab({
                 "max-height 260ms var(--ease-fluid), opacity 200ms ease, transform 260ms var(--ease-spring)",
             }}
           >
-            <div
-              ref={seekBarRef}
-              role="slider"
-              tabIndex={media.hasSession && mediaDuration > 0 ? 0 : -1}
-              aria-label={t("media.seekAria")}
-              aria-valuemin={0}
-              aria-valuemax={Math.round(mediaDuration)}
-              aria-valuenow={Math.round(effectiveMediaPos)}
-              aria-disabled={!media.hasSession || !media.canSeek || mediaDuration <= 0}
-              onMouseEnter={() => setHoverSeekBar(true)}
-              onMouseLeave={() => setHoverSeekBar(false)}
-              onKeyDown={(e) => {
-                if (!media.hasSession || mediaDuration <= 0) return;
-                if (!media.canSeek) {
-                  if (
-                    e.key === "ArrowLeft" ||
-                    e.key === "ArrowRight" ||
-                    e.key === "Home" ||
-                    e.key === "End"
-                  ) {
-                    e.preventDefault();
-                    onUnsupportedSeek?.();
-                  }
-                  return;
-                }
-                if (e.key === "ArrowLeft") {
-                  e.preventDefault();
-                  onSeek?.(Math.max(0, effectiveMediaPos - (e.shiftKey ? 15 : 5)));
-                } else if (e.key === "ArrowRight") {
-                  e.preventDefault();
-                  onSeek?.(Math.min(mediaDuration, effectiveMediaPos + (e.shiftKey ? 15 : 5)));
-                } else if (e.key === "Home") {
-                  e.preventDefault();
-                  onSeek?.(0);
-                } else if (e.key === "End") {
-                  e.preventDefault();
-                  onSeek?.(mediaDuration);
-                }
+            <MediaScrubber
+              hasSession={media.hasSession}
+              durationSec={mediaDuration}
+              livePosition={baseMediaPos}
+              canSeek={media.canSeek}
+              trackResetKey={mediaTrackResetKey}
+              seekHint={seekHint}
+              compact
+              accentOnHover
+              labels={{
+                seekAria: t("media.seekAria"),
+                seekTooltip: t("media.seekTooltip"),
+                seekUnsupported: t("media.seekUnsupportedShort", {
+                  source: media.sourceApp || t("media.thisPlayer"),
+                }),
+                noActiveMedia: t("control.noActiveMedia"),
               }}
-              title={
-                !media.hasSession
-                  ? t("control.noActiveMedia")
-                  : media.canSeek
-                  ? t("media.seekTooltip")
-                  : t("media.seekUnsupportedShort", {
-                      source: media.sourceApp || t("media.thisPlayer"),
-                    })
-              }
-              onPointerDown={(e) => {
-                if (!media.hasSession || mediaDuration <= 0) return;
-                if (!media.canSeek) {
-                  onUnsupportedSeek?.();
-                  return;
-                }
-                e.currentTarget.setPointerCapture(e.pointerId);
-                const pct = pctFromSeekClientX(e.clientX);
-                draggingSeekRef.current = true;
-                setSeekDragPct(pct);
+              onSeek={(sec) => onSeek?.(sec)}
+              onUnsupportedSeek={onUnsupportedSeek}
+              onScrubbingChange={(scrubbing) => {
+                draggingSeekRef.current = scrubbing;
+                setIsSeeking(scrubbing);
                 emitScrubbingState();
               }}
-              onPointerMove={(e) => {
-                if (!draggingSeekRef.current) return;
-                const pct = pctFromSeekClientX(e.clientX);
-                setSeekDragPct(pct);
-              }}
-              onPointerUp={(e) => {
-                if (!draggingSeekRef.current) return;
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-                const pct = pctFromSeekClientX(e.clientX);
-                draggingSeekRef.current = false;
-                setSeekDragPct(null);
-                emitScrubbingState();
-                onSeek?.(pct * mediaDuration);
-              }}
-              onPointerCancel={() => {
-                if (!draggingSeekRef.current) return;
-                draggingSeekRef.current = false;
-                setSeekDragPct(null);
-                emitScrubbingState();
-              }}
-              style={{
-                position: "relative",
-                height: 14,
-                display: "flex",
-                alignItems: "center",
-                cursor:
-                  media.hasSession && mediaDuration > 0
-                    ? media.canSeek
-                      ? "pointer"
-                      : "not-allowed"
-                    : "default",
-                touchAction: "none",
-              }}
-            >
-              <div
-                style={{
-                  position: "relative",
-                  width: "100%",
-                  height: hoverSeekBar || seekDragPct !== null ? 5 : 4,
-                  borderRadius: 999,
-                  background: "rgba(255, 255, 255, 0.16)",
-                  transition: "height 120ms ease",
-                }}
-              >
-                <div
-                  style={{
-                    width: `${mediaProgressPct}%`,
-                    height: "100%",
-                    borderRadius: 999,
-                    background:
-                      hoverSeekBar || seekDragPct !== null
-                        ? "var(--accent)"
-                        : "rgba(255, 255, 255, 0.9)",
-                    transition:
-                      seekDragPct !== null
-                        ? "none"
-                        : "width 140ms linear, background 120ms ease",
-                  }}
-                />
-                {media.hasSession && media.canSeek && (hoverSeekBar || seekDragPct !== null) && (
-                  <div
-                    className="media-scrubber-knob-pop"
-                    style={{
-                      position: "absolute",
-                      left: `${mediaProgressPct}%`,
-                      top: "50%",
-                      width: 10,
-                      height: 10,
-                      borderRadius: "50%",
-                      background: "#ffffff",
-                      boxShadow: "0 1px 6px rgba(0, 0, 0, 0.5)",
-                      transform: "translate(-50%, -50%)",
-                      pointerEvents: "none",
-                    }}
-                  />
-                )}
-              </div>
-            </div>
-
-            <div
-              className="tabular-nums"
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                fontSize: 9.5,
-                lineHeight: 1.1,
-                color: seekHint ? "#fbbf24" : "rgba(255, 255, 255, 0.55)",
-              }}
-            >
-              {seekHint ? (
-                <span
-                  style={{
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    fontWeight: 600,
-                  }}
-                >
-                  {seekHint}
-                </span>
-              ) : (
-                <>
-                  <span>{formatDuration(effectiveMediaPos)}</span>
-                  <span>
-                    {mediaDuration > 0
-                      ? `-${formatDuration(Math.max(0, mediaDuration - effectiveMediaPos))}`
-                      : "--:--"}
-                  </span>
-                </>
-              )}
-            </div>
+            />
           </div>
 
           <div

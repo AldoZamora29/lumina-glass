@@ -31,10 +31,12 @@ import {
   invokeWithTimeout,
   type BluetoothMenuStateDto,
 } from "../../components/ConnectivitySubmenu";
+import { MediaScrubber } from "../../components/MediaScrubber";
 import { createTranslator, resolveLanguage, type ResolvedLanguage } from "../../shared/i18n";
 import { APPS_I18N } from "../../shared/i18n/apps";
 import type { AppSettings } from "../../shared/settings";
 import { EMPTY_MEDIA_STATE, type MediaState } from "../notch/MusicTab";
+import { computeLivePosition } from "../notch/types";
 import { VerticalGlassSlider } from "../side-hud/VerticalGlassSlider";
 import type { AudioStateDto, SystemStatusDto, TimerStateDto } from "./DockApp";
 
@@ -140,6 +142,15 @@ export function ControlCenterContent({
   const resolvedLang = lang ?? resolveLanguage("auto");
   const t = createTranslator(APPS_I18N, resolvedLang);
   const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
+  const [livePosition, setLivePosition] = useState(0);
+  const [mediaHovered, setMediaHovered] = useState(false);
+  const [mediaScrubbing, setMediaScrubbing] = useState(false);
+  const [seekHint, setSeekHint] = useState<string | null>(null);
+  const mediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
+  mediaRef.current = media;
+  const mediaScrubbingRef = useRef(false);
+  mediaScrubbingRef.current = mediaScrubbing;
+  const seekHintTimerRef = useRef<number | null>(null);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
   const [brightness, setBrightness] = useState<BrightnessState>({
     level: 50,
@@ -257,9 +268,12 @@ export function ControlCenterContent({
 
   useEffect(() => {
     let cancelled = false;
-    const unlistenMedia = listen<MediaState>("media:changed", (ev) =>
-      setMedia(ev.payload)
-    );
+    const unlistenMedia = listen<MediaState>("media:changed", (ev) => {
+      setMedia(ev.payload);
+      if (!mediaScrubbingRef.current) {
+        setLivePosition(computeLivePosition(ev.payload, Date.now()));
+      }
+    });
     const unlistenBright = listen<BrightnessState>("brightness:changed", (ev) =>
       setBrightness(ev.payload)
     );
@@ -316,7 +330,14 @@ export function ControlCenterContent({
       return () => window.clearTimeout(tid);
     }
     setActiveSubmenu(null);
-    invoke<MediaState>("get_media_state").then(setMedia).catch(() => {});
+    invoke<MediaState>("get_media_state")
+      .then((st) => {
+        setMedia(st);
+        if (!mediaScrubbingRef.current) {
+          setLivePosition(computeLivePosition(st, Date.now()));
+        }
+      })
+      .catch(() => {});
     invoke<AudioStateDto>("get_audio_state").then(onAudioChange).catch(() => {});
     invoke<BrightnessState>("get_brightness_state").then(setBrightness).catch(() => {});
     invoke<AppSettings>("get_app_settings")
@@ -430,6 +451,40 @@ export function ControlCenterContent({
       window.clearTimeout(tid);
     };
   }, [validThumb]);
+
+  useEffect(() => {
+    if (!isOpen || !media.hasSession || !media.isPlaying) return;
+    setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
+    const id = window.setInterval(() => {
+      if (!mediaScrubbingRef.current) {
+        setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
+      }
+    }, 200);
+    return () => clearInterval(id);
+  }, [isOpen, media.hasSession, media.isPlaying, media.anchorPositionSec, media.anchorUpdatedUnixMs]);
+
+  useEffect(() => {
+    return () => {
+      if (seekHintTimerRef.current !== null) {
+        window.clearTimeout(seekHintTimerRef.current);
+        seekHintTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const showSeekHint = (msg: string) => {
+    setSeekHint(msg);
+    if (seekHintTimerRef.current !== null) {
+      window.clearTimeout(seekHintTimerRef.current);
+    }
+    seekHintTimerRef.current = window.setTimeout(() => {
+      seekHintTimerRef.current = null;
+      setSeekHint(null);
+    }, 2600);
+  };
+
+  const showMediaTimeline = mediaHovered || mediaScrubbing || Boolean(seekHint);
+  const mediaTrackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}`;
 
   const artBgOpacity = Math.max(0, Math.min(0.85, mediaArtBgOpacity ?? 0.25));
 
@@ -696,14 +751,17 @@ export function ControlCenterContent({
 
         <div
           className="cc-card"
+          onMouseEnter={() => setMediaHovered(true)}
+          onMouseLeave={() => setMediaHovered(false)}
           style={{
             position: "relative",
             overflow: "hidden",
-            padding: 11,
+            padding: showMediaTimeline ? "8px 11px" : 11,
             minHeight: 90,
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
+            transition: "padding 220ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         >
           {prevThumb && (
@@ -782,9 +840,9 @@ export function ControlCenterContent({
               style={{
                 appearance: "none",
                 padding: 0,
-                width: 34,
-                height: 34,
-                borderRadius: 10,
+                width: showMediaTimeline ? 28 : 34,
+                height: showMediaTimeline ? 28 : 34,
+                borderRadius: showMediaTimeline ? 8 : 10,
                 overflow: "hidden",
                 background: "rgba(255,255,255,0.12)",
                 border: "1px solid rgba(255,255,255,0.16)",
@@ -793,7 +851,8 @@ export function ControlCenterContent({
                 justifyContent: "center",
                 flexShrink: 0,
                 cursor: media.hasSession ? "pointer" : "default",
-                transition: "transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
+                transition:
+                  "width 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 200ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
             >
               {validThumb ? (
@@ -857,10 +916,68 @@ export function ControlCenterContent({
             style={{
               position: "relative",
               zIndex: 1,
+              maxHeight: showMediaTimeline ? 26 : 0,
+              opacity: showMediaTimeline ? (media.hasSession ? 1 : 0.45) : 0,
+              transform: showMediaTimeline ? "translateY(0)" : "translateY(4px)",
+              overflow: "hidden",
+              pointerEvents: showMediaTimeline ? "auto" : "none",
+              transition:
+                "max-height 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          >
+            <MediaScrubber
+              hasSession={media.hasSession}
+              durationSec={media.durationSec}
+              livePosition={livePosition}
+              canSeek={media.canSeek}
+              trackResetKey={mediaTrackResetKey}
+              seekHint={seekHint}
+              compact
+              accentOnHover
+              labels={{
+                seekAria: t("cc.seekAria"),
+                seekTooltip: t("cc.seekTooltip"),
+                seekUnsupported: t("cc.seekUnsupported", {
+                  source: media.sourceApp || t("cc.thisPlayer"),
+                }),
+                noActiveMedia: t("cc.noMedia"),
+              }}
+              onSeek={(sec) => {
+                setLivePosition(sec);
+                invoke<MediaState>("media_seek", { positionSec: sec })
+                  .then((st) => {
+                    if (!st) return;
+                    setMedia(st);
+                    setLivePosition(computeLivePosition(st, Date.now()));
+                    if (st.seekRejected) {
+                      showSeekHint(
+                        t("cc.seekRejected", {
+                          source: st.sourceApp || t("cc.thisPlayer"),
+                        })
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              }}
+              onUnsupportedSeek={() =>
+                showSeekHint(
+                  t("cc.seekUnsupported", {
+                    source: media.sourceApp || t("cc.thisPlayer"),
+                  })
+                )
+              }
+              onScrubbingChange={setMediaScrubbing}
+            />
+          </div>
+
+          <div
+            style={{
+              position: "relative",
+              zIndex: 1,
               display: "flex",
               alignItems: "center",
               justifyContent: "space-around",
-              paddingTop: 2,
+              paddingTop: showMediaTimeline ? 0 : 2,
             }}
           >
             <button

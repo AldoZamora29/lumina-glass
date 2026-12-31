@@ -32,6 +32,7 @@ export interface AppSettings {
   notchSmartHideDelayMs: number;
   notchHandleNotifications: boolean;
   notchSuppressWindowsToasts: boolean;
+  notchNotificationStyle: "inline" | "toast";
   notchLiveActivitiesEnabled: boolean;
   launchAtStartup: boolean;
   dockEnabled: boolean;
@@ -101,6 +102,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notchSmartHideDelayMs: 1500,
   notchHandleNotifications: true,
   notchSuppressWindowsToasts: true,
+  notchNotificationStyle: "inline",
   notchLiveActivitiesEnabled: true,
   launchAtStartup: false,
   dockEnabled: true,

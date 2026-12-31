@@ -157,6 +157,16 @@ export function computeInlineLiveCapsule(
     };
   }
 
+  if (activity.kind === "notification") {
+    return {
+      w: 404,
+      h: isMacNotch ? 62 : 64,
+      r: isMacNotch ? 22 : 24,
+      y,
+      f,
+    };
+  }
+
   return {
     w: 332,
     h: isMacNotch ? 50 : 52,

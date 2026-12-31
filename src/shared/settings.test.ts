@@ -18,6 +18,7 @@ describe("AppSettings defaults & accent color", () => {
     expect(DEFAULT_APP_SETTINGS.edgeBandTop).toBeLessThan(DEFAULT_APP_SETTINGS.edgeBandBottom);
     expect(["island", "notch"]).toContain(DEFAULT_APP_SETTINGS.notchVisualStyle);
     expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.notchDisplayMode);
+    expect(DEFAULT_APP_SETTINGS.notchNotificationStyle).toBe("inline");
     expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.dockDisplayMode);
     expect(["floating", "notch", "full-width"]).toContain(DEFAULT_APP_SETTINGS.dockVisualStyle);
     expect("captureMode" in DEFAULT_APP_SETTINGS).toBe(false);

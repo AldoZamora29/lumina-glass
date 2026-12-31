@@ -63,6 +63,56 @@ export function NotchSection({ lang, settings, monitors, setField }: NotchSectio
             disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
             onChange={(v) => setField("notchSuppressWindowsToasts", v)}
           />
+          <div
+            style={{
+              padding: "6px 8px",
+              opacity: settings.notchEnabled && settings.notchHandleNotifications ? 1 : 0.45,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 12.2,
+                fontWeight: 550,
+                color: "rgba(255,255,255,0.92)",
+                marginBottom: 6,
+              }}
+            >
+              {t("notch.notifStyleLabel")}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {(
+                [
+                  {
+                    id: "inline",
+                    title: t("notch.notifStyleInlineTitle"),
+                    desc: t("notch.notifStyleInlineDesc"),
+                  },
+                  {
+                    id: "toast",
+                    title: t("notch.notifStyleToastTitle"),
+                    desc: t("notch.notifStyleToastDesc"),
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
+                  className={`settings-preset-card ${
+                    (settings.notchNotificationStyle ?? "inline") === opt.id ? "active" : ""
+                  }`}
+                  onClick={() => setField("notchNotificationStyle", opt.id)}
+                >
+                  <div style={{ fontSize: 11.8, fontWeight: 650, marginBottom: 2 }}>
+                    {opt.title}
+                  </div>
+                  <div style={{ fontSize: 10, color: "rgba(255,255,255,0.58)", lineHeight: 1.32 }}>
+                    {opt.desc}
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
           <SettingToggle
             label={t("notch.liveActivitiesLabel")}
             desc={t("notch.liveActivitiesDesc")}

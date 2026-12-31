@@ -448,6 +448,13 @@
   display: none;
 }
 
+.apple-lyric-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
 .apple-lyric-line {
   appearance: none;
   border: none;
@@ -458,42 +465,48 @@
   font-family: inherit;
   font-size: 13.4px;
   font-weight: 700;
-  line-height: 1.24;
+  line-height: 1.26;
   letter-spacing: -0.02em;
-  color: rgba(255, 255, 255, 0.56);
+  color: rgba(255, 255, 255, 0.54);
   transform-origin: left center;
   border-radius: 8px;
   will-change: transform, opacity, filter;
   transition:
-    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 440ms cubic-bezier(0.22, 1, 0.36, 1),
-    filter 440ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--line-dist, 0) * 18ms),
+    opacity 460ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--line-dist, 0) * 14ms),
+    filter 460ms cubic-bezier(0.22, 1, 0.36, 1),
     color 320ms ease,
     background 180ms ease;
 }
 
 .apple-lyric-line.past {
-  opacity: 0.24;
-  filter: blur(1.2px);
-  transform: scale(0.955) translate3d(0, -2px, 0);
+  opacity: 0.22;
+  filter: blur(1.35px);
+  transform: scale(0.95) translate3d(0, -3px, 0);
 }
 
 .apple-lyric-line.dist-1 {
-  opacity: 0.52;
-  filter: blur(0.4px);
+  opacity: 0.54;
+  filter: blur(0.35px);
   transform: scale(0.975) translate3d(0, 0, 0);
+}
+
+.apple-lyric-line.dist-1.past {
+  opacity: 0.42;
+  filter: blur(0.55px);
+  transform: scale(0.968) translate3d(0, -2px, 0);
 }
 
 .apple-lyric-line.dist-2 {
   opacity: 0.3;
   filter: blur(1.15px);
-  transform: scale(0.955) translate3d(0, 1px, 0);
+  transform: scale(0.955) translate3d(0, 2px, 0);
 }
 
 .apple-lyric-line.dist-far {
-  opacity: 0.16;
-  filter: blur(1.85px);
-  transform: scale(0.94) translate3d(0, 2px, 0);
+  opacity: 0.14;
+  filter: blur(1.9px);
+  transform: scale(0.935) translate3d(0, 3px, 0);
 }
 
 .apple-lyric-line.active {
@@ -501,24 +514,35 @@
   font-weight: 800;
   opacity: 1;
   filter: blur(0px);
-  transform: scale(1.03) translate3d(0, 0, 0);
+  transform: scale(1.035) translate3d(0, 0, 0);
   color: #ffffff;
-  text-shadow: 0 2px 16px rgba(255, 255, 255, 0.22);
 }
 
-.apple-lyric-text-fill {
-  display: inline;
+.apple-lyric-words {
+  display: inline-flex;
+  flex-wrap: wrap;
+  column-gap: 0.26em;
+  row-gap: 0.04em;
+  align-items: baseline;
+}
+
+.apple-lyric-word {
+  display: inline-block;
   background-image: linear-gradient(
     90deg,
     #ffffff 0%,
-    #ffffff var(--line-fill, 0%),
-    rgba(255, 255, 255, 0.44) calc(var(--line-fill, 0%) + 14%),
-    rgba(255, 255, 255, 0.44) 100%
+    #ffffff var(--wp, 0%),
+    rgba(255, 255, 255, 0.4) calc(var(--wp, 0%) + 18%),
+    rgba(255, 255, 255, 0.4) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
+  transform: translate3d(0, calc(var(--wlift, 0) * -1.4px), 0)
+    scale(calc(1 + var(--wlift, 0) * 0.032));
+  filter: drop-shadow(0 0 calc(var(--wglow, 0) * 14px) rgba(255, 255, 255, var(--wglow, 0)));
+  will-change: transform, filter;
 }
 
 .apple-lyrics-scroll:hover .apple-lyric-line {
@@ -535,6 +559,61 @@
   align-items: center;
   gap: 6px;
   padding: 6px 4px;
+}
+
+.apple-interlude-dots.inline {
+  padding: 2px 4px 0;
+  animation: apple-panel-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.apple-sync-pill {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.apple-lyrics-panel:hover .apple-sync-pill,
+.apple-sync-pill.modified {
+  opacity: 0.92;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.apple-sync-btn,
+.apple-sync-readout {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.84);
+  font-family: inherit;
+  font-size: 9.2px;
+  font-weight: 700;
+  cursor: pointer;
+  border-radius: 999px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.apple-sync-btn:hover,
+.apple-sync-readout:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
 }
 
 .apple-interlude-dot {

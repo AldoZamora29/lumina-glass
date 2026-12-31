@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.4.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.4.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.2-x64-setup.exe)
+[![Descargar v2.5.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,23 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.4.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.4.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.4.2-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.5.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.5.0
+
+- **Línea de tiempo sincronizada al cambiar de canción (`media_timeline.rs`):** guardián anti-arrastre que detecta timestamps SMTC obsoletos al pasar de pista (evitando que la barra quede atrapada en el tiempo de la canción anterior) y arranca fluidamente desde `0:00` hasta recibir la posición fresca del reproductor.
+- **Letras más completas y animación cinética palabra por palabra:**
+  - Límite HTTP ampliado de `256 KB` a `2 MB` para no truncar búsquedas extensas de LRCLIB.
+  - Nuevos servidores sincronizados sin clave: **Kugou Music** y **Kuwo Music**, además de respaldo `/suggest` en **Lyrics.ovh** y limpieza de modificadores (`slowed down`, `sped up`, `reverb`, `remix`) en cascada automática **LRCLIB → NetEase → Kugou → Kuwo → Lyrics.ovh**.
+  - Soporte de etiquetas **Enhanced LRC** (`<mm:ss.xx>palabra`), animación 60 FPS por palabra con elevación y brillo vocal, desplazamiento con física de resorte de segundo orden, puntos de interludio instrumental y micro-ajuste de sincronización (`-0.25s` / `+0.25s`) al pasar el cursor.
+- **Paridad de línea de tiempo (`MediaScrubber`):** el atajo multimedia del **Centro de Control del Dock** ahora incluye la misma línea de tiempo interactiva (visible al pasar el cursor, con seek por clic/arrastre/teclado y reseteo automático al cambiar de pista).
+- **Notificaciones integradas como Live Activities:** las notificaciones emergentes ahora se morphing dentro del Notch por defecto, con opción en **Ajustes → Notch** para volver al **Banner clásico** flotante debajo de la isla.
+- **Botón "Activar" ubicación corregido:** se habilitaron `ms-settings:privacy-location`, `ms-settings:privacy-notifications` y `ms-settings:sound` en la lista permitida del backend; además, al volver de Configuración de Windows tras activar Ubicación, el clima detecta tu ubicación exacta automáticamente.
+- **Cabecera expandida del Notch sin recortes:** pestañas y botones de acción (`Pin`, `Buscar`, `Notificaciones`, `Ajustes`) compactados para mantener margen limpio en todas las pestañas tanto en Español como en Inglés.
 
 ---
 

@@ -166,6 +166,9 @@ export function NotchApp() {
   const {
     activeActivity: activeLiveActivity,
     dismissActivity: dismissLiveActivity,
+    pushNotification: pushInlineNotification,
+    dismissNotificationById: dismissInlineNotificationById,
+    clearInlineNotifications,
     updateVirtualDesktop: updateLiveVirtualDesktop,
     setBannerHovered: setLiveBannerHovered,
   } = useNotchLiveActivities({
@@ -591,6 +594,15 @@ export function NotchApp() {
     }
   }, [activeLiveActivity]);
 
+  useEffect(() => {
+    const style = settings.notchNotificationStyle ?? "inline";
+    if (style === "inline") {
+      setNotifToast(null);
+    } else {
+      clearInlineNotifications();
+    }
+  }, [settings.notchNotificationStyle, clearInlineNotifications]);
+
   // Reset broken icon flag when the rendered toast notification icon URL changes
   useEffect(() => {
     setToastIconBroken(false);
@@ -653,17 +665,22 @@ export function NotchApp() {
       if (!expandedRef.current || !showNotificationsRef.current) {
         smartHiddenRef.current = false;
         setSmartHidden(false);
-        setNotifToast(latest);
-        if (notifToastTimerRef.current !== null) {
-          window.clearTimeout(notifToastTimerRef.current);
+        const style = settingsRef.current.notchNotificationStyle ?? "inline";
+        if (style === "toast") {
+          setNotifToast(latest);
+          if (notifToastTimerRef.current !== null) {
+            window.clearTimeout(notifToastTimerRef.current);
+          }
+          notifToastTimerRef.current = window.setTimeout(() => {
+            notifToastTimerRef.current = null;
+            setNotifToast(null);
+          }, 5000);
+        } else {
+          pushInlineNotification(latest);
         }
-        notifToastTimerRef.current = window.setTimeout(() => {
-          notifToastTimerRef.current = null;
-          setNotifToast(null);
-        }, 5000);
       }
     }
-  }, []);
+  }, [pushInlineNotification]);
 
   const refreshSystemStatus = useCallback(() => {
     invoke<SystemStatusDto>("get_system_status")
@@ -1842,6 +1859,14 @@ export function NotchApp() {
     sendBackdropRoi,
   ]);
 
+  const pinCurrentKind =
+    activeTab === "music" ||
+    activeTab === "weather" ||
+    activeTab === "clock" ||
+    activeTab === "metrics"
+      ? activeTab
+      : null;
+
   // Measure active tab pill for smooth sliding indicator (offsetLeft/offsetWidth are transform-invariant)
   useLayoutEffect(() => {
     if (!expanded || showNotifications) {
@@ -1851,7 +1876,7 @@ export function NotchApp() {
     const btn = tabBtnRefs.current[activeTab];
     if (!btn || btn.offsetWidth <= 0) return;
     setTabIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
-  }, [expanded, showNotifications, activeTab, settings.notchVisualStyle, lang]);
+  }, [expanded, showNotifications, activeTab, settings.notchVisualStyle, lang, pinCurrentKind]);
 
   const showTemporarySeekHint = (msg: string) => {
     setSeekHint(msg);
@@ -1919,6 +1944,7 @@ export function NotchApp() {
   };
 
   const dismissNotification = (id: string | number) => {
+    dismissInlineNotificationById(id);
     if (notifToast && String(notifToast.id) === String(id)) {
       setNotifToast(null);
       if (notifToastTimerRef.current !== null) {
@@ -1951,6 +1977,7 @@ export function NotchApp() {
 
   const clearAllNotifications = () => {
     setNotifToast(null);
+    clearInlineNotifications();
     invoke<NotificationsStateDto>("clear_all_notifications")
       .then((ns) => {
         if (ns) setNotifications(ns);
@@ -1993,14 +2020,6 @@ export function NotchApp() {
         setPrivacy((prev) => ({ ...prev, micMuted: prevMuted }));
       });
   }, [privacy.micMuted]);
-
-  const pinCurrentKind =
-    activeTab === "music" ||
-    activeTab === "weather" ||
-    activeTab === "clock" ||
-    activeTab === "metrics"
-      ? activeTab
-      : null;
 
   const compactHeaderInner = useNotchCompactHeader({
     lang,
@@ -2094,6 +2113,11 @@ export function NotchApp() {
               onMouseEnter={() => setLiveBannerHovered(true)}
               onMouseLeave={() => setLiveBannerHovered(false)}
               onVirtualDesktopChanged={updateLiveVirtualDesktop}
+              onOpenNotification={(item) => {
+                dismissInlineNotificationById(item.id);
+                openExpanded({ notifications: true });
+              }}
+              onDismissNotification={dismissNotification}
             />
           ) : null
         }

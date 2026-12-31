@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { computeAppleLyricsLineState } from "./AppleLyricsPanel";
+import {
+  computeAppleLyricsLineState,
+  computeWordProgresses,
+  splitLineWords,
+} from "./AppleLyricsPanel";
 
 describe("computeAppleLyricsLineState", () => {
   const sampleLines = [
@@ -39,5 +43,42 @@ describe("computeAppleLyricsLineState", () => {
     const state = computeAppleLyricsLineState(sampleLines, 21);
     expect(state.activeIdx).toBe(1);
     expect(state.interlude).toBe(true);
+  });
+});
+
+describe("splitLineWords & computeWordProgresses", () => {
+  it("splits words and falls back to music note for blanks", () => {
+    expect(splitLineWords("  Hello   bright world ")).toEqual([
+      "Hello",
+      "bright",
+      "world",
+    ]);
+    expect(splitLineWords("   ")).toEqual(["♪"]);
+  });
+
+  it("sweeps sequentially by character weight when no word timestamps exist", () => {
+    const line = { timeSec: 0, text: "Oh show me love" };
+    const early = computeWordProgresses(line, 0.5, 0.12);
+    expect(early.length).toBe(4);
+    expect(early[0]).toBeGreaterThan(0.5);
+    expect(early[3]).toBe(0);
+
+    const end = computeWordProgresses(line, 3.8, 1.0);
+    expect(end.every((p) => p >= 0.99)).toBe(true);
+  });
+
+  it("uses Enhanced LRC word timestamps when provided", () => {
+    const line = {
+      timeSec: 10,
+      text: "Hello world",
+      words: [
+        { timeSec: 10.0, text: "Hello" },
+        { timeSec: 11.0, text: "world" },
+      ],
+    };
+    const p = computeWordProgresses(line, 11.25, 0.5);
+    expect(p[0]).toBe(1);
+    expect(p[1]).toBeGreaterThan(0.4);
+    expect(p[1]).toBeLessThan(1);
   });
 });

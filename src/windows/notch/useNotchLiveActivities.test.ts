@@ -124,4 +124,50 @@ describe("Notch Live Activities queue & helpers", () => {
     expect(formatDriveCapacity(512 * 1024 * 1024, 128 * 1024 * 1024)).toBe("512 MB");
     expect(formatDriveCapacity(0, 0)).toBe("");
   });
+
+  it("orders notification priority between bluetooth and virtual desktop and replaces in-place", () => {
+    const notif1: LiveActivityItem = {
+      key: "notif-1",
+      kind: "notification",
+      createdAt: 1,
+      durationMs: 5000,
+      payload: {
+        id: 1,
+        appName: "Discord",
+        aumid: "Discord",
+        title: "Hey",
+        body: "First",
+        timestampMs: 1,
+      },
+    };
+    const notif2: LiveActivityItem = {
+      key: "notif-2",
+      kind: "notification",
+      createdAt: 2,
+      durationMs: 5000,
+      payload: {
+        id: 2,
+        appName: "Discord",
+        aumid: "Discord",
+        title: "Hey again",
+        body: "Second",
+        timestampMs: 2,
+      },
+    };
+
+    let st = enqueueLiveActivity({ active: null, queue: [] }, makeVd(1));
+    st = enqueueLiveActivity(st, notif1);
+    expect(st.active?.kind).toBe("notification");
+    expect(st.queue.map((i) => i.kind)).toEqual(["virtual-desktop"]);
+
+    // Newer notification replaces active notification in-place
+    st = enqueueLiveActivity(st, notif2);
+    expect(st.active?.key).toBe("notif-2");
+    expect(st.queue.map((i) => i.kind)).toEqual(["virtual-desktop"]);
+
+    // Bluetooth preempts notification
+    st = enqueueLiveActivity(st, makeBt("AirPods"));
+    expect(st.active?.kind).toBe("bluetooth");
+    expect(st.queue.map((i) => i.kind)).toEqual(["notification", "virtual-desktop"]);
+  });
 });

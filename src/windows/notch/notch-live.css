@@ -72,6 +72,20 @@
   border-color: rgba(255, 255, 255, 0.14);
 }
 
+.notch-live-icon.notif {
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+.notch-live-notif-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+
 .notch-live-meta {
   flex: 1;
   min-width: 0;

@@ -213,6 +213,11 @@ const ES = {
   "notch.notificationsDesc": "Intercepta y presenta las notificaciones recientes dentro de la isla",
   "notch.suppressToastsLabel": "Ocultar banners nativos de Windows",
   "notch.suppressToastsDesc": "Evita que los avisos emergentes nativos se superpongan al Notch",
+  "notch.notifStyleLabel": "Estilo de notificaciones emergentes",
+  "notch.notifStyleInlineTitle": "Integrado en el Notch",
+  "notch.notifStyleInlineDesc": "Muestra las notificaciones dentro del Notch como las Live Activities.",
+  "notch.notifStyleToastTitle": "Banner clásico",
+  "notch.notifStyleToastDesc": "Muestra una cápsula separada debajo del Notch.",
   "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB y escritorios)",
   "notch.liveActivitiesDesc":
     "Muestra píldoras animadas al conectar dispositivos, unidades USB o cambiar de escritorio virtual",
@@ -608,6 +613,11 @@ const EN: Record<keyof typeof ES, string> = {
   "notch.notificationsDesc": "Intercepts and displays recent notifications inside the island",
   "notch.suppressToastsLabel": "Suppress native Windows banners",
   "notch.suppressToastsDesc": "Prevents native toast popups from overlapping the Notch",
+  "notch.notifStyleLabel": "Popup notification style",
+  "notch.notifStyleInlineTitle": "Integrated in Notch",
+  "notch.notifStyleInlineDesc": "Shows notifications inside the Notch just like Live Activities.",
+  "notch.notifStyleToastTitle": "Classic banner",
+  "notch.notifStyleToastDesc": "Shows a separate floating capsule below the Notch.",
   "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB & desktops)",
   "notch.liveActivitiesDesc":
     "Shows animated pills when connecting devices, USB drives, or switching virtual desktops",

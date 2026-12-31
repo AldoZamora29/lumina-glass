@@ -2,6 +2,7 @@ pub use crate::system::media_sessions::{
     is_ignored_smtc_source, pick_preferred_session_index, pretty_source_app, MediaSessionInfoDto,
     SessionCandidate,
 };
+use crate::system::media_timeline::{TimelineSample, TrackIdentity, TrackTimelineTracker};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, GenericImageView, ImageEncoder};
@@ -368,12 +369,6 @@ where
     fresh
 }
 
-struct SyntheticAnchor {
-    key: (String, String, String, bool),
-    raw_pos_sec: f64,
-    updated_unix_ms: f64,
-}
-
 struct OptimisticSeekHold {
     until: Instant,
     pre_seek_updated_ticks: i64,
@@ -661,7 +656,7 @@ fn read_thumbnail_data_url(
 fn read_session_state_from_session(
     session: &GlobalSystemMediaTransportControlsSession,
     thumb_cache: &mut Option<ThumbCache>,
-    synth_anchor: &mut Option<SyntheticAnchor>,
+    timeline_tracker: &mut TrackTimelineTracker,
     seek_hold: &mut Option<OptimisticSeekHold>,
     force_thumb_refresh: bool,
 ) -> MediaState {
@@ -725,32 +720,26 @@ fn read_session_state_from_session(
     };
 
     let now_ms = now_unix_ms();
-    let mut anchor_position_sec = raw_anchor_pos;
-    let mut anchor_updated_unix_ms = match win_ticks_to_unix_ms(last_updated_ticks) {
-        Some(ms) => {
-            *synth_anchor = None;
-            ms
-        }
-        None => {
-            let key = (raw_aumid.clone(), title.clone(), artist.clone(), is_playing);
-            let ms = match synth_anchor.as_ref() {
-                Some(prev)
-                    if prev.key == key && (prev.raw_pos_sec - raw_anchor_pos).abs() < 0.05 =>
-                {
-                    prev.updated_unix_ms
-                }
-                _ => {
-                    *synth_anchor = Some(SyntheticAnchor {
-                        key,
-                        raw_pos_sec: raw_anchor_pos,
-                        updated_unix_ms: now_ms,
-                    });
-                    now_ms
-                }
-            };
-            ms
-        }
+    let track_id = TrackIdentity {
+        aumid: raw_aumid.clone(),
+        title: title.clone(),
+        artist: artist.clone(),
     };
+    let resolved_tl = timeline_tracker.resolve(
+        track_id,
+        TimelineSample {
+            raw_pos_sec: raw_anchor_pos,
+            duration_sec,
+            last_updated_ticks,
+            is_playing,
+            now_ms,
+        },
+    );
+    let mut anchor_position_sec = resolved_tl.anchor_pos_sec;
+    let mut anchor_updated_unix_ms = resolved_tl.anchor_updated_unix_ms;
+    if resolved_tl.track_changed {
+        *seek_hold = None;
+    }
 
     // Keep optimistic seek target briefly until player pushes a newer LastUpdatedTime
     if let Some(hold) = seek_hold.as_ref() {
@@ -806,16 +795,16 @@ fn read_session_state_from_session(
 fn read_session_state(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     thumb_cache: &mut Option<ThumbCache>,
-    synth_anchor: &mut Option<SyntheticAnchor>,
+    timeline_tracker: &mut TrackTimelineTracker,
     seek_hold: &mut Option<OptimisticSeekHold>,
 ) -> MediaState {
     let Some(session) = pick_best_session(manager) else {
         *thumb_cache = None;
-        *synth_anchor = None;
+        timeline_tracker.reset();
         *seek_hold = None;
         return MediaState::default();
     };
-    read_session_state_from_session(&session, thumb_cache, synth_anchor, seek_hold, true)
+    read_session_state_from_session(&session, thumb_cache, timeline_tracker, seek_hold, true)
 }
 
 fn states_meaningfully_different(a: &MediaState, b: &MediaState) -> bool {
@@ -829,8 +818,8 @@ fn states_meaningfully_different(a: &MediaState, b: &MediaState) -> bool {
         || a.can_seek != b.can_seek
         || a.thumbnail_data_url != b.thumbnail_data_url
         || a.seek_rejected != b.seek_rejected
-        || (a.anchor_position_sec - b.anchor_position_sec).abs() >= 0.25
-        || (a.anchor_updated_unix_ms - b.anchor_updated_unix_ms).abs() >= 150.0
+        || (a.anchor_position_sec - b.anchor_position_sec).abs() >= 0.15
+        || (a.anchor_updated_unix_ms - b.anchor_updated_unix_ms).abs() >= 80.0
         || (a.duration_sec - b.duration_sec).abs() >= 0.5
         || (a.playback_rate - b.playback_rate).abs() >= 0.01
 }
@@ -867,7 +856,7 @@ impl MediaController {
                 let mut mgr_sub: Option<ManagerSubscription> = None;
                 let mut sess_sub: Option<SessionSubscription> = None;
                 let mut thumb_cache: Option<ThumbCache> = None;
-                let mut synth_anchor: Option<SyntheticAnchor> = None;
+                let mut timeline_tracker = TrackTimelineTracker::new();
                 let mut seek_hold: Option<OptimisticSeekHold> = None;
                 let mut track_switch_hold_until: Option<Instant> = None;
                 let mut prev_state = MediaState::default();
@@ -892,7 +881,7 @@ impl MediaController {
                         &tx_worker,
                         &mut sess_sub,
                         &mut thumb_cache,
-                        &mut synth_anchor,
+                        &mut timeline_tracker,
                         &mut seek_hold,
                         &mut track_switch_hold_until,
                         &mut pinned_aumid,
@@ -930,7 +919,7 @@ impl MediaController {
                                                     &tx_worker,
                                                     &mut sess_sub,
                                                     &mut thumb_cache,
-                                                    &mut synth_anchor,
+                                                    &mut timeline_tracker,
                                                     &mut seek_hold,
                                                     &mut track_switch_hold_until,
                                                     &mut pinned_aumid,
@@ -950,7 +939,7 @@ impl MediaController {
                                             &tx_worker,
                                             &mut sess_sub,
                                             &mut thumb_cache,
-                                            &mut synth_anchor,
+                                            &mut timeline_tracker,
                                             &mut seek_hold,
                                             &mut track_switch_hold_until,
                                             &mut pinned_aumid,
@@ -971,7 +960,7 @@ impl MediaController {
                                         &tx_worker,
                                         &mut sess_sub,
                                         &mut thumb_cache,
-                                        &mut synth_anchor,
+                                        &mut timeline_tracker,
                                         &mut seek_hold,
                                         &mut track_switch_hold_until,
                                         &mut pinned_aumid,
@@ -993,7 +982,7 @@ impl MediaController {
                                     &tx_worker,
                                     &mut sess_sub,
                                     &mut thumb_cache,
-                                    &mut synth_anchor,
+                                    &mut timeline_tracker,
                                     &mut seek_hold,
                                     &mut track_switch_hold_until,
                                     &mut pinned_aumid,
@@ -1031,7 +1020,7 @@ impl MediaController {
         tx_worker: &mpsc::Sender<MediaCmd>,
         sess_sub: &mut Option<SessionSubscription>,
         thumb_cache: &mut Option<ThumbCache>,
-        synth_anchor: &mut Option<SyntheticAnchor>,
+        timeline_tracker: &mut TrackTimelineTracker,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
         pinned_aumid: &mut Option<String>,
@@ -1049,7 +1038,7 @@ impl MediaController {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
                 *thumb_cache = None;
-                *synth_anchor = None;
+                timeline_tracker.reset();
                 *seek_hold = None;
                 *track_switch_hold_until = None;
                 let st = Self::sync_and_read_opt(
@@ -1057,7 +1046,7 @@ impl MediaController {
                     tx_worker,
                     sess_sub,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     track_switch_hold_until,
                     pinned_aumid,
@@ -1082,7 +1071,7 @@ impl MediaController {
                     tx_worker,
                     sess_sub,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     track_switch_hold_until,
                     pinned_aumid,
@@ -1114,7 +1103,7 @@ impl MediaController {
                     tx_worker,
                     sess_sub,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     track_switch_hold_until,
                     pinned_aumid,
@@ -1146,7 +1135,7 @@ impl MediaController {
                     tx_worker,
                     sess_sub,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     track_switch_hold_until,
                     pinned_aumid,
@@ -1175,6 +1164,7 @@ impl MediaController {
                     let ok = s.TryChangePlaybackPositionAsync(clamped_target)?.get()?;
                     accepted = ok;
                     if ok {
+                        timeline_tracker.notify_user_seek();
                         *seek_hold = Some(OptimisticSeekHold {
                             until: Instant::now() + Duration::from_millis(550),
                             pre_seek_updated_ticks: pre_updated,
@@ -1191,7 +1181,7 @@ impl MediaController {
                     tx_worker,
                     sess_sub,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     track_switch_hold_until,
                     pinned_aumid,
@@ -1231,7 +1221,7 @@ impl MediaController {
         tx_worker: &mpsc::Sender<MediaCmd>,
         sess_sub: &mut Option<SessionSubscription>,
         thumb_cache: &mut Option<ThumbCache>,
-        synth_anchor: &mut Option<SyntheticAnchor>,
+        timeline_tracker: &mut TrackTimelineTracker,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
         pinned_aumid: &mut Option<String>,
@@ -1249,7 +1239,7 @@ impl MediaController {
                 tx_worker,
                 sess_sub,
                 thumb_cache,
-                synth_anchor,
+                timeline_tracker,
                 seek_hold,
                 track_switch_hold_until,
                 pinned_aumid,
@@ -1271,7 +1261,7 @@ impl MediaController {
         tx_worker: &mpsc::Sender<MediaCmd>,
         sess_sub: &mut Option<SessionSubscription>,
         thumb_cache: &mut Option<ThumbCache>,
-        synth_anchor: &mut Option<SyntheticAnchor>,
+        timeline_tracker: &mut TrackTimelineTracker,
         seek_hold: &mut Option<OptimisticSeekHold>,
         track_switch_hold_until: &mut Option<Instant>,
         pinned_aumid: &mut Option<String>,
@@ -1317,7 +1307,7 @@ impl MediaController {
                 read_session_state_from_session(
                     &session,
                     thumb_cache,
-                    synth_anchor,
+                    timeline_tracker,
                     seek_hold,
                     force_thumb_refresh || needs_resub,
                 )
@@ -1337,7 +1327,7 @@ impl MediaController {
             } else {
                 *track_switch_hold_until = None;
                 *thumb_cache = None;
-                *synth_anchor = None;
+                timeline_tracker.reset();
                 *seek_hold = None;
                 raw_st
             }
@@ -1345,7 +1335,7 @@ impl MediaController {
             *track_switch_hold_until = None;
             if !raw_st.has_session {
                 *thumb_cache = None;
-                *synth_anchor = None;
+                timeline_tracker.reset();
                 *seek_hold = None;
             }
             raw_st
@@ -1424,9 +1414,9 @@ impl MediaController {
                 .get()
                 .map_err(|e| format!("SMTC manager get failed: {e:?}"))?;
             let mut cache = None;
-            let mut synth = None;
+            let mut tracker = TrackTimelineTracker::new();
             let mut hold = None;
-            let state = read_session_state(&mgr, &mut cache, &mut synth, &mut hold);
+            let state = read_session_state(&mgr, &mut cache, &mut tracker, &mut hold);
             CoUninitialize();
             Ok(state)
         }

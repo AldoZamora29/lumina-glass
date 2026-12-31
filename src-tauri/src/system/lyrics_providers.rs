@@ -1,4 +1,5 @@
 use crate::system::lyrics::{parse_lrc, url_encode, SyncedLyricsDto};
+use crate::system::lyrics_extra_providers::{fetch_kugou, fetch_kuwo};
 use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
@@ -10,13 +11,15 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
-const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LyricsProvider {
     Auto,
     Lrclib,
     Netease,
+    Kugou,
+    Kuwo,
     LyricsOvh,
 }
 
@@ -25,6 +28,8 @@ impl LyricsProvider {
         match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
             "lrclib" => Self::Lrclib,
             "netease" => Self::Netease,
+            "kugou" => Self::Kugou,
+            "kuwo" => Self::Kuwo,
             "lyrics.ovh" | "lyricsovh" | "ovh" => Self::LyricsOvh,
             _ => Self::Auto,
         }
@@ -35,6 +40,8 @@ impl LyricsProvider {
             Self::Auto => "auto",
             Self::Lrclib => "lrclib",
             Self::Netease => "netease",
+            Self::Kugou => "kugou",
+            Self::Kuwo => "kuwo",
             Self::LyricsOvh => "lyrics.ovh",
         }
     }
@@ -282,6 +289,74 @@ pub fn clean_track_metadata(title: &str, artist: &str) -> (String, String) {
     (final_title, final_artist)
 }
 
+/// Secondary fallback cleaner: strips edition/tempo modifiers such as `(slowed down)`,
+/// `(sped up)`, `(reverb)`, `(remix)`, `(acoustic)`, and keeps only the primary artist.
+pub fn strip_version_modifiers(title: &str, artist: &str) -> (String, String) {
+    let (base_t, base_a) = clean_track_metadata(title, artist);
+    let mut t = base_t;
+
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        let mut out = String::with_capacity(t.len());
+        let mut depth = 0usize;
+        let mut start = 0usize;
+        for (idx, ch) in t.char_indices() {
+            if ch == open {
+                if depth == 0 {
+                    start = idx;
+                }
+                depth += 1;
+            } else if ch == close && depth > 0 {
+                depth -= 1;
+                if depth == 0 {
+                    let seg = t[start + open.len_utf8()..idx].to_ascii_lowercase();
+                    let is_ver = seg.contains("slowed")
+                        || seg.contains("sped up")
+                        || seg.contains("speed up")
+                        || seg.contains("reverb")
+                        || seg.contains("remix")
+                        || seg.contains("acoustic")
+                        || seg.contains("version")
+                        || seg.contains("nightcore")
+                        || seg.contains("edit")
+                        || seg.contains("instrumental");
+                    if !is_ver {
+                        out.push_str(&t[start..idx + ch.len_utf8()]);
+                    }
+                }
+            } else if depth == 0 {
+                out.push(ch);
+            }
+        }
+        if depth > 0 {
+            out.push_str(&t[start..]);
+        }
+        t = out;
+    }
+
+    let cleaned_t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let final_t = if cleaned_t.is_empty() {
+        title.trim().to_string()
+    } else {
+        cleaned_t
+    };
+
+    let mut a = base_a;
+    for sep in [",", " & ", " x ", " X ", " feat.", " feat ", " ft.", " ft "] {
+        if let Some((first, _)) = a.split_once(sep) {
+            let trimmed = first.trim();
+            if !trimmed.is_empty() {
+                a = trimmed.to_string();
+            }
+        }
+    }
+    let final_a = if a.is_empty() {
+        artist.trim().to_string()
+    } else {
+        a
+    };
+    (final_t, final_a)
+}
+
 fn parse_lrclib_entry(entry: &serde_json::Value, track_key: &str) -> Option<SyncedLyricsDto> {
     let synced_raw = entry
         .get("syncedLyrics")
@@ -421,13 +496,15 @@ pub fn pick_best_lrclib_entry<'a>(
             if let Some(dur) = item.get("duration").and_then(|v| v.as_f64()) {
                 let diff = (dur - duration_sec).abs();
                 if diff <= 1.5 {
-                    score += 45;
+                    score += 60;
                 } else if diff <= 3.5 {
-                    score += 28;
+                    score += 35;
                 } else if diff <= 7.0 {
-                    score += 10;
-                } else if diff > 15.0 {
-                    score -= 25;
+                    score += 12;
+                } else if diff > 25.0 {
+                    score -= 75;
+                } else if diff > 12.0 {
+                    score -= 40;
                 }
             }
         }
@@ -468,6 +545,25 @@ fn query_lrclib_pair(
         }
     }
 
+    if !title.is_empty() && !artist.is_empty() {
+        let structured_path = format!(
+            "/api/search?track_name={}&artist_name={}",
+            url_encode(title),
+            url_encode(artist)
+        );
+        if let Some(body) = winhttp_get_https_with_headers("lrclib.net", &structured_path, &[]) {
+            if let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&body) {
+                if let Some(best_item) =
+                    pick_best_lrclib_entry(&items, title, artist, album, duration_sec)
+                {
+                    if let Some(parsed) = parse_lrclib_entry(best_item, track_key) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+    }
+
     let search_q = format!("{artist} {title}").trim().to_string();
     if !search_q.is_empty() {
         let search_path = format!("/api/search?q={}", url_encode(&search_q));
@@ -500,18 +596,28 @@ pub fn fetch_lrclib(
     }
 
     let (clean_t, clean_a) = clean_track_metadata(title, artist);
+    let mut best = first;
     if clean_t != title || clean_a != artist {
         let second = query_lrclib_pair(&clean_t, &clean_a, "", duration_sec, track_key);
         if second.as_ref().is_some_and(|r| r.synced) {
             return second;
         }
-        return first.or(second);
+        best = best.or(second);
     }
 
-    first
+    let (base_t, base_a) = strip_version_modifiers(title, artist);
+    if (base_t != title || base_a != artist) && (base_t != clean_t || base_a != clean_a) {
+        let third = query_lrclib_pair(&base_t, &base_a, "", duration_sec, track_key);
+        if third.as_ref().is_some_and(|r| r.synced) {
+            return third;
+        }
+        best = best.or(third);
+    }
+
+    best
 }
 
-fn norm_ascii_words(s: &str) -> String {
+pub(crate) fn norm_ascii_words(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_alphanumeric() {
@@ -526,19 +632,28 @@ fn norm_ascii_words(s: &str) -> String {
         .join(" ")
 }
 
-/// Scores a NetEase search result list and returns the best matching song ID.
-pub fn pick_best_netease_song_id(
+/// Scores a NetEase search result list and returns up to `limit` best matching song IDs.
+pub fn pick_top_netease_song_ids(
     search_json: &str,
     title: &str,
     artist: &str,
     duration_sec: f64,
-) -> Option<u64> {
-    let val: serde_json::Value = serde_json::from_str(search_json).ok()?;
-    let songs = val.get("result")?.get("songs")?.as_array()?;
+    limit: usize,
+) -> Vec<u64> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(search_json) else {
+        return Vec::new();
+    };
+    let Some(songs) = val
+        .get("result")
+        .and_then(|r| r.get("songs"))
+        .and_then(|s| s.as_array())
+    else {
+        return Vec::new();
+    };
     let target_title = norm_ascii_words(title);
     let target_artist = norm_ascii_words(artist);
 
-    let mut best: Option<(i32, u64)> = None;
+    let mut ranked: Vec<(i32, u64)> = Vec::new();
     for song in songs {
         let Some(id) = song.get("id").and_then(|v| v.as_u64()) else {
             continue;
@@ -560,7 +675,9 @@ pub fn pick_best_netease_song_id(
         if !target_title.is_empty() {
             if name == target_title {
                 score += 60;
-            } else if name.contains(&target_title) || target_title.contains(&name) {
+            } else if !name.is_empty()
+                && (name.contains(&target_title) || target_title.contains(&name))
+            {
                 score += 32;
             }
         }
@@ -586,18 +703,28 @@ pub fn pick_best_netease_song_id(
                 }
             }
         }
-
-        match best {
-            Some((best_score, _)) if score <= best_score => {}
-            _ => best = Some((score, id)),
-        }
+        ranked.push((score, id));
     }
 
-    best.map(|(_, id)| id)
+    ranked.sort_by_key(|b| std::cmp::Reverse(b.0));
+    ranked.into_iter().take(limit).map(|(_, id)| id).collect()
 }
 
-fn is_netease_credit_line(text: &str) -> bool {
+/// Scores a NetEase search result list and returns the best matching song ID.
+pub fn pick_best_netease_song_id(
+    search_json: &str,
+    title: &str,
+    artist: &str,
+    duration_sec: f64,
+) -> Option<u64> {
+    pick_top_netease_song_ids(search_json, title, artist, duration_sec, 1)
+        .into_iter()
+        .next()
+}
+
+pub(crate) fn is_credit_line(text: &str) -> bool {
     let t = text.trim();
+    let low = t.to_ascii_lowercase();
     t.starts_with("作词")
         || t.starts_with("作曲")
         || t.starts_with("编曲")
@@ -605,6 +732,14 @@ fn is_netease_credit_line(text: &str) -> bool {
         || t.starts_with("混音")
         || t.starts_with("母带")
         || t.starts_with("监制")
+        || low.starts_with("lyrics by:")
+        || low.starts_with("lyrics by：")
+        || low.starts_with("composed by:")
+        || low.starts_with("composed by：")
+        || low.starts_with("written by:")
+        || low.starts_with("written by：")
+        || low.starts_with("produced by:")
+        || low.starts_with("produced by：")
 }
 
 /// Parses a NetEase lyric endpoint JSON payload into a `SyncedLyricsDto`.
@@ -618,7 +753,7 @@ pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<Synce
         .filter(|s| !s.is_empty())?;
 
     let mut lines = parse_lrc(lrc_raw);
-    lines.retain(|l| !is_netease_credit_line(&l.text));
+    lines.retain(|l| !is_credit_line(&l.text));
 
     if !lines.is_empty() {
         let plain = lines
@@ -639,7 +774,7 @@ pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<Synce
     let plain_clean: String = lrc_raw
         .lines()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('[') && !is_netease_credit_line(s))
+        .filter(|s| !s.is_empty() && !s.starts_with('[') && !is_credit_line(s))
         .collect::<Vec<_>>()
         .join("\n");
     if !plain_clean.is_empty() {
@@ -656,14 +791,13 @@ pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<Synce
     None
 }
 
-pub fn fetch_netease(
+fn query_netease_pair(
     title: &str,
     artist: &str,
     duration_sec: f64,
     track_key: &str,
 ) -> Option<SyncedLyricsDto> {
-    let (clean_t, clean_a) = clean_track_metadata(title, artist);
-    let query_text = format!("{clean_a} {clean_t}").trim().to_string();
+    let query_text = format!("{artist} {title}").trim().to_string();
     if query_text.is_empty() {
         return None;
     }
@@ -676,10 +810,46 @@ pub fn fetch_netease(
     ];
     let search_path = format!("/api/search/get?s={}&type=1&limit=5", url_encode(&query_text));
     let search_body = winhttp_get_https_with_headers("music.163.com", &search_path, &headers)?;
-    let song_id = pick_best_netease_song_id(&search_body, &clean_t, &clean_a, duration_sec)?;
-    let lyric_path = format!("/api/song/lyric?id={song_id}&lv=1&tv=-1");
-    let lyric_body = winhttp_get_https_with_headers("music.163.com", &lyric_path, &headers)?;
-    parse_netease_lyric_response(&lyric_body, track_key)
+    let song_ids = pick_top_netease_song_ids(&search_body, title, artist, duration_sec, 2);
+    let mut plain_fallback: Option<SyncedLyricsDto> = None;
+    for song_id in song_ids {
+        let lyric_path = format!("/api/song/lyric?id={song_id}&lv=1&tv=-1");
+        if let Some(lyric_body) =
+            winhttp_get_https_with_headers("music.163.com", &lyric_path, &headers)
+        {
+            if let Some(parsed) = parse_netease_lyric_response(&lyric_body, track_key) {
+                if parsed.synced {
+                    return Some(parsed);
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(parsed);
+                }
+            }
+        }
+    }
+    plain_fallback
+}
+
+pub fn fetch_netease(
+    title: &str,
+    artist: &str,
+    duration_sec: f64,
+    track_key: &str,
+) -> Option<SyncedLyricsDto> {
+    let (clean_t, clean_a) = clean_track_metadata(title, artist);
+    let first = query_netease_pair(&clean_t, &clean_a, duration_sec, track_key);
+    if first.as_ref().is_some_and(|r| r.synced) {
+        return first;
+    }
+    let (base_t, base_a) = strip_version_modifiers(title, artist);
+    if base_t != clean_t || base_a != clean_a {
+        let second = query_netease_pair(&base_t, &base_a, duration_sec, track_key);
+        if second.as_ref().is_some_and(|r| r.synced) {
+            return second;
+        }
+        return first.or(second);
+    }
+    first
 }
 
 /// Parses a `lyrics.ovh` JSON payload into plain lyrics.
@@ -726,7 +896,45 @@ pub fn fetch_lyrics_ovh(title: &str, artist: &str, track_key: &str) -> Option<Sy
     }
     let (clean_t, clean_a) = clean_track_metadata(title, artist);
     if clean_t != title || clean_a != artist {
-        return query_lyrics_ovh_pair(&clean_t, &clean_a, track_key);
+        if let Some(res) = query_lyrics_ovh_pair(&clean_t, &clean_a, track_key) {
+            return Some(res);
+        }
+    }
+    let (base_t, base_a) = strip_version_modifiers(title, artist);
+    if base_t != clean_t || base_a != clean_a {
+        if let Some(res) = query_lyrics_ovh_pair(&base_t, &base_a, track_key) {
+            return Some(res);
+        }
+    }
+    // Canonical suggest fallback when direct /v1/{artist}/{title} misses
+    let suggest_q = format!("{base_a} {base_t}").trim().to_string();
+    if !suggest_q.is_empty() {
+        let suggest_path = format!("/suggest/{}", url_encode(&suggest_q));
+        if let Some(body) = winhttp_get_https_with_headers("api.lyrics.ovh", &suggest_path, &[]) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(first) = val
+                    .get("data")
+                    .and_then(|d| d.as_array())
+                    .and_then(|arr| arr.first())
+                {
+                    let s_title = first
+                        .get("title_short")
+                        .or_else(|| first.get("title"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let s_artist = first
+                        .get("artist")
+                        .and_then(|a| a.get("name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !s_title.is_empty() && !s_artist.is_empty() {
+                        return query_lyrics_ovh_pair(s_title, s_artist, track_key);
+                    }
+                }
+            }
+        }
     }
     None
 }
@@ -744,6 +952,10 @@ pub fn fetch_lyrics_for_provider(
             .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
         LyricsProvider::Netease => fetch_netease(title, artist, duration_sec, track_key)
             .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
+        LyricsProvider::Kugou => fetch_kugou(title, artist, duration_sec, track_key)
+            .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
+        LyricsProvider::Kuwo => fetch_kuwo(title, artist, duration_sec, track_key)
+            .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
         LyricsProvider::LyricsOvh => fetch_lyrics_ovh(title, artist, track_key)
             .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
         LyricsProvider::Auto => {
@@ -757,6 +969,24 @@ pub fn fetch_lyrics_for_provider(
             }
 
             if let Some(res) = fetch_netease(title, artist, duration_sec, track_key) {
+                if res.synced {
+                    return res;
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(res);
+                }
+            }
+
+            if let Some(res) = fetch_kugou(title, artist, duration_sec, track_key) {
+                if res.synced {
+                    return res;
+                }
+                if plain_fallback.is_none() {
+                    plain_fallback = Some(res);
+                }
+            }
+
+            if let Some(res) = fetch_kuwo(title, artist, duration_sec, track_key) {
                 if res.synced {
                     return res;
                 }
@@ -835,8 +1065,17 @@ mod tests {
         assert_eq!(LyricsProvider::from_str_opt(None), LyricsProvider::Auto);
         assert_eq!(LyricsProvider::from_str_opt(Some("lrclib")), LyricsProvider::Lrclib);
         assert_eq!(LyricsProvider::from_str_opt(Some("netease")), LyricsProvider::Netease);
+        assert_eq!(LyricsProvider::from_str_opt(Some("kugou")), LyricsProvider::Kugou);
+        assert_eq!(LyricsProvider::from_str_opt(Some("kuwo")), LyricsProvider::Kuwo);
         assert_eq!(LyricsProvider::from_str_opt(Some("lyrics.ovh")), LyricsProvider::LyricsOvh);
         assert_eq!(LyricsProvider::from_str_opt(Some("unknown")), LyricsProvider::Auto);
+    }
+
+    #[test]
+    fn strips_version_modifiers_for_fallback_queries() {
+        let (t, a) = strip_version_modifiers("LEGACY (slowed down) (feat. PIXY)", "Yandel, LATIN MAFIA");
+        assert_eq!(t, "LEGACY");
+        assert_eq!(a, "Yandel");
     }
 
     #[test]

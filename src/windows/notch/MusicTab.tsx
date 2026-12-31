@@ -9,6 +9,7 @@ import {
   SkipForward,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MediaScrubber } from "../../components/MediaScrubber";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
 import { AppleLyricsPanel } from "./AppleLyricsPanel";
@@ -16,9 +17,15 @@ import type { MediaSessionInfoDto } from "./useNotchLiveActivities";
 import "./notch-live.css";
 import "./notch-music.css";
 
+export interface LyricWordDto {
+  timeSec: number;
+  text: string;
+}
+
 export interface LyricLineDto {
   timeSec: number;
   text: string;
+  words?: LyricWordDto[];
 }
 
 export interface SyncedLyricsDto {
@@ -85,13 +92,6 @@ interface MusicTabProps {
   onScrubbingChange?: (scrubbing: boolean) => void;
 }
 
-function formatDuration(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
 export function MusicTab({
   lang = "es",
   media,
@@ -110,10 +110,8 @@ export function MusicTab({
   onUnsupportedSeek,
   onScrubbingChange,
 }: MusicTabProps) {
-  const barRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
-  const [dragPct, setDragPct] = useState<number | null>(null);
   const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
+  const [scrubPos, setScrubPos] = useState<number | null>(null);
   const [lyricsOpen, setLyricsOpen] = useState<boolean>(showLyrics !== false);
   const [lyrics, setLyrics] = useState<SyncedLyricsDto | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -269,21 +267,11 @@ export function MusicTab({
   }
 
   const duration = Math.max(0, media.durationSec);
-  const scrubPos = dragPct !== null ? dragPct * duration : null;
-  const effectivePos =
-    scrubPos !== null
-      ? scrubPos
-      : Math.min(livePosition, duration || livePosition);
-  const progressPct =
-    duration > 0 ? Math.max(0, Math.min(100, (effectivePos / duration) * 100)) : 0;
+  const trackResetKey = `${media.sourceAumid ?? media.sourceApp}|${media.title}|${media.artist}|${trackSwapSeq}`;
 
-  const pctFromClientX = (clientX: number) => {
-    const el = barRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  };
+  useEffect(() => {
+    setScrubPos(null);
+  }, [trackResetKey]);
 
   const renderArtwork = (sizeClass: "lg" | "sm", iconSize: number) => (
     <button
@@ -471,131 +459,33 @@ export function MusicTab({
 
             {fftStrip}
 
-            {/* Minimalist scrubber */}
-            <div className="music-scrubber-wrap">
-              <div
-                ref={barRef}
-                role="slider"
-                tabIndex={duration > 0 ? 0 : -1}
-                aria-label={t("media.seekAria")}
-                aria-valuemin={0}
-                aria-valuemax={Math.round(duration)}
-                aria-valuenow={Math.round(effectivePos)}
-                aria-disabled={!media.canSeek || duration <= 0}
-                className={`music-scrubber-hit ${dragPct !== null ? "dragging" : ""}`}
-                onKeyDown={(e) => {
-                  if (duration <= 0) return;
-                  if (!media.canSeek) {
-                    if (
-                      e.key === "ArrowLeft" ||
-                      e.key === "ArrowRight" ||
-                      e.key === "Home" ||
-                      e.key === "End"
-                    ) {
-                      e.preventDefault();
-                      onUnsupportedSeek?.();
-                    }
-                    return;
-                  }
-                  if (e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    onSeek(Math.max(0, effectivePos - (e.shiftKey ? 15 : 5)));
-                  } else if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    onSeek(Math.min(duration, effectivePos + (e.shiftKey ? 15 : 5)));
-                  } else if (e.key === "Home") {
-                    e.preventDefault();
-                    onSeek(0);
-                  } else if (e.key === "End") {
-                    e.preventDefault();
-                    onSeek(duration);
-                  }
-                }}
-                title={
-                  media.canSeek
-                    ? t("media.seekTooltip")
-                    : t("media.seekUnsupportedShort", {
-                        source: media.sourceApp || t("media.thisPlayer"),
-                      })
-                }
-                onPointerDown={(e) => {
-                  if (duration <= 0) return;
-                  if (!media.canSeek) {
-                    onUnsupportedSeek?.();
-                    return;
-                  }
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  const pct = pctFromClientX(e.clientX);
-                  draggingRef.current = true;
-                  setDragPct(pct);
-                  onScrubbingChange?.(true);
-                }}
-                onPointerMove={(e) => {
-                  if (!draggingRef.current) return;
-                  setDragPct(pctFromClientX(e.clientX));
-                }}
-                onPointerUp={(e) => {
-                  if (!draggingRef.current) return;
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  }
-                  const pct = pctFromClientX(e.clientX);
-                  draggingRef.current = false;
-                  setDragPct(null);
-                  onScrubbingChange?.(false);
-                  onSeek(pct * duration);
-                }}
-                onPointerCancel={() => {
-                  if (!draggingRef.current) return;
-                  draggingRef.current = false;
-                  setDragPct(null);
-                  onScrubbingChange?.(false);
-                }}
-                style={{
-                  cursor: duration > 0 ? (media.canSeek ? "pointer" : "not-allowed") : "default",
-                }}
-              >
-                <div className="music-scrubber-track">
-                  <div className="music-scrubber-fill" style={{ width: `${progressPct}%` }} />
-                  {media.canSeek && (
-                    <div className="music-scrubber-thumb" style={{ left: `${progressPct}%` }} />
-                  )}
-                </div>
-              </div>
-
-              <div
-                className="tabular-nums"
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  fontSize: 9.8,
-                  color: seekHint ? "#fbbf24" : "rgba(255, 255, 255, 0.6)",
-                }}
-              >
-                {seekHint ? (
-                  <span
-                    style={{
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      fontWeight: 600,
-                    }}
-                  >
-                    {seekHint}
-                  </span>
-                ) : (
-                  <>
-                    <span>{formatDuration(effectivePos)}</span>
-                    <span>
-                      {duration > 0
-                        ? `-${formatDuration(Math.max(0, duration - effectivePos))}`
-                        : "--:--"}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+            {/* Shared minimalist scrubber (resets cleanly on track switch) */}
+            <MediaScrubber
+              hasSession={media.hasSession}
+              durationSec={duration}
+              livePosition={livePosition}
+              canSeek={media.canSeek}
+              trackResetKey={trackResetKey}
+              seekHint={seekHint}
+              accentOnHover={false}
+              labels={{
+                seekAria: t("media.seekAria"),
+                seekTooltip: t("media.seekTooltip"),
+                seekUnsupported: t("media.seekUnsupportedShort", {
+                  source: media.sourceApp || t("media.thisPlayer"),
+                }),
+                noActiveMedia: t("control.noActiveMedia"),
+              }}
+              onSeek={(sec) => {
+                setScrubPos(null);
+                onSeek(sec);
+              }}
+              onUnsupportedSeek={onUnsupportedSeek}
+              onScrubbingChange={(scrubbing) => {
+                if (!scrubbing) setScrubPos(null);
+                onScrubbingChange?.(scrubbing);
+              }}
+            />
 
             {/* Transport controls + sleek lyrics toggle icon */}
             <div className="music-transport-row">

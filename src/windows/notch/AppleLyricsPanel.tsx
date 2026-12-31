@@ -1,5 +1,5 @@
 import { Loader2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
 import type { LyricLineDto, MediaState, SyncedLyricsDto } from "./MusicTab";
@@ -43,9 +43,60 @@ export function computeAppleLyricsLineState(
   const span = Math.max(0.6, next - start);
   const rawProgress = (pos - start) / Math.min(span, 7.5);
   const lineProgress = Math.max(0, Math.min(1, rawProgress));
-  const interlude = activeIdx + 1 < lines.length && span >= 6.5 && pos - start >= 4.2;
+  const interlude = activeIdx + 1 < lines.length && span >= 5.5 && pos - start >= 3.8;
 
   return { activeIdx, lineProgress, interlude };
+}
+
+/** Splits a lyric line into trimmed display words (fallback `["♪"]`). */
+export function splitLineWords(text: string): string[] {
+  const parts = (text || "").trim().split(/\s+/).filter(Boolean);
+  return parts.length > 0 ? parts : ["♪"];
+}
+
+/**
+ * Computes per-word progress (0..1) for the active line:
+ * - Uses Enhanced LRC `line.words` timestamps when available.
+ * - Falls back to character-weighted sequential progress with soft overlap
+ *   so multi-line wrapped lyrics sweep naturally top-left → bottom-right.
+ */
+export function computeWordProgresses(
+  line: LyricLineDto,
+  livePos: number,
+  lineProgress: number
+): number[] {
+  if (line.words && line.words.length > 0) {
+    const out: number[] = new Array(line.words.length);
+    for (let i = 0; i < line.words.length; i++) {
+      const start = line.words[i].timeSec;
+      const next =
+        i + 1 < line.words.length ? line.words[i + 1].timeSec : start + 0.45;
+      const dur = Math.max(0.14, next - start);
+      const raw = (livePos - start) / dur;
+      out[i] = Math.max(0, Math.min(1, raw));
+    }
+    return out;
+  }
+
+  const words = splitLineWords(line.text);
+  const totalWeight = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
+  if (totalWeight <= 0) return [Math.max(0, Math.min(1, lineProgress))];
+
+  const lp = Math.max(0, Math.min(1, lineProgress));
+  if (lp >= 0.999) return words.map(() => 1);
+  const out: number[] = new Array(words.length);
+  let cursor = 0;
+  for (let i = 0; i < words.length; i++) {
+    const weight = Math.max(2, words[i].length);
+    const start = (cursor / totalWeight) * 0.88;
+    const span = weight / totalWeight;
+    cursor += weight;
+    // Slight soft lead/overlap makes transitions feel vocal and liquid, reaching 100% cleanly at line end
+    const denom = Math.max(0.04, span * 1.12);
+    const raw = (lp - start) / denom;
+    out[i] = Math.max(0, Math.min(1, raw));
+  }
+  return out;
 }
 
 function formatDuration(sec: number): string {
@@ -81,7 +132,7 @@ export function AppleLyricsPanel({
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const activeFillRef = useRef<HTMLSpanElement | null>(null);
+  const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const userScrollUntilRef = useRef(0);
   const mediaRef = useRef(media);
   mediaRef.current = media;
@@ -89,8 +140,13 @@ export function AppleLyricsPanel({
   scrubPosRef.current = scrubPos;
   const lyricsRef = useRef(lyrics);
   lyricsRef.current = lyrics;
-  const scrollTargetRef = useRef<number | null>(null);
-  const scrollFloatRef = useRef<number>(0);
+  const scrollPosRef = useRef(0);
+  const scrollVelRef = useRef(0);
+  const scrollInitedRef = useRef(false);
+
+  const [syncOffsetSec, setSyncOffsetSec] = useState(0);
+  const syncOffsetRef = useRef(0);
+  syncOffsetRef.current = syncOffsetSec;
 
   const [displayState, setDisplayState] = useState<{
     activeIdx: number;
@@ -99,10 +155,14 @@ export function AppleLyricsPanel({
   const displayStateRef = useRef(displayState);
   displayStateRef.current = displayState;
 
-  // Reset refs when track lyrics change
+  // Reset refs and manual sync offset when track lyrics change
   useEffect(() => {
     lineRefs.current = [];
-    scrollTargetRef.current = null;
+    wordRefs.current = [];
+    scrollInitedRef.current = false;
+    scrollVelRef.current = 0;
+    syncOffsetRef.current = 0;
+    setSyncOffsetSec(0);
     if (lyrics?.synced && lyrics.lines.length > 0) {
       const pos = scrubPosRef.current ?? computeLivePosition(mediaRef.current, Date.now());
       const st = computeAppleLyricsLineState(lyrics.lines, pos);
@@ -110,7 +170,7 @@ export function AppleLyricsPanel({
       displayStateRef.current = next;
       setDisplayState(next);
       if (scrollRef.current) {
-        scrollFloatRef.current = scrollRef.current.scrollTop;
+        scrollPosRef.current = scrollRef.current.scrollTop;
       }
     } else {
       const empty = { activeIdx: -1, interlude: false };
@@ -119,7 +179,7 @@ export function AppleLyricsPanel({
     }
   }, [lyrics]);
 
-  // 60fps rAF sync engine: drives horizontal word fill + damped Apple Music scroll directly in DOM
+  // 60fps rAF kinetic engine: per-word illumination + second-order spring scroll
   useEffect(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return;
 
@@ -129,16 +189,17 @@ export function AppleLyricsPanel({
 
     const tick = (nowMs: number) => {
       if (disposed) return;
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
+      const dt = Math.min(0.04, Math.max(0.001, (nowMs - lastMs) / 1000));
       lastMs = nowMs;
 
       const curLyrics = lyricsRef.current;
       if (!curLyrics?.synced || curLyrics.lines.length === 0) return;
 
-      const pos =
+      const basePos =
         scrubPosRef.current !== null
           ? scrubPosRef.current
           : computeLivePosition(mediaRef.current, Date.now());
+      const pos = Math.max(0, basePos + syncOffsetRef.current);
       const st = computeAppleLyricsLineState(curLyrics.lines, pos);
 
       // Only trigger React re-render when the active line or interlude state changes
@@ -146,18 +207,31 @@ export function AppleLyricsPanel({
         st.activeIdx !== displayStateRef.current.activeIdx ||
         st.interlude !== displayStateRef.current.interlude
       ) {
+        wordRefs.current = [];
         const next = { activeIdx: st.activeIdx, interlude: st.interlude };
         displayStateRef.current = next;
         setDisplayState(next);
       }
 
-      // Direct 60fps DOM update for progressive horizontal fill on active line
-      if (activeFillRef.current) {
-        const pct = Math.min(100, Math.max(0, st.lineProgress * 100));
-        activeFillRef.current.style.setProperty("--line-fill", `${pct.toFixed(2)}%`);
+      // Direct 60fps DOM update for per-word illumination & micro-lift on active line
+      if (st.activeIdx >= 0 && st.activeIdx < curLyrics.lines.length) {
+        const line = curLyrics.lines[st.activeIdx];
+        const progresses = computeWordProgresses(line, pos, st.lineProgress);
+        for (let i = 0; i < progresses.length; i++) {
+          const el = wordRefs.current[i];
+          if (!el) continue;
+          const p = progresses[i];
+          // Smooth active crest peaks mid-word for Apple Music vocal buoyancy
+          const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
+          const glow = p >= 1 ? 0.24 : 0.42 * crest;
+          const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
+          el.style.setProperty("--wp", `${(p * 100).toFixed(1)}%`);
+          el.style.setProperty("--wglow", glow.toFixed(3));
+          el.style.setProperty("--wlift", lift.toFixed(3));
+        }
       }
 
-      // Critically-damped exponential scroll glide toward ~38% viewport height
+      // Second-order spring scroll for organic Apple Music inertia
       let scrolling = false;
       const container = scrollRef.current;
       if (container && st.activeIdx >= 0 && nowMs >= userScrollUntilRef.current) {
@@ -167,20 +241,32 @@ export function AppleLyricsPanel({
             0,
             Math.min(
               container.scrollHeight - container.clientHeight,
-              el.offsetTop - container.clientHeight * 0.38 + el.offsetHeight / 2
+              el.offsetTop - container.clientHeight * 0.36 + el.offsetHeight / 2
             )
           );
-          if (scrollTargetRef.current === null) {
-            scrollFloatRef.current = container.scrollTop;
+          if (!scrollInitedRef.current) {
+            scrollPosRef.current = container.scrollTop;
+            scrollVelRef.current = 0;
+            scrollInitedRef.current = true;
           }
-          scrollTargetRef.current = target;
-          const diff = target - scrollFloatRef.current;
-          if (Math.abs(diff) > 0.4) {
-            scrollFloatRef.current += diff * (1 - Math.exp(-8.5 * dt));
-            container.scrollTop = scrollFloatRef.current;
+          const diff = target - scrollPosRef.current;
+          if (Math.abs(diff) > 0.35 || Math.abs(scrollVelRef.current) > 1.2) {
+            const k = 115;
+            const c = 20;
+            const acc = diff * k - scrollVelRef.current * c;
+            scrollVelRef.current += acc * dt;
+            scrollPosRef.current = Math.max(
+              0,
+              Math.min(
+                container.scrollHeight - container.clientHeight,
+                scrollPosRef.current + scrollVelRef.current * dt
+              )
+            );
+            container.scrollTop = scrollPosRef.current;
             scrolling = true;
           } else {
-            scrollFloatRef.current = target;
+            scrollPosRef.current = target;
+            scrollVelRef.current = 0;
             container.scrollTop = target;
           }
         }
@@ -203,14 +289,26 @@ export function AppleLyricsPanel({
     media.anchorUpdatedUnixMs,
     media.playbackRate,
     scrubPos,
+    syncOffsetSec,
   ]);
 
   const handleWheel = () => {
     userScrollUntilRef.current = performance.now() + 3500;
     if (scrollRef.current) {
-      scrollFloatRef.current = scrollRef.current.scrollTop;
+      scrollPosRef.current = scrollRef.current.scrollTop;
+      scrollVelRef.current = 0;
     }
   };
+
+  const adjustOffset = (delta: number) => {
+    setSyncOffsetSec((prev) => {
+      const next = Math.max(-5, Math.min(5, Math.round((prev + delta) * 100) / 100));
+      syncOffsetRef.current = next;
+      return next;
+    });
+  };
+
+  const formattedOffset = `${syncOffsetSec > 0 ? "+" : ""}${syncOffsetSec.toFixed(2).replace(/\.00$/, "")}s`;
 
   return (
     <div className="apple-lyrics-panel" data-wheel-capture="true">
@@ -245,53 +343,75 @@ export function AppleLyricsPanel({
                 ? "active"
                 : isPast
                 ? dist === 1
-                  ? "dist-1"
+                  ? "dist-1 past"
                   : "past"
                 : dist === 1
                 ? "dist-1"
                 : dist === 2
                 ? "dist-2"
                 : "dist-far";
+              const words = isActive
+                ? line.words && line.words.length > 0
+                  ? line.words.map((w) => w.text)
+                  : splitLineWords(line.text)
+                : null;
 
               return (
-                <button
-                  key={`${line.timeSec}-${idx}`}
-                  ref={(el) => {
-                    lineRefs.current[idx] = el;
-                  }}
-                  type="button"
-                  className={`apple-lyric-line ${stateCls}`}
-                  onClick={() => {
-                    userScrollUntilRef.current = 0;
-                    if (canSeek) {
-                      onSeek(line.timeSec);
-                    } else {
-                      onUnsupportedSeek?.();
+                <div key={`${line.timeSec}-${idx}`} className="apple-lyric-entry">
+                  <button
+                    ref={(el) => {
+                      lineRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    className={`apple-lyric-line ${stateCls}`}
+                    style={
+                      {
+                        cursor: canSeek ? "pointer" : "default",
+                        "--line-dist": Math.min(4, dist),
+                      } as CSSProperties
                     }
-                  }}
-                  title={
-                    canSeek
-                      ? t("music.jumpTo", { time: formatDuration(line.timeSec) })
-                      : t("media.seekUnsupportedPlain")
-                  }
-                  style={{ cursor: canSeek ? "pointer" : "default" }}
-                >
-                  {isActive ? (
-                    <span
-                      ref={activeFillRef}
-                      className="apple-lyric-text-fill"
-                    >
-                      {line.text || "♪"}
-                    </span>
-                  ) : (
-                    line.text || "♪"
+                    onClick={() => {
+                      userScrollUntilRef.current = 0;
+                      if (canSeek) {
+                        onSeek(Math.max(0, line.timeSec - syncOffsetRef.current));
+                      } else {
+                        onUnsupportedSeek?.();
+                      }
+                    }}
+                    title={
+                      canSeek
+                        ? t("music.jumpTo", { time: formatDuration(line.timeSec) })
+                        : t("media.seekUnsupportedPlain")
+                    }
+                  >
+                    {isActive && words ? (
+                      <span className="apple-lyric-words">
+                        {words.map((word, wIdx) => (
+                          <span
+                            key={`${wIdx}-${word}`}
+                            ref={(el) => {
+                              wordRefs.current[wIdx] = el;
+                            }}
+                            className="apple-lyric-word"
+                          >
+                            {word}
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      line.text || "♪"
+                    )}
+                  </button>
+                  {isActive && displayState.interlude && (
+                    <div className="apple-interlude-dots inline" aria-hidden="true">
+                      <span className="apple-interlude-dot" />
+                      <span className="apple-interlude-dot" />
+                      <span className="apple-interlude-dot" />
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
-            {displayState.interlude && displayState.activeIdx >= 0 && (
-              <div className="apple-interlude-dots" aria-hidden="true" style={{ display: "none" }} />
-            )}
           </>
         ) : lyrics?.plainText ? (
           <div className="apple-lyrics-plain">{lyrics.plainText}</div>
@@ -301,6 +421,42 @@ export function AppleLyricsPanel({
           </div>
         )}
       </div>
+
+      {/* Discreet hover-only sync micro-adjust control */}
+      {lyrics?.synced && lyrics.lines.length > 0 && (
+        <div
+          className={`apple-sync-pill ${syncOffsetSec !== 0 ? "modified" : ""}`}
+          role="group"
+          aria-label={t("music.syncAdjustLabel")}
+        >
+          <button
+            type="button"
+            className="apple-sync-btn"
+            title={t("music.syncDelay")}
+            aria-label={t("music.syncDelay")}
+            onClick={() => adjustOffset(-0.25)}
+          >
+            −
+          </button>
+          <button
+            type="button"
+            className="apple-sync-readout tabular-nums"
+            title={t("music.syncReset")}
+            onClick={() => adjustOffset(-syncOffsetSec)}
+          >
+            {syncOffsetSec === 0 ? "0s" : formattedOffset}
+          </button>
+          <button
+            type="button"
+            className="apple-sync-btn"
+            title={t("music.syncAdvance")}
+            aria-label={t("music.syncAdvance")}
+            onClick={() => adjustOffset(0.25)}
+          >
+            +
+          </button>
+        </div>
+      )}
     </div>
   );
 }
