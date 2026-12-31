@@ -9,6 +9,7 @@ import {
   SkipForward,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { MediaScrubber } from "../../components/MediaScrubber";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
@@ -130,36 +131,42 @@ export function MusicTab({
         )}`
       : "";
 
-  // Always queries in "auto" mode: backend seamlessly falls back LRCLIB -> NetEase -> Lyrics.ovh
+  // Always queries in "auto" mode: backend seamlessly falls back LRCLIB -> NetEase -> Kugou -> Kuwo -> Lyrics.ovh
+  // Debounce briefly when durationSec <= 0 so a fresh duration update avoids a redundant lookup.
   useEffect(() => {
     if (!lyricsOpen || !lyricsQueryKey) return;
     if (lastFetchedKeyRef.current === lyricsQueryKey) return;
     let cancelled = false;
-    setLyricsLoading(true);
-    setLyricsError(false);
-    invoke<SyncedLyricsDto>("get_synced_lyrics", {
-      title: media.title,
-      artist: media.artist,
-      album: media.album,
-      durationSec: media.durationSec,
-      provider: "auto",
-    })
-      .then((res) => {
-        if (cancelled) return;
-        lastFetchedKeyRef.current = lyricsQueryKey;
-        setLyrics(res ?? null);
+    const delayMs = media.durationSec > 0 ? 0 : 350;
+    const tid = window.setTimeout(() => {
+      if (cancelled) return;
+      setLyricsLoading(true);
+      setLyricsError(false);
+      invoke<SyncedLyricsDto>("get_synced_lyrics", {
+        title: media.title,
+        artist: media.artist,
+        album: media.album,
+        durationSec: media.durationSec,
+        provider: "auto",
       })
-      .catch(() => {
-        if (cancelled) return;
-        lastFetchedKeyRef.current = "";
-        setLyrics(null);
-        setLyricsError(true);
-      })
-      .finally(() => {
-        if (!cancelled) setLyricsLoading(false);
-      });
+        .then((res) => {
+          if (cancelled) return;
+          lastFetchedKeyRef.current = lyricsQueryKey;
+          setLyrics(res ?? null);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          lastFetchedKeyRef.current = "";
+          setLyrics(null);
+          setLyricsError(true);
+        })
+        .finally(() => {
+          if (!cancelled) setLyricsLoading(false);
+        });
+    }, delayMs);
     return () => {
       cancelled = true;
+      window.clearTimeout(tid);
     };
   }, [lyricsOpen, lyricsQueryKey, media.title, media.artist, media.album, media.durationSec]);
 
@@ -389,22 +396,18 @@ export function MusicTab({
         </div>
       )}
 
-      {/* Uniform animated album-art backdrop covering the entire Music card */}
-      {prevThumb && (
-        <div
-          className="music-ambient-layer"
-          style={{ backgroundImage: `url("${prevThumb}")` }}
-        />
-      )}
-      {validThumb && (
-        <div
-          key={validThumb}
-          className={`music-ambient-layer ${media.isPlaying ? "playing" : ""} ${
-            prevThumb ? "media-art-swap" : ""
-          }`}
-          style={{ backgroundImage: `url("${validThumb}")` }}
-        />
-      )}
+      {/* Uniform GPU-crossfaded animated album-art backdrop covering the entire Music card */}
+      <AmbientArtBackdrop
+        imageUrl={validThumb}
+        opacity={0.44}
+        playing={media.isPlaying}
+        blurPx={36}
+        saturate={1.55}
+        brightness={0.76}
+        insetPx={-34}
+        driftClassName="music-ambient-drift-wrap"
+        zIndex={0}
+      />
       <div className="music-ambient-vignette" />
 
       <div className={`music-main-row ${lyricsOpen ? "lyrics-open" : ""}`}>

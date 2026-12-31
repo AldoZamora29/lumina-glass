@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import {
@@ -432,6 +433,9 @@ export function ControlCenterContent({
   const [displayedThumb, setDisplayedThumb] = useState<string | null>(validThumb);
   const [prevThumb, setPrevThumb] = useState<string | null>(null);
   const [thumbFading, setThumbFading] = useState(true);
+  void displayedThumb;
+  void prevThumb;
+  void thumbFading;
   const prevThumbRef = useRef<string | null>(validThumb);
   useEffect(() => {
     if (prevThumbRef.current === validThumb) return;
@@ -764,40 +768,16 @@ export function ControlCenterContent({
             transition: "padding 220ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
         >
-          {prevThumb && (
-            <div
-              key={`prev-${prevThumb}`}
-              aria-hidden="true"
-              style={{
-                position: "absolute",
-                inset: -14,
-                backgroundImage: `url("${prevThumb}")`,
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-                filter: "blur(20px) saturate(1.4)",
-                opacity: thumbFading ? 0 : artBgOpacity,
-                transition: "opacity 320ms ease",
-                pointerEvents: "none",
-              }}
-            />
-          )}
-          {displayedThumb && (
-            <div
-              key={`cur-${displayedThumb}`}
-              aria-hidden="true"
-              style={{
-                position: "absolute",
-                inset: -14,
-                backgroundImage: `url("${displayedThumb}")`,
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-                filter: "blur(20px) saturate(1.4)",
-                opacity: thumbFading ? artBgOpacity : 0,
-                transition: "opacity 260ms ease",
-                pointerEvents: "none",
-              }}
-            />
-          )}
+          <AmbientArtBackdrop
+            imageUrl={validThumb}
+            opacity={artBgOpacity}
+            playing={media.hasSession && media.isPlaying}
+            blurPx={22}
+            saturate={1.45}
+            insetPx={-18}
+            driftClassName="media-ambient-breathe"
+            zIndex={0}
+          />
           <div
             style={{
               position: "relative",
@@ -933,7 +913,7 @@ export function ControlCenterContent({
               trackResetKey={mediaTrackResetKey}
               seekHint={seekHint}
               compact
-              accentOnHover
+              accentOnHover={false}
               labels={{
                 seekAria: t("cc.seekAria"),
                 seekTooltip: t("cc.seekTooltip"),

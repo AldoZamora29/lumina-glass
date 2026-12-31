@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use windows::Devices::Geolocation::{Geolocator, PositionAccuracy};
+use windows::Devices::Geolocation::{Geolocator, PositionAccuracy, PositionStatus};
 use windows::Foundation::{AsyncOperationCompletedHandler, AsyncStatus};
 use windows::Win32::Foundation::{S_FALSE, S_OK};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -53,7 +53,15 @@ pub fn detect_windows_geolocation() -> WindowsGeoOutcome {
                 let Ok(locator) = Geolocator::new() else {
                     return WindowsGeoOutcome::Unavailable;
                 };
-                let _ = locator.SetDesiredAccuracy(PositionAccuracy::High);
+                if let Ok(status) = locator.LocationStatus() {
+                    if status == PositionStatus::Disabled {
+                        return WindowsGeoOutcome::PermissionDenied;
+                    }
+                    if status == PositionStatus::NotAvailable {
+                        return WindowsGeoOutcome::Unavailable;
+                    }
+                }
+                let _ = locator.SetDesiredAccuracy(PositionAccuracy::Default);
                 let op = match locator.GetGeopositionAsync() {
                     Ok(op) => op,
                     Err(e) => return classify_geo_hresult(e.code().0),

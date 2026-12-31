@@ -328,6 +328,14 @@ export function NotchApp() {
   const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const musicBandsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const adaptiveTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const adaptiveTintTargetRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const editingInputRef = useRef(false);
+  const notchKeyboardFocusedRef = useRef(false);
+  const setNotchKeyboardFocus = useCallback((active: boolean) => {
+    if (notchKeyboardFocusedRef.current === active) return;
+    notchKeyboardFocusedRef.current = active;
+    void invoke("set_notch_keyboard_focus", { active }).catch(() => {});
+  }, []);
   const audioBandsRef = useRef<number[]>(ZERO_BANDS_8);
   const lastBandsUiUpdateRef = useRef<number>(0);
   const musicTargetRef = useRef({ level: 0, beat: 0 });
@@ -389,6 +397,7 @@ export function NotchApp() {
     clearCollapseTimer();
     if (
       scrubbingRef.current ||
+      editingInputRef.current ||
       isDragHoveringRef.current ||
       oleDragActiveRef.current ||
       isHoveredRef.current
@@ -401,6 +410,7 @@ export function NotchApp() {
       if (
         !isHoveredRef.current &&
         !scrubbingRef.current &&
+        !editingInputRef.current &&
         !isDragHoveringRef.current &&
         !oleDragActiveRef.current
       ) {
@@ -412,12 +422,14 @@ export function NotchApp() {
 
   const collapseImmediately = useCallback(() => {
     clearCollapseTimer();
+    editingInputRef.current = false;
+    setNotchKeyboardFocus(false);
     isHoveredRef.current = false;
     setIsHovered(false);
     expandedRef.current = false;
     setExpanded(false);
     setShowNotifications(false);
-  }, [clearCollapseTimer]);
+  }, [clearCollapseTimer, setNotchKeyboardFocus]);
 
   const openExpanded = useCallback((options?: { notifications?: boolean }) => {
     clearCollapseTimer();
@@ -536,7 +548,7 @@ export function NotchApp() {
     }
   }, [settings.musicReactiveGlass]);
 
-  // Adaptive Glass Color tint derived from media artwork or wallpaper
+  // Adaptive Glass Color tint derived from media artwork or wallpaper (lerped smoothly inside spring loop)
   useEffect(() => {
     let cancelled = false;
     const mode = settings.adaptiveGlassColor;
@@ -545,22 +557,22 @@ export function NotchApp() {
         void extractDominantColor(validThumb).then((rgb) => {
           if (cancelled) return;
           if (rgb) {
-            adaptiveTintRef.current = [rgb[0], rgb[1], rgb[2], 0.36];
+            adaptiveTintTargetRef.current = [rgb[0], rgb[1], rgb[2], 0.36];
           } else {
-            adaptiveTintRef.current = [0, 0, 0, 0];
+            adaptiveTintTargetRef.current = [0, 0, 0, 0];
           }
-          requestRenderRef.current?.();
+          wakeSpringRef.current?.();
         });
       } else {
-        adaptiveTintRef.current = [0, 0, 0, 0];
-        requestRenderRef.current?.();
+        adaptiveTintTargetRef.current = [0, 0, 0, 0];
+        wakeSpringRef.current?.();
       }
     } else if (mode === "wallpaper") {
-      adaptiveTintRef.current = [0, 0, 0, -0.32];
-      requestRenderRef.current?.();
+      adaptiveTintTargetRef.current = [0, 0, 0, -0.32];
+      wakeSpringRef.current?.();
     } else {
-      adaptiveTintRef.current = [0, 0, 0, 0];
-      requestRenderRef.current?.();
+      adaptiveTintTargetRef.current = [0, 0, 0, 0];
+      wakeSpringRef.current?.();
     }
     return () => {
       cancelled = true;
@@ -689,6 +701,13 @@ export function NotchApp() {
       })
       .catch(() => {});
   }, []);
+
+  // Immediately re-sync livePosition whenever track, anchor, or duration updates
+  useEffect(() => {
+    if (!scrubbingRef.current) {
+      setLivePosition(computeLivePosition(mediaRef.current, Date.now()));
+    }
+  }, [trackKey, media.anchorPositionSec, media.anchorUpdatedUnixMs, media.durationSec]);
 
   // Smooth 200ms anchor-based extrapolation for live media timeline
   useEffect(() => {
@@ -1022,7 +1041,12 @@ export function NotchApp() {
       }
     };
     const onWindowBlur = () => {
-      if (expandedRef.current && !scrubbingRef.current && !oleDragActiveRef.current) {
+      if (
+        expandedRef.current &&
+        !scrubbingRef.current &&
+        !editingInputRef.current &&
+        !oleDragActiveRef.current
+      ) {
         collapseImmediately();
       }
     };
@@ -1600,7 +1624,27 @@ export function NotchApp() {
         Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
         (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
 
-      const settled = compactSettled && expandSettled && liveSettled && toastSettled && musicSettled;
+      const atCur = adaptiveTintRef.current;
+      const atTgt = adaptiveTintTargetRef.current;
+      const atLerp = 1 - Math.exp(-3.8 * dt);
+      let tintSettled = true;
+      for (let i = 0; i < 4; i++) {
+        const diff = atTgt[i] - atCur[i];
+        if (Math.abs(diff) > 0.002) {
+          atCur[i] += diff * atLerp;
+          tintSettled = false;
+        } else {
+          atCur[i] = atTgt[i];
+        }
+      }
+
+      const settled =
+        compactSettled &&
+        expandSettled &&
+        liveSettled &&
+        toastSettled &&
+        musicSettled &&
+        tintSettled;
       const tp = tm.p;
       const lp = Math.max(0, Math.min(1, lm.p));
 
@@ -2069,6 +2113,31 @@ export function NotchApp() {
     <div
       ref={outerRef}
       onMouseLeave={handleMouseLeave}
+      onPointerDownCapture={(e) => {
+        const target = e.target as HTMLElement | null;
+        const inputEl = target?.closest("input, textarea") as HTMLElement | null;
+        if (inputEl) {
+          editingInputRef.current = true;
+          clearCollapseTimer();
+          setNotchKeyboardFocus(true);
+          window.requestAnimationFrame(() => {
+            if (editingInputRef.current) {
+              inputEl.focus();
+            }
+          });
+        }
+      }}
+      onBlurCapture={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (!target?.matches("input, textarea")) return;
+        const related = e.relatedTarget as HTMLElement | null;
+        if (related?.matches("input, textarea")) return;
+        editingInputRef.current = false;
+        setNotchKeyboardFocus(false);
+        if (!isHoveredRef.current) {
+          scheduleCollapse();
+        }
+      }}
       style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}
     >
       {settings.notchEnabled && (
@@ -2247,6 +2316,12 @@ export function NotchApp() {
                     lang={lang}
                     weather={weather}
                     onWeatherChange={(next) => setWeather(next)}
+                    onEditingChange={(editing) => {
+                      editingInputRef.current = editing;
+                      if (!editing && !isHoveredRef.current) {
+                        scheduleCollapse();
+                      }
+                    }}
                   />
                 )}
 

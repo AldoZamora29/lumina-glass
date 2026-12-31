@@ -1,4 +1,4 @@
-use crate::system::lyrics::{parse_lrc, url_encode, SyncedLyricsDto};
+use crate::system::lyrics::{decode_html_entities, parse_lrc, url_encode, SyncedLyricsDto};
 use crate::system::lyrics_extra_providers::{fetch_kugou, fetch_kuwo};
 use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -368,7 +368,7 @@ fn parse_lrclib_entry(entry: &serde_json::Value, track_key: &str) -> Option<Sync
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        .map(decode_html_entities);
 
     if let Some(lrc) = synced_raw {
         let lines = parse_lrc(lrc);
@@ -773,7 +773,7 @@ pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<Synce
 
     let plain_clean: String = lrc_raw
         .lines()
-        .map(str::trim)
+        .map(|s| decode_html_entities(s.trim()))
         .filter(|s| !s.is_empty() && !s.starts_with('[') && !is_credit_line(s))
         .collect::<Vec<_>>()
         .join("\n");
@@ -867,7 +867,7 @@ pub fn parse_lyrics_ovh_response(body: &str, track_key: &str) -> Option<SyncedLy
             lines.remove(0);
         }
     }
-    let cleaned = lines.join("\n").trim().to_string();
+    let cleaned = decode_html_entities(&lines.join("\n")).trim().to_string();
     if cleaned.is_empty() {
         return None;
     }

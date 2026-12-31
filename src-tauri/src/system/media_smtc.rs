@@ -737,6 +737,7 @@ fn read_session_state_from_session(
     );
     let mut anchor_position_sec = resolved_tl.anchor_pos_sec;
     let mut anchor_updated_unix_ms = resolved_tl.anchor_updated_unix_ms;
+    let duration_sec = resolved_tl.effective_duration_sec;
     if resolved_tl.track_changed {
         *seek_hold = None;
     }

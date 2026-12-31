@@ -25,6 +25,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import { MediaScrubber } from "../../components/MediaScrubber";
@@ -1282,44 +1283,16 @@ export function NotchControlTab({
             minHeight: 0,
           }}
         >
-          {prevThumb && (
-            <div
-              className={isMediaPlaying ? "media-ambient-breathe" : undefined}
-              style={{
-                position: "absolute",
-                inset: -14,
-                backgroundImage: `url("${prevThumb}")`,
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-                filter: "blur(20px) saturate(1.4)",
-                opacity: artBgOpacity,
-                transition: "opacity 260ms ease",
-                pointerEvents: "none",
-              }}
-            />
-          )}
-          {validThumb && (
-            <div
-              key={validThumb}
-              className={[
-                prevThumb ? "media-art-swap" : "",
-                isMediaPlaying ? "media-ambient-breathe" : "",
-              ]
-                .filter(Boolean)
-                .join(" ") || undefined}
-              style={{
-                position: "absolute",
-                inset: -14,
-                backgroundImage: `url("${validThumb}")`,
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-                filter: "blur(20px) saturate(1.4)",
-                opacity: artBgOpacity,
-                transition: "opacity 260ms ease",
-                pointerEvents: "none",
-              }}
-            />
-          )}
+          <AmbientArtBackdrop
+            imageUrl={validThumb}
+            opacity={artBgOpacity}
+            playing={isMediaPlaying}
+            blurPx={22}
+            saturate={1.45}
+            insetPx={-18}
+            driftClassName="media-ambient-breathe"
+            zIndex={0}
+          />
 
           <div
             style={{
@@ -1516,7 +1489,7 @@ export function NotchControlTab({
               trackResetKey={mediaTrackResetKey}
               seekHint={seekHint}
               compact
-              accentOnHover
+              accentOnHover={false}
               labels={{
                 seekAria: t("media.seekAria"),
                 seekTooltip: t("media.seekTooltip"),

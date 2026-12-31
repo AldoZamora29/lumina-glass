@@ -1,4 +1,4 @@
-use crate::system::lyrics::{parse_lrc, url_encode, LyricLineDto, SyncedLyricsDto};
+use crate::system::lyrics::{decode_html_entities, parse_lrc, url_encode, LyricLineDto, SyncedLyricsDto};
 use crate::system::lyrics_providers::{
     clean_track_metadata, is_credit_line, norm_ascii_words, winhttp_get_https_with_headers,
 };
@@ -309,11 +309,13 @@ pub fn parse_kuwo_lyric_response(
     let mut lines = Vec::with_capacity(lrclist.len());
 
     for entry in lrclist {
-        let raw_text = entry
-            .get("lineLyric")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .replace('\u{00A0}', " ");
+        let raw_text = decode_html_entities(
+            &entry
+                .get("lineLyric")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .replace('\u{00A0}', " "),
+        );
         let text = raw_text.trim();
         if text.is_empty() {
             continue;
@@ -441,8 +443,8 @@ mod tests {
             {"lineLyric":"Blinding Lights - The Weeknd","time":"0.0"},
             {"lineLyric":"   ","time":"4.69"},
             {"lineLyric":"Lyrics by：Abel Tesfaye","time":"5.10"},
-            {"lineLyric":"Yeah, I've been tryna call","time":"13.20"},
-            {"lineLyric":"I've been on my own","time":"17.50"}
+            {"lineLyric":"Yeah, I&apos;ve been tryna call","time":"13.20"},
+            {"lineLyric":"I&apos;ve been on my own","time":"17.50"}
         ]}}"#;
         let parsed = parse_kuwo_lyric_response(
             body,

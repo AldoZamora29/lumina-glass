@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.5.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.0-x64-setup.exe)
+[![Descargar v2.5.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.1-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,18 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.5.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.5.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.1-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.5.1
+
+- **Clima y teclado en el Notch:** se corrigió la detección de `PositionStatus` de Windows (`Disabled` vs `NotAvailable`) para ocultar el aviso amarillo de IP cuando Ubicación ya está activada en el sistema, y se añadió `set_notch_keyboard_focus` para poder escribir, borrar (`Backspace`) y usar cualquier campo de texto dentro del Notch (incluido el buscador de ciudad y contraseñas Wi-Fi).
+- **Línea de tiempo blanca uniforme en los Centros de Control:** los atajos multimedia del Notch y del Dock ahora usan el mismo estilo blanco limpio con resplandor sutil que la pestaña **Música**.
+- **Transición sedosa del fondo de carátula (`AmbientArtBackdrop`):** doble capa con pre-decodificación GPU antes del *crossfade* de 720 ms y retención breve ante nulos momentáneos, evitando saltos bruscos de color (más interpolación suave del tinte adaptativo del cristal en el Notch).
+- **Letras limpias y línea de tiempo blindada:** decodificación de entidades HTML (`&apos;`, `&quot;`, `&amp;`, numéricas y doble codificación) en todos los proveedores de letras, gradiente desplazado (`[-24%, 0%]` → `[100%, 124%]`) sin fuga blanca en la primera letra y guardián SMTC reforzado para rechazar flushes tardíos de fin de pista y suprimir duraciones obsoletas hasta recibir los datos reales de la nueva canción.
 
 ---
 

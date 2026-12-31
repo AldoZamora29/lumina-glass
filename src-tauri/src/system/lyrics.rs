@@ -165,6 +165,71 @@ fn parse_enhanced_words(raw: &str) -> (String, Vec<LyricWordDto>) {
     (normalized_clean, words)
 }
 
+fn decode_html_entities_once(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        if let Some(semi_idx) = after_amp.find(';').filter(|&i| i > 0 && i <= 10) {
+            let entity = &after_amp[..semi_idx];
+            let decoded_str: Option<&str> = match entity {
+                "apos" => Some("'"),
+                "quot" => Some("\""),
+                "amp" => Some("&"),
+                "lt" => Some("<"),
+                "gt" => Some(">"),
+                "nbsp" => Some(" "),
+                "lsquo" | "rsquo" => Some("'"),
+                "ldquo" | "rdquo" => Some("\""),
+                "ndash" => Some("–"),
+                "mdash" => Some("—"),
+                "hellip" => Some("…"),
+                _ => None,
+            };
+            if let Some(s) = decoded_str {
+                out.push_str(s);
+                rest = &after_amp[semi_idx + 1..];
+                continue;
+            }
+            if let Some(num) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+                if let Ok(code) = u32::from_str_radix(num, 16) {
+                    if let Some(ch) = char::from_u32(code) {
+                        out.push(ch);
+                        rest = &after_amp[semi_idx + 1..];
+                        continue;
+                    }
+                }
+            } else if let Some(num) = entity.strip_prefix('#') {
+                if let Ok(code) = num.parse::<u32>() {
+                    if let Some(ch) = char::from_u32(code) {
+                        out.push(ch);
+                        rest = &after_amp[semi_idx + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push('&');
+        rest = after_amp;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Decodes common HTML named/numeric entities (up to 2 passes for double-encoded `&amp;apos;`).
+pub fn decode_html_entities(input: &str) -> String {
+    let first = decode_html_entities_once(input);
+    if first.contains('&') && first != input {
+        decode_html_entities_once(&first)
+    } else {
+        first
+    }
+}
+
 /// Parses an LRC string into sorted `LyricLineDto` entries.
 /// Supports `[mm:ss.xx]`, `[mm:ss.xxx]`, multi-timestamp lines (`[00:12.00][01:02.50]Chorus`),
 /// Enhanced LRC word tags (`<00:12.50>word`), LRC `[offset:N]` tags (milliseconds),
@@ -198,7 +263,7 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
             }
         }
 
-        let normalized = rest.replace('\u{00A0}', " ");
+        let normalized = decode_html_entities(&rest.replace('\u{00A0}', " "));
         let (text, words) = parse_enhanced_words(&normalized);
         if timestamps.is_empty() || text.is_empty() {
             continue;
@@ -363,5 +428,18 @@ mod tests {
         assert!((parsed[0].words[1].time_sec - 10.3).abs() < 1e-6);
         assert_eq!(parsed[0].words[2].text, "world");
         assert!((parsed[0].words[2].time_sec - 11.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decode_html_entities_handles_named_numeric_and_double_encoded() {
+        assert_eq!(decode_html_entities("And I&apos;m awe"), "And I'm awe");
+        assert_eq!(
+            decode_html_entities("A face like you&apos;ve never seen"),
+            "A face like you've never seen"
+        );
+        assert_eq!(
+            decode_html_entities("&amp;quot;Hi&#x27;s&#39;"),
+            "\"Hi's'"
+        );
     }
 }

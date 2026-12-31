@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeAppleLyricsLineState,
+  computeWordGradientStops,
   computeWordProgresses,
   splitLineWords,
 } from "./AppleLyricsPanel";
@@ -80,5 +81,13 @@ describe("splitLineWords & computeWordProgresses", () => {
     expect(p[0]).toBe(1);
     expect(p[1]).toBeGreaterThan(0.4);
     expect(p[1]).toBeLessThan(1);
+  });
+
+  it("shifts word gradient stops cleanly so progress=0 has zero first-letter white bleed", () => {
+    expect(computeWordGradientStops(0)).toEqual([-24, 0]);
+    const mid = computeWordGradientStops(0.5);
+    expect(mid[0]).toBeCloseTo(38, 1);
+    expect(mid[1]).toBeCloseTo(62, 1);
+    expect(computeWordGradientStops(1)).toEqual([100, 124]);
   });
 });

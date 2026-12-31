@@ -152,9 +152,15 @@ interface NotchWeatherTabProps {
   lang?: ResolvedLanguage;
   weather: WeatherStateDto;
   onWeatherChange: (next: WeatherStateDto) => void;
+  onEditingChange?: (editing: boolean) => void;
 }
 
-export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: NotchWeatherTabProps) {
+export function NotchWeatherTab({
+  lang = "es",
+  weather,
+  onWeatherChange,
+  onEditingChange,
+}: NotchWeatherTabProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [editingCity, setEditingCity] = useState(false);
   const [cityQuery, setCityQuery] = useState("");
@@ -175,6 +181,28 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
   const refreshDoneTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
   const awaitingLocationGrantRef = useRef(false);
+  const cityInputRef = useRef<HTMLInputElement | null>(null);
+  const onEditingChangeRef = useRef(onEditingChange);
+  onEditingChangeRef.current = onEditingChange;
+
+  useEffect(() => {
+    if (editingCity) {
+      onEditingChangeRef.current?.(true);
+      void invoke("set_notch_keyboard_focus", { active: true })
+        .then(() => {
+          window.requestAnimationFrame(() => {
+            cityInputRef.current?.focus();
+            cityInputRef.current?.select();
+          });
+        })
+        .catch(() => {});
+      return () => {
+        onEditingChangeRef.current?.(false);
+        void invoke("set_notch_keyboard_focus", { active: false }).catch(() => {});
+      };
+    }
+    return undefined;
+  }, [editingCity]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -440,6 +468,21 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
             value={cityQuery}
             placeholder={t("weather.searchPlaceholder")}
             onChange={(e) => setCityQuery(e.target.value)}
+            onPointerDown={(e) => {
+              const el = e.currentTarget;
+              onEditingChangeRef.current?.(true);
+              void invoke("set_notch_keyboard_focus", { active: true })
+                .then(() => el.focus())
+                .catch(() => {});
+            }}
+            onFocus={() => {
+              onEditingChangeRef.current?.(true);
+              void invoke("set_notch_keyboard_focus", { active: true }).catch(() => {});
+            }}
+            onBlur={() => {
+              onEditingChangeRef.current?.(false);
+              void invoke("set_notch_keyboard_focus", { active: false }).catch(() => {});
+            }}
             style={{
               flex: 1,
               height: 28,
@@ -566,11 +609,19 @@ export function NotchWeatherTab({ lang = "es", weather, onWeatherChange }: Notch
               style={{ position: "relative", display: "flex", alignItems: "center", gap: 4, width: "100%" }}
             >
               <input
+                ref={cityInputRef}
                 type="text"
                 autoFocus
                 value={cityQuery}
                 placeholder={t("weather.cityPlaceholder")}
                 onChange={(e) => setCityQuery(e.target.value)}
+                onPointerDown={(e) => {
+                  const el = e.currentTarget;
+                  onEditingChangeRef.current?.(true);
+                  void invoke("set_notch_keyboard_focus", { active: true })
+                    .then(() => el.focus())
+                    .catch(() => {});
+                }}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.stopPropagation();

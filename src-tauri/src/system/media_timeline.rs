@@ -1,4 +1,4 @@
-use crate::system::media_smtc::win_ticks_to_unix_ms;
+use crate::system::media_smtc::{extrapolate_position, win_ticks_to_unix_ms};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackIdentity {
@@ -26,6 +26,7 @@ pub struct TimelineSample {
 pub struct ResolvedTimeline {
     pub anchor_pos_sec: f64,
     pub anchor_updated_unix_ms: f64,
+    pub effective_duration_sec: f64,
     pub track_changed: bool,
 }
 
@@ -37,18 +38,24 @@ struct SyntheticAnchor {
 }
 
 /// Guards against players that emit `MediaPropertiesChanged` on track change
-/// while leaving stale `TimelineProperties` from the previous track in SMTC.
+/// while leaving stale `TimelineProperties` (or flushing a late end-of-track
+/// timestamp for the previous track) in SMTC.
 #[derive(Default)]
 pub struct TrackTimelineTracker {
     last_track: Option<TrackIdentity>,
     last_updated_ticks: i64,
     last_raw_pos_sec: f64,
     last_duration_sec: f64,
+    last_anchor_pos_sec: f64,
+    last_anchor_updated_ms: f64,
+    last_is_playing: bool,
     awaiting_fresh_timeline: bool,
     stale_updated_ticks: i64,
     stale_raw_pos_sec: f64,
     stale_duration_sec: f64,
+    prev_track_duration_sec: f64,
     track_started_at_ms: f64,
+    awaiting_paused_pos_sec: Option<f64>,
     synth_anchor: Option<SyntheticAnchor>,
 }
 
@@ -63,62 +70,140 @@ impl TrackTimelineTracker {
 
     pub fn notify_user_seek(&mut self) {
         self.awaiting_fresh_timeline = false;
+        self.awaiting_paused_pos_sec = None;
         self.synth_anchor = None;
     }
 
     pub fn resolve(&mut self, track: TrackIdentity, sample: TimelineSample) -> ResolvedTimeline {
         let mut track_changed = false;
 
+        let prev_extrapolated_pos = extrapolate_position(
+            self.last_anchor_pos_sec,
+            self.last_anchor_updated_ms,
+            sample.now_ms,
+            self.last_duration_sec,
+            self.last_is_playing,
+            1.0,
+        );
+
         if let Some(prev_track) = self.last_track.as_ref() {
             if prev_track != &track && (prev_track.is_named() || track.is_named()) {
                 track_changed = true;
                 self.synth_anchor = None;
 
-                let same_ticks =
-                    sample.last_updated_ticks != 0 && sample.last_updated_ticks == self.last_updated_ticks;
-                let near_prev_pos = sample.raw_pos_sec > 3.0
-                    && (sample.raw_pos_sec - self.last_raw_pos_sec).abs() < 2.5
-                    && (sample.duration_sec - self.last_duration_sec).abs() < 0.5;
+                let at_track_end =
+                    sample.duration_sec > 5.0 && sample.raw_pos_sec >= sample.duration_sec - 2.5;
+                let same_duration_nonzero = sample.raw_pos_sec > 3.0
+                    && sample.duration_sec > 0.0
+                    && (sample.duration_sec - self.last_duration_sec).abs() < 1.0;
+                let near_prev_extrapolated = sample.raw_pos_sec > 3.0
+                    && (sample.raw_pos_sec - prev_extrapolated_pos).abs() < 4.5;
                 let old_timestamp = win_ticks_to_unix_ms(sample.last_updated_ticks)
                     .is_some_and(|ms| ms < sample.now_ms - 1500.0)
                     && sample.raw_pos_sec > 3.0;
+                let same_ticks = sample.last_updated_ticks != 0
+                    && sample.last_updated_ticks == self.last_updated_ticks
+                    && (sample.raw_pos_sec > 1.5 || old_timestamp);
 
-                if same_ticks || near_prev_pos || old_timestamp {
+                if at_track_end
+                    || same_duration_nonzero
+                    || near_prev_extrapolated
+                    || old_timestamp
+                    || same_ticks
+                {
                     self.awaiting_fresh_timeline = true;
                     self.stale_updated_ticks = sample.last_updated_ticks;
                     self.stale_raw_pos_sec = sample.raw_pos_sec;
                     self.stale_duration_sec = sample.duration_sec;
+                    self.prev_track_duration_sec = self.last_duration_sec;
                     self.track_started_at_ms = sample.now_ms;
+                    self.awaiting_paused_pos_sec = if sample.is_playing { None } else { Some(0.0) };
                     self.last_track = Some(track);
+                    self.last_anchor_pos_sec = 0.0;
+                    self.last_anchor_updated_ms = sample.now_ms;
+                    self.last_is_playing = sample.is_playing;
+
+                    let suppress_dur = at_track_end
+                        || (sample.duration_sec > 0.0
+                            && (sample.duration_sec - self.last_duration_sec).abs() < 1.0);
                     return ResolvedTimeline {
                         anchor_pos_sec: 0.0,
                         anchor_updated_unix_ms: sample.now_ms,
+                        effective_duration_sec: if suppress_dur {
+                            0.0
+                        } else {
+                            sample.duration_sec
+                        },
                         track_changed: true,
                     };
                 }
                 self.awaiting_fresh_timeline = false;
+                self.awaiting_paused_pos_sec = None;
             }
         }
 
         if self.awaiting_fresh_timeline {
-            let ticks_changed_fresh = sample.last_updated_ticks != 0
-                && sample.last_updated_ticks != self.stale_updated_ticks
-                && (win_ticks_to_unix_ms(sample.last_updated_ticks)
-                    .is_some_and(|ms| ms >= self.track_started_at_ms - 1500.0)
-                    || sample.raw_pos_sec < 3.0);
-            let reset_to_start = sample.raw_pos_sec < 2.0
-                && (sample.raw_pos_sec - self.stale_raw_pos_sec).abs() >= 2.0;
-            let dur_changed_near_start =
-                (sample.duration_sec - self.stale_duration_sec).abs() >= 1.5
-                    && sample.raw_pos_sec < 5.0;
+            let matches_old_dur = sample.duration_sec > 0.0
+                && ((sample.duration_sec - self.stale_duration_sec).abs() < 1.0
+                    || (sample.duration_sec - self.prev_track_duration_sec).abs() < 1.0);
+            let still_at_old_end = sample.duration_sec > 5.0
+                && sample.raw_pos_sec >= sample.duration_sec - 2.5
+                && matches_old_dur;
+            let still_same_dur_far_in = matches_old_dur && sample.raw_pos_sec > 4.0;
+            let still_same_ticks_far_in = sample.last_updated_ticks != 0
+                && sample.last_updated_ticks == self.stale_updated_ticks
+                && sample.raw_pos_sec > 3.5;
 
-            if ticks_changed_fresh || reset_to_start || dur_changed_near_start {
+            let still_stale =
+                still_at_old_end || still_same_dur_far_in || still_same_ticks_far_in;
+
+            let reset_to_start = sample.raw_pos_sec <= 3.5 && !still_at_old_end;
+            let new_real_duration = sample.duration_sec > 5.0
+                && (sample.duration_sec - self.stale_duration_sec).abs() >= 1.5
+                && (sample.duration_sec - self.prev_track_duration_sec).abs() >= 1.5
+                && sample.raw_pos_sec < sample.duration_sec - 2.5;
+            let genuine_user_seek = sample.last_updated_ticks != 0
+                && sample.last_updated_ticks != self.stale_updated_ticks
+                && win_ticks_to_unix_ms(sample.last_updated_ticks)
+                    .is_some_and(|ms| ms >= self.track_started_at_ms + 400.0)
+                && sample.duration_sec > 5.0
+                && sample.raw_pos_sec < sample.duration_sec - 2.5;
+
+            if !still_stale && (reset_to_start || new_real_duration || genuine_user_seek) {
                 self.awaiting_fresh_timeline = false;
+                self.awaiting_paused_pos_sec = None;
             } else {
+                let (anchor_pos, anchor_ms) = if sample.is_playing {
+                    if let Some(paused_pos) = self.awaiting_paused_pos_sec.take() {
+                        self.track_started_at_ms = sample.now_ms - paused_pos * 1000.0;
+                    }
+                    (0.0, self.track_started_at_ms)
+                } else {
+                    let frozen = match self.awaiting_paused_pos_sec {
+                        Some(p) => p,
+                        None => {
+                            let elapsed = ((sample.now_ms - self.track_started_at_ms) / 1000.0)
+                                .max(0.0);
+                            self.awaiting_paused_pos_sec = Some(elapsed);
+                            elapsed
+                        }
+                    };
+                    (frozen, sample.now_ms)
+                };
+
                 self.last_track = Some(track);
+                self.last_anchor_pos_sec = anchor_pos;
+                self.last_anchor_updated_ms = anchor_ms;
+                self.last_is_playing = sample.is_playing;
+
                 return ResolvedTimeline {
-                    anchor_pos_sec: 0.0,
-                    anchor_updated_unix_ms: self.track_started_at_ms,
+                    anchor_pos_sec: anchor_pos,
+                    anchor_updated_unix_ms: anchor_ms,
+                    effective_duration_sec: if matches_old_dur || still_at_old_end {
+                        0.0
+                    } else {
+                        sample.duration_sec
+                    },
                     track_changed,
                 };
             }
@@ -153,10 +238,14 @@ impl TrackTimelineTracker {
         self.last_updated_ticks = sample.last_updated_ticks;
         self.last_raw_pos_sec = sample.raw_pos_sec;
         self.last_duration_sec = sample.duration_sec;
+        self.last_anchor_pos_sec = sample.raw_pos_sec;
+        self.last_anchor_updated_ms = anchor_updated_unix_ms;
+        self.last_is_playing = sample.is_playing;
 
         ResolvedTimeline {
             anchor_pos_sec: sample.raw_pos_sec,
             anchor_updated_unix_ms,
+            effective_duration_sec: sample.duration_sec,
             track_changed,
         }
     }
@@ -186,7 +275,6 @@ mod tests {
         let t0 = 1_700_000_000_000.0;
         let ticks_old = unix_ms_to_win_ticks(t0 - 500.0);
 
-        // Track A playing at 2:32 (152s)
         let r0 = tracker.resolve(
             track("Song A"),
             TimelineSample {
@@ -200,7 +288,6 @@ mod tests {
         assert!(!r0.track_changed);
         assert!((r0.anchor_pos_sec - 152.0).abs() < 1e-6);
 
-        // Track B starts, player still reports Track A's 152s & old ticks
         let t1 = t0 + 1000.0;
         let r1 = tracker.resolve(
             track("Song B"),
@@ -214,9 +301,9 @@ mod tests {
         );
         assert!(r1.track_changed);
         assert_eq!(r1.anchor_pos_sec, 0.0);
+        assert_eq!(r1.effective_duration_sec, 0.0);
         assert!((r1.anchor_updated_unix_ms - t1).abs() < 1e-6);
 
-        // Subsequent poll still stale -> stays anchored at 0.0 / t1 (counts smoothly from 0:00)
         let t2 = t1 + 400.0;
         let r2 = tracker.resolve(
             track("Song B"),
@@ -230,9 +317,8 @@ mod tests {
         );
         assert!(!r2.track_changed);
         assert_eq!(r2.anchor_pos_sec, 0.0);
-        assert!((r2.anchor_updated_unix_ms - t1).abs() < 1e-6);
+        assert_eq!(r2.effective_duration_sec, 0.0);
 
-        // Player finally pushes fresh timeline for Song B at 1.2s
         let t3 = t1 + 1200.0;
         let ticks_fresh = unix_ms_to_win_ticks(t3);
         let r3 = tracker.resolve(
@@ -246,7 +332,72 @@ mod tests {
             },
         );
         assert!((r3.anchor_pos_sec - 1.2).abs() < 1e-6);
+        assert!((r3.effective_duration_sec - 210.0).abs() < 1e-6);
         assert!((r3.anchor_updated_unix_ms - t3).abs() < 1.0);
+    }
+
+    #[test]
+    fn rejects_late_end_of_track_flush_even_with_brand_new_timestamp() {
+        let mut tracker = TrackTimelineTracker::new();
+        let t0 = 1_700_000_000_000.0;
+
+        // Song A (1:36 = 96s) ends
+        tracker.resolve(
+            track("Prev Track"),
+            TimelineSample {
+                raw_pos_sec: 95.5,
+                duration_sec: 96.0,
+                last_updated_ticks: unix_ms_to_win_ticks(t0),
+                is_playing: true,
+                now_ms: t0,
+            },
+        );
+
+        // Song B ("Stop Waiting", 6:02) begins, player flushes Song A's 96/96 with fresh ticks
+        let t1 = t0 + 300.0;
+        let r1 = tracker.resolve(
+            track("Stop Waiting"),
+            TimelineSample {
+                raw_pos_sec: 96.0,
+                duration_sec: 96.0,
+                last_updated_ticks: unix_ms_to_win_ticks(t1),
+                is_playing: true,
+                now_ms: t1,
+            },
+        );
+        assert!(r1.track_changed);
+        assert_eq!(r1.anchor_pos_sec, 0.0);
+        assert_eq!(r1.effective_duration_sec, 0.0);
+
+        // 800ms later, player STILL flushes 96/96 with an even newer timestamp!
+        let t2 = t1 + 800.0;
+        let r2 = tracker.resolve(
+            track("Stop Waiting"),
+            TimelineSample {
+                raw_pos_sec: 96.0,
+                duration_sec: 96.0,
+                last_updated_ticks: unix_ms_to_win_ticks(t2),
+                is_playing: true,
+                now_ms: t2,
+            },
+        );
+        assert_eq!(r2.anchor_pos_sec, 0.0);
+        assert_eq!(r2.effective_duration_sec, 0.0);
+
+        // Finally Song B pushes real timeline 0.5s / 362.0s
+        let t3 = t1 + 1200.0;
+        let r3 = tracker.resolve(
+            track("Stop Waiting"),
+            TimelineSample {
+                raw_pos_sec: 0.5,
+                duration_sec: 362.0,
+                last_updated_ticks: unix_ms_to_win_ticks(t3),
+                is_playing: true,
+                now_ms: t3,
+            },
+        );
+        assert!((r3.anchor_pos_sec - 0.5).abs() < 1e-6);
+        assert!((r3.effective_duration_sec - 362.0).abs() < 1e-6);
     }
 
     #[test]
@@ -279,7 +430,7 @@ mod tests {
         );
         assert!(r1.track_changed);
         assert_eq!(r1.anchor_pos_sec, 0.0);
-        assert!((r1.anchor_updated_unix_ms - t1).abs() < 1e-6);
+        assert_eq!(r1.effective_duration_sec, 0.0);
     }
 
     #[test]
@@ -325,6 +476,7 @@ mod tests {
             },
         );
         assert!((r2.anchor_pos_sec - 45.0).abs() < 1e-6);
+        assert!((r2.effective_duration_sec - 180.0).abs() < 1e-6);
     }
 
     #[test]

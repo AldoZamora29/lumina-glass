@@ -42,8 +42,9 @@ use crate::system::weather::WeatherStateDto;
 use crate::window_mgr::appbar::compute_notch_reserve_px;
 use crate::window_mgr::fullscreen::is_top_occupied_on_primary;
 use crate::window_mgr::overlay::{
-    get_primary_monitor_rect, is_app_shutting_down, list_monitors as list_monitors_impl,
-    reposition_all_overlays, set_settings_force_toolwindow, set_window_cloaked,
+    focus_overlay_window, get_primary_monitor_rect, is_app_shutting_down,
+    list_monitors as list_monitors_impl, reposition_all_overlays, restore_focus_if_current,
+    set_settings_force_toolwindow, set_window_allow_focus, set_window_cloaked,
 };
 use crate::window_mgr::spotlight::{
     hide_spotlight_window, search_local_files, toggle_spotlight_window, SpotlightFileHit,
@@ -485,6 +486,32 @@ pub fn set_notch_hit_rect(
         .set_notch_hit_rect((phys_x, phys_y, phys_w, phys_h));
     if let Some(hidden) = smart_hidden {
         state.interaction.set_notch_smart_hidden(hidden);
+    }
+}
+
+#[tauri::command]
+pub fn set_notch_keyboard_focus(active: bool, app: tauri::AppHandle, state: State<AppState>) {
+    if let Some(notch) = app.get_webview_window("notch") {
+        if active {
+            set_window_allow_focus(&notch, true);
+            set_window_cloaked(&notch, false);
+            let _ = notch.set_ignore_cursor_events(false);
+            let prev = focus_overlay_window(&notch);
+            if prev.is_some() {
+                *state.prev_fg_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = prev;
+            }
+            let _ = notch.set_focus();
+        } else {
+            let prev = state
+                .prev_fg_hwnd
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            set_window_allow_focus(&notch, false);
+            if let Some(raw) = prev {
+                restore_focus_if_current(&notch, raw);
+            }
+        }
     }
 }
 

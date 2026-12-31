@@ -1249,6 +1249,7 @@ pub fn run() {
             commands::system_cmds::get_user_profile,
             commands::system_cmds::get_notch_top_occupied,
             commands::system_cmds::set_notch_hit_rect,
+            commands::system_cmds::set_notch_keyboard_focus,
             commands::system_cmds::set_side_hud_dragging,
             commands::system_cmds::hide_side_hud,
             commands::system_cmds::get_audio_state,

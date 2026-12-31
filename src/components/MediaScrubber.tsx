@@ -194,7 +194,7 @@ export function MediaScrubber({
           style={{
             position: "relative",
             width: "100%",
-            height: isHighlighted ? (compact ? 5 : 6) : 4,
+            height: isHighlighted ? 6 : 4,
             borderRadius: 999,
             background: "rgba(255, 255, 255, 0.18)",
             transition: "height 150ms cubic-bezier(0.22, 1, 0.36, 1)",
@@ -210,7 +210,7 @@ export function MediaScrubber({
                   ? "var(--accent)"
                   : isHighlighted
                   ? "#ffffff"
-                  : "rgba(255, 255, 255, 0.92)",
+                  : "rgba(255, 255, 255, 0.94)",
               boxShadow: isHighlighted
                 ? accentOnHover
                   ? "0 0 10px var(--accent-glow)"

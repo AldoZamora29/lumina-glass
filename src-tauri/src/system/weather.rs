@@ -370,6 +370,10 @@ fn detect_ip_geolocation(now_unix: u64) -> Option<GeoLocation> {
     None
 }
 
+pub(crate) fn should_prompt_location_permission(outcome: WindowsGeoOutcome) -> bool {
+    matches!(outcome, WindowsGeoOutcome::PermissionDenied)
+}
+
 /// Attempts exact Windows Location API (`Geolocator`) + reverse geocoding first,
 /// then falls back to IP geolocation while indicating whether Windows Location needs permission.
 fn detect_best_auto_geo(now_unix: u64) -> (Option<GeoLocation>, bool) {
@@ -390,10 +394,7 @@ fn detect_best_auto_geo(now_unix: u64) -> (Option<GeoLocation>, bool) {
             false,
         );
     }
-    let perm_needed = matches!(
-        win_outcome,
-        WindowsGeoOutcome::PermissionDenied | WindowsGeoOutcome::Unavailable
-    );
+    let perm_needed = should_prompt_location_permission(win_outcome);
     (detect_ip_geolocation(now_unix), perm_needed)
 }
 
@@ -1157,5 +1158,18 @@ mod tests {
         let legacy_json = r#"{"lat":19.4326,"lon":-99.1332,"city":"Ciudad de México","fetched_at_unix":123}"#;
         let legacy: GeoLocation = serde_json::from_str(legacy_json).expect("legacy geo should deserialize");
         assert!(!legacy.manual);
+    }
+
+    #[test]
+    fn only_prompts_location_permission_when_explicitly_denied() {
+        assert!(should_prompt_location_permission(
+            WindowsGeoOutcome::PermissionDenied
+        ));
+        assert!(!should_prompt_location_permission(
+            WindowsGeoOutcome::Unavailable
+        ));
+        assert!(!should_prompt_location_permission(
+            WindowsGeoOutcome::Coords { lat: 27.0, lon: -101.5 }
+        ));
     }
 }

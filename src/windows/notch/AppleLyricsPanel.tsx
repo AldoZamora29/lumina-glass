@@ -55,6 +55,18 @@ export function splitLineWords(text: string): string[] {
 }
 
 /**
+ * Computes shifted dual linear-gradient stops `[a, b]` (in `%`) for a word fill.
+ * At `progress = 0`, returns `[-24, 0]` so zero white bleeds onto the first character.
+ * At `progress = 1`, returns `[100, 124]` so the entire word is crisp white.
+ */
+export function computeWordGradientStops(progress: number): [number, number] {
+  const p = Number.isFinite(progress) ? Math.max(0, Math.min(1, progress)) : 0;
+  const feather = 24;
+  const a = p * (100 + feather) - feather;
+  return [a, a + feather];
+}
+
+/**
  * Computes per-word progress (0..1) for the active line:
  * - Uses Enhanced LRC `line.words` timestamps when available.
  * - Falls back to character-weighted sequential progress with soft overlap
@@ -225,7 +237,9 @@ export function AppleLyricsPanel({
           const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
           const glow = p >= 1 ? 0.24 : 0.42 * crest;
           const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
-          el.style.setProperty("--wp", `${(p * 100).toFixed(1)}%`);
+          const [stopA, stopB] = computeWordGradientStops(p);
+          el.style.setProperty("--wp-a", `${stopA.toFixed(1)}%`);
+          el.style.setProperty("--wp-b", `${stopB.toFixed(1)}%`);
           el.style.setProperty("--wglow", glow.toFixed(3));
           el.style.setProperty("--wlift", lift.toFixed(3));
         }
