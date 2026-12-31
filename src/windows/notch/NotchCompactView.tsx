@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Bell, Check, MicOff, Moon, Music2, Zap } from "lucide-react";
-import { useMemo, type ReactNode, type RefObject } from "react";
+import { useMemo, type CSSProperties, type ReactNode, type RefObject } from "react";
 import {
   createTranslator,
   getIntlLocale,
@@ -10,6 +10,7 @@ import { NOTCH_I18N } from "../../shared/i18n/notch";
 import type { MediaState } from "./MusicTab";
 import type { SystemStatusDto } from "./NotchControlTab";
 import { renderWeatherIcon, type WeatherStateDto } from "./NotchWeatherTab";
+import type { AiAgentActivityDto } from "./useNotchLiveActivities";
 import {
   formatDownloadSpeed,
   type DownloadsStateDto,
@@ -578,6 +579,8 @@ export interface NotchCompactViewProps {
   onExpand: () => void;
   headerInner: ReactNode;
   liveInlineContent?: ReactNode;
+  activeAgent?: AiAgentActivityDto | null;
+  onFocusAgent?: (hwnd: number) => void;
 }
 
 export function NotchCompactView({
@@ -594,8 +597,23 @@ export function NotchCompactView({
   onExpand,
   headerInner,
   liveInlineContent,
+  activeAgent,
+  onFocusAgent,
 }: NotchCompactViewProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const showAgentPill = Boolean(
+    activeAgent && activeAgent.active && activeAgent.status !== "idle"
+  );
+  const agentAccent =
+    activeAgent && /^#[0-9a-fA-F]{3,8}$/.test(activeAgent.accentHex)
+      ? activeAgent.accentHex
+      : "#38bdf8";
+  const agentStatusLabel =
+    activeAgent?.status === "thinking"
+      ? t("agentThinking")
+      : activeAgent?.status === "working"
+      ? t("agentWorking")
+      : t("agentDone");
 
   return (
     <>
@@ -617,10 +635,38 @@ export function NotchCompactView({
           transformOrigin: "top left",
           zIndex: 2,
           display: "flex",
-          flexDirection: "column",
+          flexDirection: showAgentPill ? "row" : "column",
+          alignItems: showAgentPill ? "center" : undefined,
           pointerEvents: smartHidden && !expanded ? "none" : "auto",
         }}
       >
+        {showAgentPill && activeAgent && (
+          <button
+            type="button"
+            className={`notch-agent-pill status-${activeAgent.status}`}
+            style={{
+              ["--agent-accent" as string]: agentAccent,
+              opacity: smartHidden && !expanded ? 0 : 1,
+              pointerEvents: smartHidden && !expanded ? "none" : "auto",
+              marginLeft: 9,
+              flexShrink: 0,
+            } as CSSProperties}
+            title={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
+            aria-label={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFocusAgent?.(activeAgent.hwnd);
+            }}
+          >
+            <span className="notch-agent-pill-orb" aria-hidden="true">
+              <span className="notch-agent-pill-core" />
+              {activeAgent.status === "working" && (
+                <span className="notch-agent-pill-orbit" />
+              )}
+            </span>
+            <span className="notch-agent-pill-label">{activeAgent.agentName}</span>
+          </button>
+        )}
         <div
           ref={headerInnerRef}
           role="button"
@@ -637,8 +683,10 @@ export function NotchCompactView({
           }}
           style={{
             height: "100%",
-            width: "100%",
-            padding: "0 13px",
+            width: showAgentPill ? undefined : "100%",
+            flex: showAgentPill ? 1 : undefined,
+            minWidth: showAgentPill ? 0 : undefined,
+            padding: showAgentPill ? "0 11px 0 8px" : "0 13px",
             border: "none",
             background: "transparent",
             color: "inherit",
@@ -650,7 +698,7 @@ export function NotchCompactView({
             gap: 8,
             cursor: "pointer",
             opacity: smartHidden && !expanded ? 0 : 1,
-            transition: "opacity 150ms ease",
+            transition: "opacity 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1))",
           }}
         >
           {headerInner}

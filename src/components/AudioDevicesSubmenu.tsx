@@ -382,15 +382,16 @@ export function AudioDevicesSubmenu({
                   {t("audio.noOutputs")}
                 </div>
               ) : (
-                outputs.map((dev) => {
+                outputs.map((dev, idx) => {
                   const isBusy = busyId === dev.id;
                   return (
                     <button
                       key={`out-${dev.id}`}
                       type="button"
-                      className="shelf-row"
+                      className="shelf-row stagger-item"
                       onClick={() => void handleSelectDevice(dev)}
                       style={{
+                        ["--stagger-i" as string]: Math.min(idx, 10),
                         width: "100%",
                         padding: compact ? "5px 8px" : "7px 10px",
                         display: "flex",
@@ -517,15 +518,16 @@ export function AudioDevicesSubmenu({
                   {t("audio.noInputs")}
                 </div>
               ) : (
-                inputs.map((dev) => {
+                inputs.map((dev, idx) => {
                   const isBusy = busyId === dev.id;
                   return (
                     <button
                       key={`in-${dev.id}`}
                       type="button"
-                      className="shelf-row"
+                      className="shelf-row stagger-item"
                       onClick={() => void handleSelectDevice(dev)}
                       style={{
+                        ["--stagger-i" as string]: Math.min(idx, 10),
                         width: "100%",
                         padding: compact ? "5px 8px" : "7px 10px",
                         display: "flex",
@@ -613,6 +615,7 @@ export function AudioDevicesSubmenu({
       >
         <button
           type="button"
+          className="submenu-settings-link"
           onClick={() => {
             void invoke("open_system_uri", { uri: "ms-settings:sound" }).catch(() => {});
           }}

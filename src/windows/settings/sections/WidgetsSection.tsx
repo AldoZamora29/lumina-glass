@@ -120,7 +120,7 @@ export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
                 </div>
 
                 {pinned && (
-                  <div className="settings-widget-controls">
+                  <div className="settings-widget-controls settings-confirm-enter">
                     <div style={{ display: "flex", gap: 4 }}>
                       {(["sm", "md", "lg"] as const).map((sz) => (
                         <button

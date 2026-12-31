@@ -2,18 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   AlignLeft,
   Disc3,
+  Languages,
   Music2,
   Pause,
   Play,
   SkipBack,
   SkipForward,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { MediaScrubber } from "../../components/MediaScrubber";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
 import { AppleLyricsPanel } from "./AppleLyricsPanel";
+import type { TranslatedLyricsDto } from "./types";
 import type { MediaSessionInfoDto } from "./useNotchLiveActivities";
 import "./notch-live.css";
 import "./notch-music.css";
@@ -21,6 +23,8 @@ import "./notch-music.css";
 export interface LyricWordDto {
   timeSec: number;
   text: string;
+  durationSec?: number;
+  joinPrev?: boolean;
 }
 
 export interface LyricLineDto {
@@ -117,11 +121,65 @@ export function MusicTab({
   const [lyrics, setLyrics] = useState<SyncedLyricsDto | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [lyricsError, setLyricsError] = useState(false);
+  const [translationEnabled, setTranslationEnabled] = useState(false);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const [translated, setTranslated] = useState<TranslatedLyricsDto | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState(false);
   const lastFetchedKeyRef = useRef<string>("");
   const lastBaseTrackRef = useRef<string>("");
   const lyricsRef = useRef<SyncedLyricsDto | null>(null);
   lyricsRef.current = lyrics;
+  const translateReqIdRef = useRef(0);
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const defaultTargetLang = lang === "es" ? "es" : "en";
+
+  const runTranslateLyrics = useCallback(
+    async (targetLyrics: SyncedLyricsDto, preferredLang: string) => {
+      if (!targetLyrics.synced || targetLyrics.lines.length === 0) return;
+      const reqId = ++translateReqIdRef.current;
+      const lines = targetLyrics.lines.map((l) => l.text);
+      setTranslating(true);
+      setTranslateError(false);
+
+      const normalizeLang = (raw: string | undefined | null): string =>
+        (raw ?? "").trim().toLowerCase().slice(0, 2);
+
+      try {
+        let res = await invoke<TranslatedLyricsDto>("translate_lyrics", {
+          trackKey: targetLyrics.trackKey,
+          targetLang: preferredLang,
+          lines,
+        });
+        if (reqId !== translateReqIdRef.current) return;
+
+        // If the source language already matches the UI language, swap en <-> es once
+        const detected = normalizeLang(res?.detectedLang);
+        if (detected && detected === normalizeLang(preferredLang)) {
+          const swappedLang = normalizeLang(preferredLang) === "es" ? "en" : "es";
+          res = await invoke<TranslatedLyricsDto>("translate_lyrics", {
+            trackKey: targetLyrics.trackKey,
+            targetLang: swappedLang,
+            lines,
+          });
+          if (reqId !== translateReqIdRef.current) return;
+        }
+
+        setTranslated(res ?? null);
+        setShowTranslation(Boolean(res?.lines?.length));
+      } catch {
+        if (reqId !== translateReqIdRef.current) return;
+        setTranslated(null);
+        setShowTranslation(false);
+        setTranslateError(true);
+      } finally {
+        if (reqId === translateReqIdRef.current) {
+          setTranslating(false);
+        }
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     setLyricsOpen(showLyrics !== false);
@@ -145,11 +203,34 @@ export function MusicTab({
     if (lastBaseTrackRef.current === baseLyricsTrackKey) return;
     lastBaseTrackRef.current = baseLyricsTrackKey;
     lastFetchedKeyRef.current = "";
+    translateReqIdRef.current += 1;
     lyricsRef.current = null;
     setLyrics(null);
     setLyricsError(false);
     setLyricsLoading(Boolean(baseLyricsTrackKey));
-  }, [baseLyricsTrackKey]);
+    setTranslated(null);
+    setTranslateError(false);
+    setTranslating(false);
+    if (!translationEnabled) {
+      setShowTranslation(false);
+    }
+  }, [baseLyricsTrackKey, translationEnabled]);
+
+  // Sticky auto-translation across tracks when translationEnabled is active
+  useEffect(() => {
+    if (!translationEnabled || !lyricsOpen || !lyrics?.synced || lyrics.lines.length === 0) {
+      return;
+    }
+    if (translated?.trackKey === lyrics.trackKey) return;
+    void runTranslateLyrics(lyrics, defaultTargetLang);
+  }, [
+    translationEnabled,
+    lyricsOpen,
+    lyrics,
+    translated?.trackKey,
+    defaultTargetLang,
+    runTranslateLyrics,
+  ]);
 
   // Always queries in "auto" mode: backend seamlessly falls back LRCLIB -> NetEase -> Kugou -> Kuwo -> Lyrics.ovh
   // Debounce briefly when durationSec <= 0 so a fresh duration update avoids a redundant lookup.
@@ -538,6 +619,45 @@ export function MusicTab({
                 <SkipForward size={lyricsOpen ? 14 : 16} fill="currentColor" />
               </button>
 
+              {lyricsOpen && lyrics?.synced && lyrics.lines.length > 0 && (
+                <button
+                  type="button"
+                  className={`music-translate-icon-btn ${
+                    translationEnabled && showTranslation ? "active" : ""
+                  }`}
+                  title={
+                    translating
+                      ? t("lyricsTranslating")
+                      : translationEnabled
+                      ? showTranslation
+                        ? t("lyricsShowOriginal")
+                        : t("lyricsShowTranslation")
+                      : t("lyricsTranslate")
+                  }
+                  aria-label={t("lyricsTranslate")}
+                  aria-pressed={translationEnabled && showTranslation}
+                  disabled={translating}
+                  onClick={() => {
+                    if (!lyrics?.synced || lyrics.lines.length === 0) return;
+                    if (!translationEnabled) {
+                      setTranslationEnabled(true);
+                      if (translated?.trackKey === lyrics.trackKey) {
+                        setShowTranslation(true);
+                      } else {
+                        void runTranslateLyrics(lyrics, defaultTargetLang);
+                      }
+                    } else if (translated?.trackKey === lyrics.trackKey) {
+                      setTranslationEnabled(false);
+                      setShowTranslation(false);
+                    } else {
+                      void runTranslateLyrics(lyrics, defaultTargetLang);
+                    }
+                  }}
+                >
+                  <Languages size={13} />
+                </button>
+              )}
+
               <button
                 type="button"
                 className={`music-lyrics-icon-btn ${lyricsOpen ? "active" : ""}`}
@@ -552,7 +672,7 @@ export function MusicTab({
           </div>
         </div>
 
-        {/* Right panel: Borderless 60fps Apple Music synced lyrics over uniform artwork canvas */}
+        {/* Right panel: Borderless native-Hz Apple Music synced lyrics over uniform artwork canvas */}
         {lyricsOpen && (
           <AppleLyricsPanel
             lang={lang}
@@ -564,6 +684,35 @@ export function MusicTab({
             canSeek={media.canSeek}
             onSeek={onSeek}
             onUnsupportedSeek={onUnsupportedSeek}
+            translatedLines={
+              translated && lyrics && translated.trackKey === lyrics.trackKey
+                ? translated.lines
+                : null
+            }
+            showTranslation={
+              Boolean(
+                showTranslation &&
+                  translated &&
+                  lyrics &&
+                  translated.trackKey === lyrics.trackKey
+              )
+            }
+            detectedLang={
+              translated && lyrics && translated.trackKey === lyrics.trackKey
+                ? translated.detectedLang
+                : null
+            }
+            translating={translating}
+            translateError={translateError}
+            onToggleShowTranslation={() => {
+              if (!lyrics) return;
+              if (translated?.trackKey === lyrics.trackKey) {
+                setShowTranslation((prev) => !prev);
+              } else {
+                setTranslationEnabled(true);
+                void runTranslateLyrics(lyrics, defaultTargetLang);
+              }
+            }}
           />
         )}
       </div>

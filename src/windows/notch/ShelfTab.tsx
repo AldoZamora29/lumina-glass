@@ -725,6 +725,7 @@ export function ShelfTab({
                           <button
                             key={fmt}
                             type="button"
+                            className="glass-press"
                             disabled={busyKey !== null}
                             style={pillBtnStyle}
                             title={t("shelf.convertTo", { fmt: fmt.toUpperCase() })}
@@ -739,6 +740,7 @@ export function ShelfTab({
                       })}
                       <button
                         type="button"
+                        className="glass-press"
                         disabled={busyKey !== null}
                         style={pillBtnStyle}
                         title={t("shelf.resize50")}
@@ -755,6 +757,7 @@ export function ShelfTab({
                   )}
                   <button
                     type="button"
+                    className="glass-press"
                     disabled={busyKey !== null}
                     style={pillBtnStyle}
                     title={t("shelf.zipOne")}
@@ -771,6 +774,7 @@ export function ShelfTab({
                   </button>
                   <button
                     type="button"
+                    className="glass-press"
                     style={pillBtnStyle}
                     title={t("shelf.copyFullPath")}
                     onClick={() => {
@@ -787,6 +791,7 @@ export function ShelfTab({
                   {!file.isDir && (
                     <button
                       type="button"
+                      className="glass-press"
                       disabled={busyKey !== null}
                       style={{
                         ...pillBtnStyle,

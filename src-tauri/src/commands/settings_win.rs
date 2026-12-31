@@ -145,6 +145,9 @@ pub(crate) fn apply_app_settings_update(
         saved.notch_handle_notifications,
         saved.notch_suppress_windows_toasts,
     );
+    state
+        .ai_agents
+        .set_enabled(saved.notch_enabled && saved.notch_show_agent_activity);
     state.backdrop.set_solid_mode(is_solid);
     apply_power_saver_mode(
         is_eco_or_solid,
@@ -154,6 +157,7 @@ pub(crate) fn apply_app_settings_update(
         &state.sys_status,
         &state.dock,
         &state.weather,
+        &state.ai_agents,
     );
     let snap = state.interaction.snapshot();
 

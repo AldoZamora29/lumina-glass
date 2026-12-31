@@ -10,6 +10,10 @@ const NOT_FOUND_TTL: std::time::Duration = std::time::Duration::from_secs(20);
 pub struct LyricWordDto {
     pub time_sec: f64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<f64>,
+    #[serde(default)]
+    pub join_prev: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -127,6 +131,8 @@ fn parse_enhanced_words(raw: &str, line_time_sec: f64) -> (String, Vec<LyricWord
             out.push(LyricWordDto {
                 time_sec: time,
                 text: token.to_string(),
+                duration_sec: None,
+                join_prev: false,
             });
         }
     };
@@ -312,6 +318,8 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
                     .map(|w| LyricWordDto {
                         time_sec: (w.time_sec + delta).max(0.0),
                         text: w.text.clone(),
+                        duration_sec: w.duration_sec,
+                        join_prev: w.join_prev,
                     })
                     .collect()
             };
@@ -332,6 +340,110 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLineDto> {
                 w.time_sec = (w.time_sec - shift_sec).max(0.0);
             }
         }
+    }
+
+    lines.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    lines
+}
+
+fn is_yrc_join_punctuation(text: &str) -> bool {
+    matches!(
+        text.chars().next(),
+        Some(',' | '.' | '!' | '?' | ';' | ':' | ')')
+    )
+}
+
+/// Parses NetEase YRC word-level lyrics (`[lineStartMs,lineDurMs](wordStartMs,wordDurMs,0)token...`)
+/// into sorted `LyricLineDto` entries with `duration_sec` and `join_prev` preserved.
+pub fn parse_netease_yrc(yrc: &str) -> Vec<LyricLineDto> {
+    let mut lines = Vec::new();
+
+    for raw_line in yrc.lines() {
+        let trimmed = raw_line.trim();
+        if !trimmed.starts_with('[') {
+            continue;
+        }
+        let Some(close_bracket) = trimmed.find(']') else {
+            continue;
+        };
+        let header = &trimmed[1..close_bracket];
+        let Some((line_start_str, _line_dur_str)) = header.split_once(',') else {
+            continue;
+        };
+        let Ok(line_start_ms) = line_start_str.trim().parse::<f64>() else {
+            continue;
+        };
+        if !line_start_ms.is_finite() || line_start_ms < 0.0 {
+            continue;
+        }
+
+        let mut rest = &trimmed[close_bracket + 1..];
+        let mut words: Vec<LyricWordDto> = Vec::new();
+        let mut prev_ended_with_ws = true;
+
+        while let Some(open_paren) = rest.find('(') {
+            let after_open = &rest[open_paren + 1..];
+            let Some(close_paren) = after_open.find(')') else {
+                break;
+            };
+            let meta = &after_open[..close_paren];
+            let mut parts = meta.split(',');
+            let Some(w_start_ms) = parts.next().and_then(|s| s.trim().parse::<f64>().ok()) else {
+                rest = &after_open[close_paren + 1..];
+                continue;
+            };
+            let w_dur_ms = parts.next().and_then(|s| s.trim().parse::<f64>().ok());
+
+            let content_start = &after_open[close_paren + 1..];
+            let next_paren = content_start.find('(').unwrap_or(content_start.len());
+            let raw_token = decode_html_entities(&content_start[..next_paren].replace('\u{00A0}', " "));
+            rest = &content_start[next_paren..];
+
+            let had_leading_ws = raw_token.chars().next().is_some_and(char::is_whitespace);
+            let had_trailing_ws = raw_token.chars().next_back().is_some_and(char::is_whitespace);
+            let display_text = raw_token.trim();
+
+            if display_text.is_empty() {
+                if had_leading_ws || had_trailing_ws {
+                    prev_ended_with_ws = true;
+                }
+                continue;
+            }
+
+            let join_prev = !words.is_empty()
+                && (is_yrc_join_punctuation(display_text)
+                    || (!prev_ended_with_ws && !had_leading_ws));
+
+            words.push(LyricWordDto {
+                time_sec: (w_start_ms / 1000.0).max(0.0),
+                text: display_text.to_string(),
+                duration_sec: w_dur_ms.filter(|d| d.is_finite() && *d >= 0.0).map(|d| d / 1000.0),
+                join_prev,
+            });
+            prev_ended_with_ws = had_trailing_ws;
+        }
+
+        if words.is_empty() {
+            continue;
+        }
+
+        let mut text = String::new();
+        for (i, w) in words.iter().enumerate() {
+            if i > 0 && !w.join_prev {
+                text.push(' ');
+            }
+            text.push_str(&w.text);
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+
+        lines.push(LyricLineDto {
+            time_sec: line_start_ms / 1000.0,
+            text,
+            words,
+        });
     }
 
     lines.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
@@ -591,5 +703,55 @@ mod tests {
             SyncedLyricsDto::not_found(tk.to_string())
         });
         assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn parse_netease_yrc_handles_sunsetz_word_timings_and_join_prev() {
+        let yrc = "\
+{\"t\":0,\"c\":[{\"tx\":\"Artist\"}]}
+[25430,4680](25430,540,0)Sun (25970,510,0)sets(26480,0,0), (26480,210,0)we (26690,330,0)are
+[30110,1200](30110,400,0)hel(30510,800,0)lo!
+[bad_line
+[31000,500]
+";
+        let parsed = parse_netease_yrc(yrc);
+        assert_eq!(parsed.len(), 2);
+
+        let l0 = &parsed[0];
+        assert!((l0.time_sec - 25.43).abs() < 1e-6);
+        assert_eq!(l0.text, "Sun sets, we are");
+        assert_eq!(l0.words.len(), 5);
+        assert_eq!(l0.words[0].text, "Sun");
+        assert!((l0.words[0].time_sec - 25.43).abs() < 1e-6);
+        assert_eq!(l0.words[0].duration_sec, Some(0.54));
+        assert!(!l0.words[0].join_prev);
+
+        assert_eq!(l0.words[1].text, "sets");
+        assert_eq!(l0.words[1].duration_sec, Some(0.51));
+        assert!(!l0.words[1].join_prev);
+
+        assert_eq!(l0.words[2].text, ",");
+        assert_eq!(l0.words[2].duration_sec, Some(0.0));
+        assert!(l0.words[2].join_prev);
+
+        assert_eq!(l0.words[3].text, "we");
+        assert_eq!(l0.words[3].duration_sec, Some(0.21));
+        assert!(!l0.words[3].join_prev);
+
+        let l1 = &parsed[1];
+        assert_eq!(l1.text, "hello!");
+        assert_eq!(l1.words.len(), 2);
+        assert!(!l1.words[0].join_prev);
+        assert!(l1.words[1].join_prev);
+    }
+
+    #[test]
+    fn parse_netease_yrc_decodes_entities_and_skips_empty_input() {
+        assert!(parse_netease_yrc("").is_empty());
+        let yrc = "[1000,500](1000,250,0)I&apos;m (1250,250,0)here";
+        let parsed = parse_netease_yrc(yrc);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].text, "I'm here");
+        assert_eq!(parsed[0].words[0].text, "I'm");
     }
 }

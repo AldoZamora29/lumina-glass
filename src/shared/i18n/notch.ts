@@ -300,6 +300,24 @@ const es = {
     "music.sourcesLabel": "Fuentes",
     "music.switchSourceAria": "Cambiar reproductor a {source}",
     "music.moreSourcesTooltip": "{count} reproductores activos",
+
+    // AI Agent Live Activity
+    agentThinking: "Pensando…",
+    agentWorking: "Trabajando…",
+    agentDone: "Listo",
+    agentFocusHint: "Clic para enfocar",
+    agentDismiss: "Ocultar actividad",
+
+    // Lyrics translation & sync offset
+    lyricsTranslate: "Traducir letra",
+    lyricsTranslating: "Traduciendo…",
+    lyricsShowOriginal: "Mostrar original",
+    lyricsShowTranslation: "Mostrar traducción",
+    lyricsTranslateError: "No se pudo traducir la letra",
+    lyricsSyncOffset: "Sincronía",
+    lyricsSyncEarlier: "Adelantar letra (-0.1s)",
+    lyricsSyncLater: "Retrasar letra (+0.1s)",
+    lyricsSyncReset: "Restablecer sincronía",
 };
 
 export type NotchI18nKey = keyof typeof es;
@@ -606,6 +624,24 @@ const en: Record<NotchI18nKey, string> = {
     "music.sourcesLabel": "Sources",
     "music.switchSourceAria": "Switch player to {source}",
     "music.moreSourcesTooltip": "{count} active players",
+
+    // AI Agent Live Activity
+    agentThinking: "Thinking…",
+    agentWorking: "Working…",
+    agentDone: "Done",
+    agentFocusHint: "Click to focus",
+    agentDismiss: "Dismiss activity",
+
+    // Lyrics translation & sync offset
+    lyricsTranslate: "Translate lyrics",
+    lyricsTranslating: "Translating…",
+    lyricsShowOriginal: "Show original",
+    lyricsShowTranslation: "Show translation",
+    lyricsTranslateError: "Could not translate lyrics",
+    lyricsSyncOffset: "Sync",
+    lyricsSyncEarlier: "Shift lyrics earlier (-0.1s)",
+    lyricsSyncLater: "Shift lyrics later (+0.1s)",
+    lyricsSyncReset: "Reset sync offset",
 };
 
 export const NOTCH_I18N: {

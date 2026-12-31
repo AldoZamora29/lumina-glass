@@ -945,6 +945,7 @@ export function SpotlightApp() {
           {query && (
             <button
               type="button"
+              className="spotlight-clear-pop"
               onClick={() => {
                 setQuery("");
                 setActiveIndex(0);
@@ -1045,6 +1046,7 @@ export function SpotlightApp() {
                         else itemRefs.current.delete(flatIndex);
                       }}
                       type="button"
+                      className="spotlight-row"
                       onMouseEnter={() => setActiveIndex(flatIndex)}
                       onClick={(e) => void item.onExecute(e.shiftKey)}
                       style={{
@@ -1065,7 +1067,6 @@ export function SpotlightApp() {
                         color: "#ffffff",
                         textAlign: "left",
                         cursor: "pointer",
-                        transition: "background 110ms ease, border-color 110ms ease",
                       }}
                     >
                       <span
@@ -1178,7 +1179,13 @@ export function SpotlightApp() {
             )}
           </div>
           {statusNotice ? (
-            <span style={{ color: "var(--accent)", fontWeight: 600 }}>{statusNotice}</span>
+            <span
+              key={statusNotice}
+              className="spotlight-notice-enter"
+              style={{ color: "var(--accent)", fontWeight: 600 }}
+            >
+              {statusNotice}
+            </span>
           ) : (
             <span>Lumina Spotlight</span>
           )}

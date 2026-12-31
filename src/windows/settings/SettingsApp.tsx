@@ -859,6 +859,7 @@ export function SettingsApp({
                   <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
                   {item.id === "system" && updateInfo?.updateAvailable && (
                     <span
+                      className="update-dot-pulse"
                       title={t("shell.updateTooltip", { version: updateInfo.latestVersion })}
                       style={{
                         width: 6,

@@ -2,6 +2,7 @@ use crate::dock::taskbar::TaskbarGuard;
 use crate::dock::win_key::{InputLangOsdEvent, WinKeyHook};
 use crate::dock::{DockController, PinnedApp};
 use crate::glass::BackdropStore;
+use crate::system::ai_agents::AiAgentsController;
 use crate::system::audio::{AudioController, AudioReactiveSample};
 use crate::system::brightness::BrightnessController;
 use crate::system::clipboard::ClipboardController;
@@ -10,6 +11,7 @@ use crate::system::downloads::DownloadsStateDto;
 use crate::system::lan_drop::LanDropServer;
 use crate::system::logger::log_info;
 use crate::system::lyrics::LyricsCache;
+use crate::system::lyrics_translate::LyricsTranslateCache;
 use crate::system::media_smtc::MediaController;
 use crate::system::metrics::MetricsController;
 use crate::system::notifications::NotificationsController;
@@ -168,6 +170,7 @@ pub fn collect_app_memory_stats() -> AppMemoryStats {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_power_saver_mode(
     enabled: bool,
     backdrop: &BackdropStore,
@@ -176,6 +179,7 @@ pub(crate) fn apply_power_saver_mode(
     sys_status: &SystemStatusController,
     dock: &DockController,
     weather: &WeatherController,
+    ai_agents: &AiAgentsController,
 ) {
     backdrop.set_power_saver(enabled);
     brightness.set_power_saver(enabled);
@@ -183,6 +187,7 @@ pub(crate) fn apply_power_saver_mode(
     sys_status.set_power_saver(enabled);
     dock.set_power_saver(enabled);
     weather.set_power_saver(enabled);
+    ai_agents.set_power_saver(enabled);
 }
 
 pub struct AppState {
@@ -213,6 +218,7 @@ pub struct AppState {
     pub music_reactive_enabled: Arc<AtomicBool>,
     pub spotlight_enabled: Arc<AtomicBool>,
     pub lyrics_cache: Arc<LyricsCache>,
+    pub lyrics_translate_cache: Arc<LyricsTranslateCache>,
     pub lan_drop: Arc<LanDropServer>,
     pub privacy_state: Arc<RwLock<PrivacyStateDto>>,
     pub downloads_state: Arc<RwLock<DownloadsStateDto>>,
@@ -223,6 +229,7 @@ pub struct AppState {
     pub updater: Arc<UpdateManager>,
     pub usb_devices: Arc<UsbDevicesController>,
     pub virtual_desktops: Arc<VirtualDesktopController>,
+    pub ai_agents: Arc<AiAgentsController>,
     pub ephemeral_reaper: Arc<EphemeralWindowReaper>,
     pub pending_lang_osd: Arc<Mutex<Option<InputLangOsdEvent>>>,
 }
@@ -363,6 +370,7 @@ pub(crate) fn perform_graceful_shutdown(app: &tauri::AppHandle, state: &AppState
     state.connectivity.shutdown();
     state.usb_devices.shutdown();
     state.virtual_desktops.shutdown();
+    state.ai_agents.shutdown();
     state.ephemeral_reaper.shutdown();
     state.win_key.shutdown();
     state.taskbar.force_restore_now();

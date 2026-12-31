@@ -61,6 +61,16 @@ function findMatchingPresetId(optics: GlassOptics): string {
 
 export function OnboardingApp() {
   const [step, setStep] = useState(0);
+  const [stepDir, setStepDir] = useState<1 | -1>(1);
+  const goToStep = (next: number) => {
+    const clamped = Math.max(0, Math.min(TOTAL_STEPS - 1, next));
+    setStep((cur) => {
+      if (clamped !== cur) {
+        setStepDir(clamped > cur ? 1 : -1);
+      }
+      return clamped;
+    });
+  };
   const [settings, setSettings] = useState<AppSettings>({ ...DEFAULT_APP_SETTINGS });
   const [optics, setOptics] = useState<GlassOptics>({ ...DEFAULT_OPTICS });
   const [finishing, setFinishing] = useState(false);
@@ -248,7 +258,11 @@ export function OnboardingApp() {
           </div>
         </header>
 
-        <main key={step} className="onboarding-body">
+        <main
+          key={step}
+          className="onboarding-body"
+          style={{ ["--step-dir" as string]: stepDir }}
+        >
           {step === 0 && (
             <>
               <div className="onboarding-hero-badge">
@@ -517,6 +531,7 @@ export function OnboardingApp() {
                         <button
                           key={opt.mode}
                           type="button"
+                          className="onboarding-lowram-btn"
                           onClick={() => handleSelectPerfMode(opt.mode)}
                           style={{
                             padding: "4px 9px",
@@ -614,7 +629,7 @@ export function OnboardingApp() {
                 type="button"
                 aria-label={t("common.stepOf", { current: idx + 1, total: TOTAL_STEPS })}
                 className={`onboarding-dot ${step === idx ? "active" : ""}`}
-                onClick={() => setStep(idx)}
+                onClick={() => goToStep(idx)}
               />
             ))}
           </div>
@@ -624,7 +639,7 @@ export function OnboardingApp() {
               <button
                 type="button"
                 className="onboarding-btn secondary"
-                onClick={() => setStep((s) => Math.max(0, s - 1))}
+                onClick={() => goToStep(step - 1)}
               >
                 <ChevronLeft size={14} /> {t("common.back")}
               </button>
@@ -633,7 +648,7 @@ export function OnboardingApp() {
               <button
                 type="button"
                 className="onboarding-btn primary"
-                onClick={() => setStep((s) => Math.min(TOTAL_STEPS - 1, s + 1))}
+                onClick={() => goToStep(step + 1)}
               >
                 {t("common.next")} <ChevronRight size={14} />
               </button>

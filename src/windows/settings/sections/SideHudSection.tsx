@@ -33,7 +33,7 @@ export function SideHudSection({
         action={
           <button
             type="button"
-            className={`shelf-seg-btn ${sideHudOpen ? "active" : ""}`}
+            className={`shelf-seg-btn glass-press ${sideHudOpen ? "active" : ""}`}
             onClick={() => {
               void invoke<boolean>("toggle_side_hud_preview")
                 .then((open) => setSideHudOpen(Boolean(open)))

@@ -101,7 +101,7 @@ export function NotchNotificationsTab({
       clearAllTimerRef.current = null;
       onClearAll();
       setClearingAll(false);
-    }, 150);
+    }, 195);
   };
 
   const handleDismiss = (id: string | number) => {
@@ -112,7 +112,7 @@ export function NotchNotificationsTab({
       dismissTimersRef.current.delete(key);
       setDismissingIds((prev) => prev.filter((x) => x !== key));
       onDismiss(id);
-    }, 140);
+    }, 195);
     dismissTimersRef.current.set(key, tid);
   };
 

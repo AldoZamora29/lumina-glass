@@ -4,6 +4,8 @@ import { createRoot } from "react-dom/client";
 import { createTranslator, resolveLanguage } from "./shared/i18n";
 import { APPS_I18N } from "./shared/i18n/apps";
 import "./styles/global.css";
+import "./components/slider-liquid.css";
+import "./styles/micro-animations.css";
 import { DesktopWidgetApp } from "./windows/desktop-widget/DesktopWidgetApp";
 import { DockApp } from "./windows/dock/DockApp";
 import { NotchApp } from "./windows/notch/NotchApp";

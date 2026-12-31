@@ -1,4 +1,6 @@
-use crate::system::lyrics::{decode_html_entities, parse_lrc, url_encode, SyncedLyricsDto};
+use crate::system::lyrics::{
+    decode_html_entities, parse_lrc, parse_netease_yrc, url_encode, SyncedLyricsDto,
+};
 use crate::system::lyrics_extra_providers::{fetch_kugou, fetch_kuwo};
 use std::ffi::c_void;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -799,9 +801,50 @@ fn is_netease_instrumental_placeholder(text: &str) -> bool {
     t == "纯音乐" || t.contains("纯音乐，请欣赏")
 }
 
+pub fn count_word_timed_lines(dto: &SyncedLyricsDto) -> usize {
+    dto.lines.iter().filter(|l| !l.words.is_empty()).count()
+}
+
+/// Returns `true` when `candidate` is a valid YRC/word-timed upgrade over line-synced `current`.
+pub fn should_upgrade_to_yrc(current: &SyncedLyricsDto, candidate: &SyncedLyricsDto) -> bool {
+    current.synced
+        && count_word_timed_lines(current) == 0
+        && candidate.synced
+        && count_word_timed_lines(candidate) >= 5
+}
+
 /// Parses a NetEase lyric endpoint JSON payload into a `SyncedLyricsDto`.
+/// Prefers `yrc.lyric` (word-level timestamps) before falling back to `lrc.lyric`.
 pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<SyncedLyricsDto> {
     let val: serde_json::Value = serde_json::from_str(body).ok()?;
+
+    if let Some(yrc_raw) = val
+        .get("yrc")
+        .and_then(|o| o.get("lyric"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut yrc_lines = parse_netease_yrc(yrc_raw);
+        yrc_lines
+            .retain(|l| !is_credit_line(&l.text) && !is_netease_instrumental_placeholder(&l.text));
+        if !yrc_lines.is_empty() {
+            let plain = yrc_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some(SyncedLyricsDto {
+                found: true,
+                synced: true,
+                track_key: track_key.to_string(),
+                lines: yrc_lines,
+                plain_text: Some(plain),
+                provider: Some("netease".to_string()),
+            });
+        }
+    }
+
     let lrc_raw = val
         .get("lrc")
         .and_then(|o| o.get("lyric"))
@@ -853,11 +896,12 @@ pub fn parse_netease_lyric_response(body: &str, track_key: &str) -> Option<Synce
     None
 }
 
-fn query_netease_pair(
+fn query_netease_pair_with_timeout(
     title: &str,
     artist: &str,
     duration_sec: f64,
     track_key: &str,
+    timeout_ms: u32,
 ) -> Option<SyncedLyricsDto> {
     let query_text = format!("{artist} {title}").trim().to_string();
     if query_text.is_empty() {
@@ -872,13 +916,13 @@ fn query_netease_pair(
     ];
     let search_path = format!("/api/search/get?s={}&type=1&limit=5", url_encode(&query_text));
     let search_body =
-        winhttp_get_https_with_timeout("music.163.com", &search_path, &headers, 3200)?;
+        winhttp_get_https_with_timeout("music.163.com", &search_path, &headers, timeout_ms)?;
     let song_ids = pick_top_netease_song_ids(&search_body, title, artist, duration_sec, 2);
     let mut plain_fallback: Option<SyncedLyricsDto> = None;
     for song_id in song_ids {
-        let lyric_path = format!("/api/song/lyric?id={song_id}&lv=1&tv=-1");
+        let lyric_path = format!("/api/song/lyric?id={song_id}&lv=1&tv=-1&yv=1");
         if let Some(lyric_body) =
-            winhttp_get_https_with_timeout("music.163.com", &lyric_path, &headers, 3200)
+            winhttp_get_https_with_timeout("music.163.com", &lyric_path, &headers, timeout_ms)
         {
             if let Some(parsed) = parse_netease_lyric_response(&lyric_body, track_key) {
                 if parsed.synced {
@@ -893,26 +937,37 @@ fn query_netease_pair(
     plain_fallback
 }
 
-pub fn fetch_netease(
+fn fetch_netease_with_timeout(
     title: &str,
     artist: &str,
     duration_sec: f64,
     track_key: &str,
+    timeout_ms: u32,
 ) -> Option<SyncedLyricsDto> {
     let (clean_t, clean_a) = clean_track_metadata(title, artist);
-    let first = query_netease_pair(&clean_t, &clean_a, duration_sec, track_key);
+    let first = query_netease_pair_with_timeout(&clean_t, &clean_a, duration_sec, track_key, timeout_ms);
     if first.as_ref().is_some_and(|r| r.synced) {
         return first;
     }
     let (base_t, base_a) = strip_version_modifiers(title, artist);
     if base_t != clean_t || base_a != clean_a {
-        let second = query_netease_pair(&base_t, &base_a, duration_sec, track_key);
+        let second =
+            query_netease_pair_with_timeout(&base_t, &base_a, duration_sec, track_key, timeout_ms);
         if second.as_ref().is_some_and(|r| r.synced) {
             return second;
         }
         return first.or(second);
     }
     first
+}
+
+pub fn fetch_netease(
+    title: &str,
+    artist: &str,
+    duration_sec: f64,
+    track_key: &str,
+) -> Option<SyncedLyricsDto> {
+    fetch_netease_with_timeout(title, artist, duration_sec, track_key, 3200)
 }
 
 /// Parses a `lyrics.ovh` JSON payload into plain lyrics.
@@ -1025,26 +1080,43 @@ pub fn fetch_lyrics_for_provider(
             .unwrap_or_else(|| SyncedLyricsDto::not_found(track_key.to_string())),
         LyricsProvider::Auto => {
             let mut plain_fallback: Option<SyncedLyricsDto> = None;
+            let mut netease_tried = false;
+
+            let maybe_upgrade_yrc = |res: SyncedLyricsDto, tried: &mut bool| -> SyncedLyricsDto {
+                if *tried || count_word_timed_lines(&res) > 0 {
+                    return res;
+                }
+                *tried = true;
+                if let Some(ne) = fetch_netease_with_timeout(title, artist, duration_sec, track_key, 2400) {
+                    if should_upgrade_to_yrc(&res, &ne) {
+                        return ne;
+                    }
+                }
+                res
+            };
 
             if let Some(res) = fetch_lrclib(title, artist, album, duration_sec, track_key) {
                 if res.synced {
-                    return res;
+                    return maybe_upgrade_yrc(res, &mut netease_tried);
                 }
                 plain_fallback = Some(res);
             }
 
-            if let Some(res) = fetch_netease(title, artist, duration_sec, track_key) {
-                if res.synced {
-                    return res;
-                }
-                if plain_fallback.is_none() {
-                    plain_fallback = Some(res);
+            if !netease_tried {
+                netease_tried = true;
+                if let Some(res) = fetch_netease(title, artist, duration_sec, track_key) {
+                    if res.synced {
+                        return res;
+                    }
+                    if plain_fallback.is_none() {
+                        plain_fallback = Some(res);
+                    }
                 }
             }
 
             if let Some(res) = fetch_kugou(title, artist, duration_sec, track_key) {
                 if res.synced {
-                    return res;
+                    return maybe_upgrade_yrc(res, &mut netease_tried);
                 }
                 if plain_fallback.is_none() {
                     plain_fallback = Some(res);
@@ -1053,7 +1125,7 @@ pub fn fetch_lyrics_for_provider(
 
             if let Some(res) = fetch_kuwo(title, artist, duration_sec, track_key) {
                 if res.synced {
-                    return res;
+                    return maybe_upgrade_yrc(res, &mut netease_tried);
                 }
                 if plain_fallback.is_none() {
                     plain_fallback = Some(res);
@@ -1224,5 +1296,38 @@ mod tests {
 
         let body2 = r#"{"lrc":{"lyric":"纯音乐"}}"#;
         assert!(parse_netease_lyric_response(body2, "a::b").is_none());
+    }
+
+    #[test]
+    fn netease_yrc_preferred_and_upgrade_decision_requires_five_word_lines() {
+        let body = r#"{
+            "yrc": {
+                "lyric": "[1000,500](1000,200,0)One (1200,300,0)two\n[2000,500](2000,200,0)Three (2200,300,0)four\n[3000,500](3000,200,0)Five (3200,300,0)six\n[4000,500](4000,200,0)Seven (4200,300,0)eight\n[5000,500](5000,200,0)Nine (5200,300,0)ten"
+            },
+            "lrc": {
+                "lyric": "[00:01.00]Fallback plain line"
+            }
+        }"#;
+        let yrc_dto = parse_netease_lyric_response(body, "a::b").expect("yrc should parse");
+        assert_eq!(count_word_timed_lines(&yrc_dto), 5);
+        assert_eq!(yrc_dto.lines[0].text, "One two");
+
+        let line_only = SyncedLyricsDto {
+            found: true,
+            synced: true,
+            track_key: "a::b".to_string(),
+            lines: parse_lrc("[00:01.00]Fallback plain line"),
+            plain_text: Some("Fallback plain line".to_string()),
+            provider: Some("lrclib".to_string()),
+        };
+        assert!(should_upgrade_to_yrc(&line_only, &yrc_dto));
+
+        // Fewer than 5 word-timed lines must not trigger upgrade
+        let mut short_yrc = yrc_dto.clone();
+        short_yrc.lines.truncate(4);
+        assert!(!should_upgrade_to_yrc(&line_only, &short_yrc));
+
+        // Already word-timed current lyrics should not be replaced
+        assert!(!should_upgrade_to_yrc(&yrc_dto, &yrc_dto));
     }
 }

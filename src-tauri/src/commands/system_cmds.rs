@@ -23,6 +23,7 @@ use crate::system::logger::{
     open_logs_folder as open_logs_folder_impl, write_diagnostic_report,
 };
 use crate::system::lyrics::SyncedLyricsDto;
+use crate::system::lyrics_translate::{translate_lyrics_blocking, TranslatedLyricsDto};
 use crate::system::media_smtc::MediaState;
 use crate::system::metrics::SystemMetrics;
 use crate::system::notifications::NotificationsStateDto;
@@ -856,6 +857,21 @@ pub async fn get_synced_lyrics(
     })
     .await
     .map_err(|e| format!("Lyrics task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn translate_lyrics(
+    track_key: String,
+    target_lang: String,
+    lines: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<TranslatedLyricsDto, String> {
+    let cache = Arc::clone(&state.lyrics_translate_cache);
+    tauri::async_runtime::spawn_blocking(move || {
+        translate_lyrics_blocking(&cache, &track_key, &target_lang, &lines)
+    })
+    .await
+    .map_err(|e| format!("Lyrics translation task failed: {e}"))?
 }
 
 #[tauri::command]

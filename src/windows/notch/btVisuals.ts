@@ -167,6 +167,16 @@ export function computeInlineLiveCapsule(
     };
   }
 
+  if (activity.kind === "ai-agent") {
+    return {
+      w: 396,
+      h: isMacNotch ? 56 : 58,
+      r: isMacNotch ? 22 : 24,
+      y,
+      f,
+    };
+  }
+
   return {
     w: 332,
     h: isMacNotch ? 50 : 52,

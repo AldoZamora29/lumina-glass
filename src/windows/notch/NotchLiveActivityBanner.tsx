@@ -15,7 +15,14 @@ import {
   Mouse,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent, type RefObject } from "react";
+import {
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type RefObject,
+} from "react";
 import earbudsCasePng from "../../assets/bt/earbuds-case.png";
 import earbudsPng from "../../assets/bt/earbuds.png";
 import headphonesPng from "../../assets/bt/headphones.png";
@@ -132,6 +139,18 @@ function BluetoothVisualAsset({
   );
 }
 
+function sanitizeAccentHex(hex: string): string {
+  return /^#[0-9a-fA-F]{3,8}$/.test(hex) ? hex : "#38bdf8";
+}
+
+function formatElapsedTimer(startedAtUnixMs: number, nowMs: number): string {
+  if (!Number.isFinite(startedAtUnixMs) || startedAtUnixMs <= 0) return "0:00";
+  const totalSec = Math.max(0, Math.floor((nowMs - startedAtUnixMs) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
 export interface NotchLiveActivityBannerProps {
   lang: ResolvedLanguage;
   activity: LiveActivityItem;
@@ -142,6 +161,7 @@ export interface NotchLiveActivityBannerProps {
   onVirtualDesktopChanged: (next: VirtualDesktopStateDto) => void;
   onOpenNotification?: (item: NotificationItemDto) => void;
   onDismissNotification?: (id: string | number) => void;
+  onFocusAgent?: (hwnd: number) => void;
 }
 
 export function NotchLiveActivityBanner({
@@ -154,18 +174,39 @@ export function NotchLiveActivityBanner({
   onVirtualDesktopChanged,
   onOpenNotification,
   onDismissNotification,
+  onFocusAgent,
 }: NotchLiveActivityBannerProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [ejectState, setEjectState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const [ejectMsg, setEjectMsg] = useState<string>("");
   const [vdBusy, setVdBusy] = useState(false);
   const [notifIconBroken, setNotifIconBroken] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
     setEjectState("idle");
     setEjectMsg("");
     setNotifIconBroken(false);
   }, [activity.key]);
+
+  const isAgentTicking =
+    activity.kind === "ai-agent" &&
+    (activity.payload.status === "thinking" || activity.payload.status === "working");
+
+  useEffect(() => {
+    if (!isAgentTicking) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isAgentTicking, activity.key]);
+
+  useEffect(() => {
+    if (activity.kind === "ai-agent" && activity.payload.status === "done") {
+      setNowMs(Date.now());
+    }
+  }, [activity.kind, activity.kind === "ai-agent" ? activity.payload.status : ""]);
 
   const stopAnd = (e: MouseEvent, fn: () => void) => {
     e.stopPropagation();
@@ -414,6 +455,76 @@ export function NotchLiveActivityBanner({
                   onDismiss();
                 }
               }}
+              style={{ width: 20, height: 20, flexShrink: 0 }}
+            >
+              <X size={12} />
+            </button>
+          </div>
+        );
+      })()}
+
+      {activity.kind === "ai-agent" && (() => {
+        const agent = activity.payload;
+        const accent = sanitizeAccentHex(agent.accentHex);
+        const statusLabel =
+          agent.status === "thinking"
+            ? t("agentThinking")
+            : agent.status === "working"
+            ? t("agentWorking")
+            : t("agentDone");
+        const elapsed = formatElapsedTimer(agent.startedAtUnixMs, nowMs);
+        return (
+          <div
+            role="button"
+            tabIndex={0}
+            className={`notch-live-agent-row status-${agent.status}`}
+            style={{ "--agent-accent": accent } as CSSProperties}
+            title={t("agentFocusHint")}
+            onClick={(e) => {
+              e.stopPropagation();
+              onFocusAgent?.(agent.hwnd);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onFocusAgent?.(agent.hwnd);
+              }
+            }}
+          >
+            <div className={`notch-agent-orb status-${agent.status}`} aria-hidden="true">
+              <span className="notch-agent-orb-halo" />
+              <span className="notch-agent-orb-ring" />
+              <span className="notch-agent-orb-core">
+                {agent.status === "done" && (
+                  <Check size={13} strokeWidth={3} className="notch-agent-orb-check" />
+                )}
+              </span>
+            </div>
+
+            <div className="notch-live-meta">
+              <div className="notch-live-agent-kicker">
+                <span className="notch-live-agent-name">{agent.agentName}</span>
+                <span className="notch-live-agent-sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="notch-live-agent-status">{statusLabel}</span>
+              </div>
+              {agent.detail && (
+                <div className="notch-live-sub notch-live-agent-detail" title={agent.detail}>
+                  {agent.detail}
+                </div>
+              )}
+            </div>
+
+            <span className="notch-live-agent-timer tabular-nums">{elapsed}</span>
+
+            <button
+              type="button"
+              className="shelf-icon-btn notch-live-agent-dismiss"
+              aria-label={t("agentDismiss")}
+              title={t("agentDismiss")}
+              onClick={(e) => stopAnd(e, onDismiss)}
               style={{ width: 20, height: 20, flexShrink: 0 }}
             >
               <X size={12} />

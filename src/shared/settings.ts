@@ -34,6 +34,7 @@ export interface AppSettings {
   notchSuppressWindowsToasts: boolean;
   notchNotificationStyle: "inline" | "toast";
   notchLiveActivitiesEnabled: boolean;
+  notchShowAgentActivity: boolean;
   launchAtStartup: boolean;
   dockEnabled: boolean;
   dockMagnification: boolean;
@@ -104,6 +105,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notchSuppressWindowsToasts: true,
   notchNotificationStyle: "inline",
   notchLiveActivitiesEnabled: true,
+  notchShowAgentActivity: true,
   launchAtStartup: false,
   dockEnabled: true,
   dockMagnification: true,

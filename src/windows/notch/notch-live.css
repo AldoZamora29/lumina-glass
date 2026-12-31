@@ -15,6 +15,7 @@
   transform-origin: center center;
   opacity: 0;
   pointer-events: none;
+  transition: transform 260ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)), opacity 180ms ease;
 }
 
 .notch-live-bt-png {
@@ -23,7 +24,7 @@
   object-fit: contain;
   flex-shrink: 0;
   filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.45));
-  animation: bt-png-float 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: bt-png-float 480ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
 }
 
 .notch-live-bt-png.disconnected {
@@ -53,7 +54,7 @@
   justify-content: center;
   color: var(--accent, #38bdf8);
   flex-shrink: 0;
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 220ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .notch-live-icon.disconnected {
@@ -84,6 +85,11 @@
   width: 100%;
   min-width: 0;
   cursor: pointer;
+  transition: transform 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.notch-live-notif-row:active {
+  transform: scale(0.975);
 }
 
 .notch-live-meta {
@@ -242,7 +248,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: background 150ms ease, border-color 150ms ease, transform 140ms ease;
+  transition: background 150ms ease, border-color 150ms ease, transform 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .notch-live-action-btn:hover {
@@ -250,7 +256,7 @@
 }
 
 .notch-live-action-btn:active {
-  transform: scale(0.95);
+  transform: scale(0.94);
 }
 
 .notch-live-action-btn.eject {
@@ -280,11 +286,15 @@
   justify-content: center;
   cursor: pointer;
   padding: 0;
-  transition: background 150ms ease, transform 140ms ease;
+  transition: background 150ms ease, transform 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .notch-live-vd-nav:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.22);
+}
+
+.notch-live-vd-nav:active:not(:disabled) {
+  transform: scale(0.92);
 }
 
 .notch-live-vd-nav:disabled {
@@ -376,4 +386,346 @@
 .music-source-dot.playing {
   background: #4ade80;
   box-shadow: 0 0 6px rgba(74, 222, 128, 0.7);
+}
+
+/* AI Agent Live Activity banner & compact pill */
+.notch-live-agent-row {
+  --agent-accent: var(--accent, #38bdf8);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+  border-radius: 14px;
+  transition: transform 200ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.notch-live-agent-row:active {
+  transform: scale(0.975);
+}
+
+.notch-agent-orb {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notch-agent-orb-halo {
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--agent-accent) 42%, transparent) 0%,
+    transparent 70%
+  );
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.notch-agent-orb-ring {
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--agent-accent) 30%, rgba(255, 255, 255, 0.14));
+  pointer-events: none;
+}
+
+.notch-agent-orb-core {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 32% 28%,
+    rgba(255, 255, 255, 0.78) 0%,
+    var(--agent-accent) 46%,
+    color-mix(in srgb, var(--agent-accent) 52%, #090d16) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.55),
+    0 2px 10px color-mix(in srgb, var(--agent-accent) 55%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #0b1220;
+}
+
+.notch-agent-orb.status-thinking .notch-agent-orb-core {
+  animation: agent-orb-breathe 1.8s ease-in-out infinite;
+}
+
+.notch-agent-orb.status-thinking .notch-agent-orb-halo {
+  animation: agent-halo-breathe 1.8s ease-in-out infinite;
+}
+
+.notch-agent-orb.status-working .notch-agent-orb-ring {
+  border-color: transparent;
+  border-top-color: var(--agent-accent);
+  border-right-color: color-mix(in srgb, var(--agent-accent) 65%, #ffffff);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--agent-accent) 45%, transparent);
+  animation: agent-orbit-spin 0.95s linear infinite;
+}
+
+.notch-agent-orb.status-working .notch-agent-orb-core {
+  transform: scale(0.9);
+  animation: agent-core-pulse 1.2s ease-in-out infinite;
+}
+
+.notch-agent-orb.status-done .notch-agent-orb-core {
+  background: radial-gradient(
+    circle at 32% 28%,
+    rgba(255, 255, 255, 0.85) 0%,
+    #34d399 50%,
+    #059669 100%
+  );
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.65),
+    0 2px 12px rgba(52, 211, 153, 0.55);
+  animation: agent-done-pop 380ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+
+.notch-agent-orb.status-done .notch-agent-orb-halo {
+  background: radial-gradient(circle, rgba(52, 211, 153, 0.45) 0%, transparent 72%);
+}
+
+.notch-agent-orb.status-done .notch-agent-orb-ring {
+  border-color: rgba(110, 231, 183, 0.42);
+}
+
+.notch-agent-orb-check {
+  color: #052e16;
+  animation: agent-check-pop 320ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) 60ms both;
+}
+
+.notch-live-agent-kicker {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.notch-live-agent-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  flex-shrink: 0;
+}
+
+.notch-live-agent-sep {
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+
+.notch-live-agent-status {
+  font-size: 11px;
+  font-weight: 620;
+  color: color-mix(in srgb, var(--agent-accent) 76%, #ffffff);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notch-live-agent-row.status-done .notch-live-agent-status {
+  color: #6ee7b7;
+}
+
+.notch-live-agent-detail {
+  margin-top: 1px;
+}
+
+.notch-live-agent-timer {
+  font-size: 10.8px;
+  font-weight: 680;
+  color: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 2.5px 7px;
+  border-radius: 999px;
+  line-height: 1.1;
+  flex-shrink: 0;
+}
+
+.notch-live-agent-dismiss:active {
+  transform: scale(0.9);
+}
+
+/* Compact Notch Header AI Agent Pill */
+.notch-agent-pill {
+  --agent-accent: var(--accent, #38bdf8);
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 96px;
+  height: 20px;
+  padding: 0 7px 0 4px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--agent-accent) 44%, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--agent-accent) 18%, rgba(15, 23, 42, 0.55));
+  color: rgba(255, 255, 255, 0.94);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 680;
+  line-height: 1;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background 160ms ease,
+    border-color 160ms ease,
+    transform 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    opacity 150ms ease;
+}
+
+.notch-agent-pill:hover {
+  background: color-mix(in srgb, var(--agent-accent) 28%, rgba(15, 23, 42, 0.62));
+}
+
+.notch-agent-pill:active {
+  transform: scale(0.93);
+}
+
+.notch-agent-pill.status-done {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.24);
+}
+
+.notch-agent-pill-orb {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notch-agent-pill-core {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--agent-accent);
+  box-shadow: 0 0 7px color-mix(in srgb, var(--agent-accent) 82%, transparent);
+}
+
+.notch-agent-pill.status-thinking .notch-agent-pill-core {
+  animation: agent-orb-breathe 1.7s ease-in-out infinite;
+}
+
+.notch-agent-pill.status-done .notch-agent-pill-core {
+  background: #34d399;
+  box-shadow: 0 0 7px rgba(52, 211, 153, 0.85);
+}
+
+.notch-agent-pill-orbit {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.4px solid transparent;
+  border-top-color: var(--agent-accent);
+  border-right-color: rgba(255, 255, 255, 0.72);
+  animation: agent-orbit-spin 0.9s linear infinite;
+}
+
+.notch-agent-pill-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+@keyframes agent-orb-breathe {
+  0%, 100% {
+    transform: scale(0.88);
+    filter: brightness(0.95);
+  }
+  50% {
+    transform: scale(1.08);
+    filter: brightness(1.18);
+  }
+}
+
+@keyframes agent-halo-breathe {
+  0%, 100% {
+    transform: scale(0.9);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.2);
+    opacity: 0.92;
+  }
+}
+
+@keyframes agent-core-pulse {
+  0%, 100% {
+    transform: scale(0.86);
+  }
+  50% {
+    transform: scale(0.98);
+  }
+}
+
+@keyframes agent-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes agent-done-pop {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.6;
+  }
+  65% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes agent-check-pop {
+  from {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .notch-live-inline,
+  .notch-live-bt-png,
+  .notch-live-icon,
+  .notch-live-notif-row,
+  .notch-live-action-btn,
+  .notch-live-vd-nav,
+  .notch-live-agent-row,
+  .notch-agent-pill,
+  .notch-agent-orb-core,
+  .notch-agent-orb-halo,
+  .notch-agent-orb-ring,
+  .notch-agent-orb-check,
+  .notch-agent-pill-core,
+  .notch-agent-pill-orbit {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -152,10 +152,11 @@ export function MetricsTab({ lang = "es", metrics, history, diag, telemetry }: M
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, flex: 1 }}>
         {/* CPU */}
         <div
-          className="glass-tile"
+          className="glass-tile stagger-item"
           onMouseEnter={() => setHoveredCard("cpu")}
           onMouseLeave={() => setHoveredCard(null)}
           style={{
+            ["--stagger-i" as string]: 0,
             padding: "10px 10px 8px",
             display: "flex",
             flexDirection: "column",
@@ -217,10 +218,11 @@ export function MetricsTab({ lang = "es", metrics, history, diag, telemetry }: M
 
         {/* RAM */}
         <div
-          className="glass-tile"
+          className="glass-tile stagger-item"
           onMouseEnter={() => setHoveredCard("ram")}
           onMouseLeave={() => setHoveredCard(null)}
           style={{
+            ["--stagger-i" as string]: 1,
             padding: "10px 10px 8px",
             display: "flex",
             flexDirection: "column",
@@ -282,10 +284,11 @@ export function MetricsTab({ lang = "es", metrics, history, diag, telemetry }: M
 
         {/* GPU (Dual/Hybrid-aware) */}
         <div
-          className="glass-tile"
+          className="glass-tile stagger-item"
           onMouseEnter={() => setHoveredCard("gpu")}
           onMouseLeave={() => setHoveredCard(null)}
           style={{
+            ["--stagger-i" as string]: 2,
             padding: "10px 10px 8px",
             display: "flex",
             flexDirection: "column",

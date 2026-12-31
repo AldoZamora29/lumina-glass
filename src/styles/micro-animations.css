@@ -1,0 +1,369 @@
+/* Lumina Glass v2.6.0 — GPU-Composited Micro-Animations */
+
+/* Reusable subtle press/lift for buttons & interactive pills */
+.glass-press {
+  transition: transform 160ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    opacity 140ms ease,
+    background-color 140ms ease,
+    border-color 140ms ease;
+  will-change: transform;
+}
+
+.glass-press:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+}
+
+.glass-press:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.955);
+}
+
+/* Staggered row/card entrance driven by --stagger-i */
+@keyframes staggerFadeSlide {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.stagger-item {
+  animation: staggerFadeSlide 220ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) both;
+  animation-delay: calc(min(var(--stagger-i, 0), 10) * 24ms);
+}
+
+/* Settings sub-panel / confirmation reveal */
+@keyframes microConfirmReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.settings-confirm-enter {
+  animation: microConfirmReveal 210ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+
+/* Diagnostics tile hover lift & border highlight */
+.settings-diag-tile {
+  transition: transform 170ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+.settings-diag-tile:hover {
+  transform: translate3d(0, -1px, 0);
+  border-color: rgba(255, 255, 255, 0.2) !important;
+  background-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+/* Settings pinned rows & widget cards hover polish */
+.settings-pin-row {
+  transition: transform 160ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.settings-pin-row:hover {
+  transform: translate3d(2px, 0, 0);
+  border-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.settings-widget-card {
+  transition: transform 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+
+.settings-widget-card:hover {
+  transform: translate3d(0, -1.5px, 0);
+  border-color: rgba(255, 255, 255, 0.18);
+  background-color: rgba(255, 255, 255, 0.065);
+}
+
+/* Gentle pulsing update indicator dot */
+@keyframes updateDotPulse {
+  0%, 100% {
+    opacity: 0.72;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+
+.update-dot-pulse {
+  animation: updateDotPulse 2s ease-in-out infinite;
+  transform-origin: center;
+}
+
+/* Quick tile toggle bounce */
+@keyframes toggleBounce {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(0.93);
+  }
+  72% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.toggle-bounce {
+  animation: toggleBounce 260ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+/* Media play/pause icon spring pop */
+@keyframes mediaIconPop {
+  0% {
+    opacity: 0.5;
+    transform: scale(0.72);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.media-icon-pop {
+  animation: mediaIconPop 180ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+}
+
+/* Todo checkbox completion pop */
+@keyframes todoCheckPop {
+  0% {
+    transform: scale(0.8);
+  }
+  55% {
+    transform: scale(1.18);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.todo-check-pop {
+  animation: todoCheckPop 220ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+/* Calendar month directional slide */
+@keyframes calMonthSlide {
+  from {
+    opacity: 0;
+    transform: translate3d(calc(var(--cal-dir, 1) * 14px), 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.cal-month-slide {
+  animation: calMonthSlide 210ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+/* Weather refresh subtle pulse */
+@keyframes weatherDataPulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.62;
+    transform: scale(0.985);
+  }
+}
+
+.weather-data-pulse {
+  animation: weatherDataPulse 700ms ease-in-out infinite;
+}
+
+/* Reusable smooth spin animation */
+@keyframes microSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-anim {
+  animation: microSpin 0.85s linear infinite;
+}
+
+/* Spotlight rows, clear button & notice */
+.spotlight-row {
+  transition: background-color 120ms ease,
+    border-color 120ms ease,
+    transform 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.spotlight-row:hover {
+  transform: translate3d(2px, 0, 0);
+}
+
+.spotlight-row:active {
+  transform: translate3d(1px, 0, 0) scale(0.988);
+}
+
+@keyframes spotlightClearPop {
+  from {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.spotlight-clear-pop {
+  animation: spotlightClearPop 160ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+  transition: transform 140ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.spotlight-clear-pop:hover {
+  background-color: rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  transform: scale(1.08);
+}
+
+.spotlight-clear-pop:active {
+  transform: scale(0.9);
+}
+
+@keyframes spotlightNoticeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.spotlight-notice-enter {
+  animation: spotlightNoticeIn 180ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+/* Wi-Fi password form slide-in */
+@keyframes wifiPwdEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.wifi-pwd-enter {
+  animation: wifiPwdEnter 190ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+/* Submenu footer Windows Settings link hover/active */
+.submenu-settings-link {
+  transition: color 140ms ease,
+    background-color 140ms ease,
+    transform 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.submenu-settings-link:hover {
+  color: rgba(255, 255, 255, 0.94) !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  transform: translate3d(-1px, 0, 0);
+}
+
+.submenu-settings-link:active {
+  transform: scale(0.96);
+}
+
+/* Notch horizontal slider mute button spring */
+.slider-icon-mute-btn {
+  transition: color 140ms ease,
+    background-color 140ms ease,
+    transform 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.slider-icon-mute-btn:hover:not(:disabled) {
+  background-color: rgba(128, 138, 158, 0.22);
+  transform: scale(1.1);
+}
+
+.slider-icon-mute-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+/* Smooth slider percentage readout scale from right edge */
+.slider-pct-readout {
+  transform-origin: right center;
+  transition: color 140ms ease,
+    transform 160ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.slider-pct-dragging {
+  transform-origin: right center;
+  transform: translate3d(0, -0.5px, 0) scale(1.14);
+}
+
+/* Elastic liquid wrapper for Settings range sliders */
+.glass-range-liquid-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 4px 0;
+  transform-origin: center center;
+}
+
+.glass-range-liquid-wrap .glass-range-liquid-track {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+/* Full reduced-motion guard */
+@media (prefers-reduced-motion: reduce) {
+  .glass-press,
+  .stagger-item,
+  .settings-confirm-enter,
+  .settings-diag-tile,
+  .settings-pin-row,
+  .settings-widget-card,
+  .update-dot-pulse,
+  .toggle-bounce,
+  .media-icon-pop,
+  .todo-check-pop,
+  .cal-month-slide,
+  .weather-data-pulse,
+  .spin-anim,
+  .spotlight-row,
+  .spotlight-clear-pop,
+  .spotlight-notice-enter,
+  .wifi-pwd-enter,
+  .submenu-settings-link,
+  .slider-icon-mute-btn,
+  .slider-pct-readout,
+  .slider-pct-dragging {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}

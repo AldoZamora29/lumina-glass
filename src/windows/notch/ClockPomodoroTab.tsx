@@ -440,7 +440,7 @@ export function ClockPomodoroTab({
           {finished ? (
             <button
               type="button"
-              className="pomo-primary-btn"
+              className="pomo-primary-btn glass-press"
               onClick={() => {
                 onDismissFinished?.();
               }}
@@ -475,7 +475,7 @@ export function ClockPomodoroTab({
 
               <button
                 type="button"
-                className="pomo-primary-btn"
+                className="pomo-primary-btn glass-press"
                 onClick={onToggleRun}
                 style={{
                   border: "none",

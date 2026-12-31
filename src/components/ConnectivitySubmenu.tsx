@@ -736,7 +736,7 @@ export function ConnectivitySubmenu({
               {t("conn.noNetworks")}
             </div>
           ) : (
-            wifiState.networks.map((net) => {
+            wifiState.networks.map((net, idx) => {
               const isBusy = busyKey === `wifi:${net.ssid}`;
               const isSaved = Boolean(net.hasProfile ?? net.saved);
               const needsPassword = net.secured && !isSaved && !net.connected;
@@ -745,8 +745,9 @@ export function ConnectivitySubmenu({
               return (
                 <div
                   key={net.ssid}
-                  className="shelf-row"
+                  className="shelf-row stagger-item"
                   style={{
+                    ["--stagger-i" as string]: Math.min(idx, 10),
                     padding: compact ? "5px 8px" : "7px 10px",
                     display: "flex",
                     flexDirection: "column",
@@ -887,6 +888,7 @@ export function ConnectivitySubmenu({
 
                   {isPasswordOpen && (
                     <form
+                      className="wifi-pwd-enter"
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (!passwordDraft.trim()) return;
@@ -982,7 +984,7 @@ export function ConnectivitySubmenu({
             {t("conn.noBtDevices")}
           </div>
         ) : (
-          btState.devices.map((dev) => {
+          btState.devices.map((dev, idx) => {
             const devKey = dev.containerId || dev.id || "";
             const isBusy = busyDeviceId === devKey;
             const hasBattery =
@@ -995,8 +997,9 @@ export function ConnectivitySubmenu({
             return (
               <div
                 key={dev.containerId || dev.id}
-                className="shelf-row"
+                className="shelf-row stagger-item"
                 style={{
+                  ["--stagger-i" as string]: Math.min(idx, 10),
                   padding: compact ? "5px 8px" : "7px 10px",
                   display: "flex",
                   alignItems: "center",
@@ -1139,6 +1142,7 @@ export function ConnectivitySubmenu({
       >
         <button
           type="button"
+          className="submenu-settings-link"
           onClick={() => {
             void invoke("open_system_uri", { uri: settingsUri }).catch(() => {});
           }}

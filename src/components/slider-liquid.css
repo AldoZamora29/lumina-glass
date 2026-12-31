@@ -1,0 +1,84 @@
+/* GPU-only elastic liquid deformation helpers for Lumina Glass sliders */
+
+.slider-liquid-track {
+  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
+    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1));
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.slider-liquid-fill {
+  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
+    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1));
+  will-change: transform;
+}
+
+.slider-liquid-fill-h {
+  transform-origin: left center;
+  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
+    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1))
+    skewX(var(--slider-skew, 0deg));
+}
+
+.slider-liquid-fill-v {
+  transform-origin: bottom center;
+  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
+    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1))
+    skewY(var(--slider-skew, 0deg));
+}
+
+.slider-liquid-bulge {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: calc(var(--slider-glow, 0) * 0.85);
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.25) 45%,
+    transparent 78%
+  );
+  transform: scale(calc(1 + var(--slider-bulge, 0) * 0.85));
+  will-change: transform, opacity;
+}
+
+.slider-liquid-fill-h > .slider-liquid-bulge {
+  left: auto;
+  width: 24px;
+  max-width: 100%;
+  background: linear-gradient(
+    270deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.36) 45%,
+    transparent 100%
+  );
+}
+
+.slider-liquid-fill-v > .slider-liquid-bulge {
+  bottom: auto;
+  height: 24px;
+  max-height: 100%;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.95) 0%,
+    rgba(255, 255, 255, 0.36) 45%,
+    transparent 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slider-liquid-track,
+  .slider-liquid-fill,
+  .slider-liquid-fill-h,
+  .slider-liquid-fill-v {
+    transform: none !important;
+    will-change: auto;
+  }
+
+  .slider-liquid-bulge {
+    opacity: 0 !important;
+    transform: none !important;
+    will-change: auto;
+  }
+}

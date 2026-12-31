@@ -1,3 +1,4 @@
+pub mod ai_agents;
 pub mod audio;
 pub mod brightness;
 pub mod bt_audio;
@@ -11,6 +12,7 @@ pub mod logger;
 pub mod lyrics;
 pub mod lyrics_extra_providers;
 pub mod lyrics_providers;
+pub mod lyrics_translate;
 pub mod media_open;
 pub mod media_sessions;
 pub mod media_smtc;

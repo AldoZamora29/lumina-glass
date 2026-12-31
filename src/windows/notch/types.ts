@@ -1,7 +1,67 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { MediaState } from "./MusicTab";
+import type { LyricWordDto, MediaState } from "./MusicTab";
 import type { SystemStatusDto } from "./NotchControlTab";
 import type { ShelfFileInfo } from "./ShelfTab";
+
+export type { LyricWordDto };
+
+export interface TranslatedLyricsDto {
+  trackKey: string;
+  targetLang: string;
+  detectedLang: string;
+  lines: string[];
+  provider: string;
+}
+
+export interface PerfMediaAnchor {
+  positionSec: number;
+  isPlaying: boolean;
+  playbackRate: number;
+  anchorPerfMs: number;
+}
+
+export function createPerfMediaAnchor(
+  positionSec: number,
+  isPlaying: boolean,
+  playbackRate = 1,
+  nowPerfMs?: number
+): PerfMediaAnchor {
+  const safeNow =
+    nowPerfMs !== undefined
+      ? nowPerfMs
+      : typeof performance !== "undefined"
+      ? performance.now()
+      : Date.now();
+  return {
+    positionSec: Number.isFinite(positionSec) ? Math.max(0, positionSec) : 0,
+    isPlaying: Boolean(isPlaying),
+    playbackRate: Math.max(
+      0.25,
+      Math.min(4, Number.isFinite(playbackRate) ? playbackRate : 1)
+    ),
+    anchorPerfMs: safeNow,
+  };
+}
+
+export function computeHighResPosition(
+  anchor: PerfMediaAnchor,
+  durationSec = 0,
+  nowPerfMs?: number
+): number {
+  const safeNow =
+    nowPerfMs !== undefined
+      ? nowPerfMs
+      : typeof performance !== "undefined"
+      ? performance.now()
+      : Date.now();
+  let pos = Math.max(0, Number.isFinite(anchor.positionSec) ? anchor.positionSec : 0);
+  if (anchor.isPlaying && safeNow > anchor.anchorPerfMs) {
+    pos += ((safeNow - anchor.anchorPerfMs) / 1000) * anchor.playbackRate;
+  }
+  return durationSec > 0 && Number.isFinite(durationSec)
+    ? Math.max(0, Math.min(durationSec, pos))
+    : Math.max(0, pos);
+}
 
 export type NotchTab = "control" | "weather" | "music" | "clock" | "metrics" | "shelf";
 

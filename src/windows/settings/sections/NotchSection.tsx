@@ -120,6 +120,13 @@ export function NotchSection({ lang, settings, monitors, setField }: NotchSectio
             disabled={!settings.notchEnabled}
             onChange={(v) => setField("notchLiveActivitiesEnabled", v)}
           />
+          <SettingToggle
+            label={t("notchShowAgentActivity")}
+            desc={t("notchShowAgentActivityDesc")}
+            checked={settings.notchShowAgentActivity !== false}
+            disabled={!settings.notchEnabled}
+            onChange={(v) => setField("notchShowAgentActivity", v)}
+          />
           <div
             style={{
               display: "flex",

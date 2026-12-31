@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.5.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.5.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.2-x64-setup.exe)
+[![Descargar v2.6.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,24 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.5.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.5.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.5.2-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.6.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.6.0
+
+- **Live Activity de agentes IA en el Notch (`ai_agents.rs`):**
+  - Detección automática en tiempo real de agentes de IA (Antigravity, Claude, ChatGPT, Gemini, Cursor, Codex, Windsurf, Perplexity, Copilot, DeepSeek y Grok) usando APIs documentadas de Win32 (`EnumWindows`, `CreateToolhelp32Snapshot`, `GetProcessTimes`, `GetProcessIoCounters`, señales de título/spinner braille y hook opcional `agent_activity.json`).
+  - Píldora compacta y banner inline con orbe animado según el estado (**Pensando…**, **Trabajando…**, **Listo**), temporizador en vivo, clic para enfocar la ventana del agente, prioridad ordenada en la cola de Live Activities y toggle en **Ajustes → Notch** (`notchShowAgentActivity`).
+- **Letras sincronizadas a Hz nativos + YRC palabra por palabra + Traducción con Google Translate:**
+  - Reloj monotónico de alta resolución (`performance.now()`) y desplazamiento analítico críticamente amortiguado (`translate3d`) sin límite de 60 fps para pantallas de 60/120/144/165/240Hz+, además de eliminar `filter: drop-shadow` por frame en `.apple-lyric-word`.
+  - Soporte NetEase YRC palabra por palabra (`yv=1`, `durationSec`, `joinPrev` para puntuación y contracciones) con mejora automática en modo *Auto*, más ajuste manual de sincronía (`±0.10s` / `Shift ±0.25s`) persistido por canción (LRU 40).
+  - Traducción integrada desde **Música** (`lyrics_translate.rs`) con orden de respaldo verificado (`clients5.google.com` → `translate.google.com` → `translate.googleapis.com` → MyMemory), caché LRU 40, intercambio automático de idioma si coincide con el idioma detectado y toggle persistente entre pistas.
+- **Sliders líquidos elásticos y micro-animaciones en toda la app:**
+  - Hook `useSliderLiquidDeform` con física de resorte sub-amortiguada (`k = 290, c = 17.5`) y variables CSS en GPU (`0` re-renders por frame, soporte de `prefers-reduced-motion`) conectado en `VerticalGlassSlider`, `HorizontalGlassSlider`, `MediaScrubber`, `AppAudioSlider` y los 23 sliders de Ajustes (`SettingSlider`).
+  - Nueva hoja `micro-animations.css` y correcciones de transiciones faltantes en `NotchNotificationsTab` (`195ms`), `SystemSection` (`spin-anim`), `ConnectivitySubmenu`, `AudioDevicesSubmenu`, `SpotlightApp`, `OnboardingApp`, `DesktopWidgetApp`, `SettingsApp`, `ClockPomodoroTab`, `MetricsTab` y `ShelfTab`.
 
 ---
 

@@ -292,7 +292,7 @@ export function OpticsSection({
           />
           {settings.autoThemeScheduleEnabled && (
             <div
-              className="settings-grid-2"
+              className="settings-grid-2 settings-confirm-enter"
               style={{
                 padding: "8px 10px",
                 borderRadius: 10,

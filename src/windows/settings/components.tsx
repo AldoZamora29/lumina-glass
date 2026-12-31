@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
 
 export function SectionHeader({
   title,
@@ -55,6 +56,51 @@ export function SettingSlider({
   onChange: (v: number) => void;
 }) {
   const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+
+  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
+    axis: "horizontal",
+    value: pct,
+    disabled,
+    intensity: 0.75,
+  });
+  const pulseImpulseRef = useRef(pulseImpulse);
+  pulseImpulseRef.current = pulseImpulse;
+  const pulseEdgeRef = useRef(pulseEdge);
+  pulseEdgeRef.current = pulseEdge;
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (disabledRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : -e.deltaY;
+      const dir = raw >= 0 ? 1 : -1;
+      const nextRaw = valueRef.current + dir * step;
+      const clamped = Math.max(min, Math.min(max, Number(nextRaw.toFixed(6))));
+      const span = max - min;
+      if (span > 0) {
+        pulseImpulseRef.current((clamped - valueRef.current) / span, "wheel");
+      }
+      if (nextRaw <= min) pulseEdgeRef.current(-1);
+      else if (nextRaw >= max) pulseEdgeRef.current(1);
+      onChangeRef.current(clamped);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [max, min, step]);
+
   return (
     <label
       style={{
@@ -74,17 +120,64 @@ export function SettingSlider({
           {suffix}
         </span>
       </div>
-      <input
-        type="range"
-        className="glass-range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        disabled={disabled}
-        style={{ "--range-pct": `${pct}%` } as CSSProperties}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
+      <div ref={wrapRef} className="glass-range-liquid-wrap">
+        <div ref={trackDeformRef} className="glass-range-liquid-track">
+          <div
+            ref={fillRef}
+            aria-hidden="true"
+            style={{
+              position: "absolute",
+              left: 0,
+              top: "50%",
+              transform: "translateY(-50%)",
+              height: 6,
+              width: `${pct}%`,
+              borderRadius: 999,
+              pointerEvents: "none",
+              opacity: 0,
+            }}
+          />
+          <input
+            type="range"
+            className="glass-range"
+            min={min}
+            max={max}
+            step={step}
+            value={value}
+            disabled={disabled}
+            style={{ "--range-pct": `${pct}%`, position: "relative", zIndex: 1 } as CSSProperties}
+            onPointerDown={() => {
+              draggingRef.current = true;
+            }}
+            onPointerUp={() => {
+              draggingRef.current = false;
+            }}
+            onPointerCancel={() => {
+              draggingRef.current = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft" || e.key === "ArrowDown" || e.key === "Home") {
+                if (value <= min) pulseEdge(-1);
+              } else if (e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "End") {
+                if (value >= max) pulseEdge(1);
+              }
+            }}
+            onChange={(e) => {
+              const nextVal = parseFloat(e.target.value);
+              const span = max - min;
+              if (span > 0) {
+                pulseImpulse(
+                  (nextVal - valueRef.current) / span,
+                  draggingRef.current ? "drag" : "click"
+                );
+              }
+              if (nextVal <= min) pulseEdge(-1);
+              else if (nextVal >= max) pulseEdge(1);
+              onChange(nextVal);
+            }}
+          />
+        </div>
+      </div>
       {hint && <span style={{ fontSize: 10, color: "rgba(255,255,255,0.48)" }}>{hint}</span>}
     </label>
   );
@@ -144,6 +237,7 @@ export function SettingToggle({
 export function DiagItem({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div
+      className="settings-diag-tile"
       style={{
         padding: "8px 10px",
         borderRadius: 10,

@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
+import "../../components/slider-liquid.css";
 
 interface VerticalGlassSliderProps {
   label: string;
@@ -35,14 +37,27 @@ export function VerticalGlassSlider({
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
 
+  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
+    axis: "vertical",
+    value: fillPct / 100,
+    disabled,
+  });
+
+  const pulseImpulseRef = useRef(pulseImpulse);
+  pulseImpulseRef.current = pulseImpulse;
+  const pulseEdgeRef = useRef(pulseEdge);
+  pulseEdgeRef.current = pulseEdge;
+
   useEffect(() => {
     if (prevValRef.current === null) {
       prevValRef.current = clamped;
       return;
     }
-    if (prevValRef.current === clamped) return;
+    const prev = prevValRef.current;
+    if (prev === clamped) return;
     prevValRef.current = clamped;
     if (isDragging) return;
+    pulseImpulseRef.current((clamped - prev) / 100, "external");
     setIsPulsing(true);
     if (pulseTimerRef.current !== null) {
       window.clearTimeout(pulseTimerRef.current);
@@ -81,12 +96,27 @@ export function VerticalGlassSlider({
     const onWheel = (e: WheelEvent) => {
       if (disabledRef.current) return;
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 3 : -3;
-      onChangeRef.current(Math.max(0, Math.min(100, clampedRef.current + delta)));
+      const cur = clampedRef.current;
+      const step = e.shiftKey ? 10 : 3;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const next = Math.max(0, Math.min(100, cur + dir * step));
+      if (next === cur) {
+        if ((dir < 0 && cur <= 0) || (dir > 0 && cur >= 100)) {
+          pulseEdgeRef.current(dir);
+        }
+        return;
+      }
+      pulseImpulseRef.current((next - cur) / 100, "wheel");
+      onChangeRef.current(next);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, []);
+
+  const setTrackNode = (node: HTMLDivElement | null) => {
+    trackRef.current = node;
+    trackDeformRef.current = node;
+  };
 
   const computeFromClientY = (clientY: number) => {
     const el = trackRef.current;
@@ -106,7 +136,8 @@ export function VerticalGlassSlider({
       }}
     >
       <div
-        ref={trackRef}
+        ref={setTrackNode}
+        className="slider-liquid-track"
         role="slider"
         tabIndex={disabled ? -1 : 0}
         aria-label={label}
@@ -121,16 +152,38 @@ export function VerticalGlassSlider({
           const step = e.shiftKey ? 10 : 3;
           if (e.key === "ArrowUp" || e.key === "ArrowRight") {
             e.preventDefault();
-            onChange(Math.min(100, clamped + step));
+            const next = Math.min(100, clamped + step);
+            if (next === clamped) {
+              pulseEdge(1);
+            } else {
+              pulseImpulse((next - clamped) / 100, "key");
+              onChange(next);
+            }
           } else if (e.key === "ArrowDown" || e.key === "ArrowLeft") {
             e.preventDefault();
-            onChange(Math.max(0, clamped - step));
+            const next = Math.max(0, clamped - step);
+            if (next === clamped) {
+              pulseEdge(-1);
+            } else {
+              pulseImpulse((next - clamped) / 100, "key");
+              onChange(next);
+            }
           } else if (e.key === "Home") {
             e.preventDefault();
-            onChange(0);
+            if (clamped <= 0) {
+              pulseEdge(-1);
+            } else {
+              pulseImpulse(-clamped / 100, "key");
+              onChange(0);
+            }
           } else if (e.key === "End") {
             e.preventDefault();
-            onChange(100);
+            if (clamped >= 100) {
+              pulseEdge(1);
+            } else {
+              pulseImpulse((100 - clamped) / 100, "key");
+              onChange(100);
+            }
           }
         }}
         onPointerDown={(e) => {
@@ -142,11 +195,25 @@ export function VerticalGlassSlider({
           e.currentTarget.setPointerCapture(e.pointerId);
           setIsDragging(true);
           onDragStateChange?.(true);
-          onChange(computeFromClientY(e.clientY));
+          const next = computeFromClientY(e.clientY);
+          const delta = (next - clamped) / 100;
+          if (Math.abs(delta) > 0) {
+            pulseImpulse(delta, "click");
+          }
+          if (next <= 0 && clamped <= 0) pulseEdge(-1);
+          else if (next >= 100 && clamped >= 100) pulseEdge(1);
+          onChange(next);
         }}
         onPointerMove={(e) => {
           if (!isDragging || disabled) return;
-          onChange(computeFromClientY(e.clientY));
+          const next = computeFromClientY(e.clientY);
+          const delta = (next - clampedRef.current) / 100;
+          if (Math.abs(delta) > 0) {
+            pulseImpulse(delta, "drag");
+          }
+          if (next <= 0 && clampedRef.current > 0) pulseEdge(-1);
+          else if (next >= 100 && clampedRef.current < 100) pulseEdge(1);
+          onChange(next);
         }}
         onPointerUp={(e) => {
           if (!isDragging) return;
@@ -176,8 +243,10 @@ export function VerticalGlassSlider({
           overflow: "hidden",
           cursor: disabled ? "not-allowed" : isDragging ? "grabbing" : "pointer",
           opacity: disabled ? 0.45 : 1,
-          transform: isDragging ? "scale(1.03)" : "scale(1)",
-          transition: "transform 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms ease",
+          transform: `translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0) scale(calc(var(--slider-stretch-x, 1) * ${
+            isDragging ? 1.03 : 1
+          }), calc(var(--slider-stretch-y, 1) * ${isDragging ? 1.03 : 1}))`,
+          transition: "border-color 140ms ease",
           touchAction: "none",
         }}
       >
@@ -205,7 +274,8 @@ export function VerticalGlassSlider({
 
         {/* Crisp white bottom-up pill fill */}
         <div
-          className={`slider-fill-liquid slider-fill-vertical${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
+          ref={fillRef}
+          className={`slider-fill-liquid slider-fill-vertical slider-liquid-fill slider-liquid-fill-v${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
           style={{
             position: "absolute",
             left: 0,
@@ -215,7 +285,9 @@ export function VerticalGlassSlider({
             borderRadius: fillPct > 94 ? 17 : "4px 4px 17px 17px",
             zIndex: 1,
           }}
-        />
+        >
+          <span className="slider-liquid-bulge" aria-hidden="true" />
+        </div>
 
         {/* Bottom icon (auto-contrasts against white fill or dark track) */}
         {onIconClick ? (

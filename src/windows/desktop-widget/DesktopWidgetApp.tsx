@@ -279,6 +279,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
+  const [calDir, setCalDir] = useState<1 | -1>(1);
   const [netHistory, setNetHistory] = useState<NetPoint[]>([]);
   const noteLoadedRef = useRef(false);
   const noteSaveTimerRef = useRef<number | null>(null);
@@ -1403,11 +1404,15 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     {t("widget.todoEmpty")}
                   </div>
                 ) : (
-                  todoItems.map((item) => (
-                    <div key={item.id} className={`widget-todo-row${item.done ? " done" : ""}`}>
+                  todoItems.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className={`widget-todo-row stagger-item${item.done ? " done" : ""}`}
+                      style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
+                    >
                       <button
                         type="button"
-                        className={`widget-todo-check${item.done ? " checked" : ""}`}
+                        className={`widget-todo-check${item.done ? " checked todo-check-pop" : ""}`}
                         aria-label={item.done ? t("widget.todoMarkPending") : t("widget.todoMarkDone")}
                         onClick={() => toggleTodo(item.id)}
                       >
@@ -1495,7 +1500,10 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
 
               {weather.available ? (
                 <>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div
+                    className={weatherRefreshing || weatherLocating ? "weather-data-pulse" : undefined}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+                  >
                     <div
                       className="tabular-nums"
                       style={{
@@ -1525,7 +1533,7 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                   </div>
 
                   <div
-                    className="tabular-nums"
+                    className={`tabular-nums${weatherRefreshing || weatherLocating ? " weather-data-pulse" : ""}`}
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -1582,7 +1590,11 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
                 <button
                   type="button"
-                  onClick={() => setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1))}
+                  onClick={() => {
+                    const target = new Date(now.getFullYear(), now.getMonth(), 1);
+                    setCalDir(target.getTime() >= calMonth.getTime() ? 1 : -1);
+                    setCalMonth(target);
+                  }}
                   title={t("widget.calToday")}
                   style={{
                     border: "none",
@@ -1609,9 +1621,10 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     title={t("widget.calPrevMonth")}
                     aria-label={t("widget.calPrevMonth")}
                     style={{ width: 20, height: 20 }}
-                    onClick={() =>
-                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
-                    }
+                    onClick={() => {
+                      setCalDir(-1);
+                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1));
+                    }}
                   >
                     <ChevronLeft size={12} />
                   </button>
@@ -1621,9 +1634,10 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                     title={t("widget.calNextMonth")}
                     aria-label={t("widget.calNextMonth")}
                     style={{ width: 20, height: 20 }}
-                    onClick={() =>
-                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
-                    }
+                    onClick={() => {
+                      setCalDir(1);
+                      setCalMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1));
+                    }}
                   >
                     <ChevronRight size={12} />
                   </button>
@@ -1638,7 +1652,15 @@ export function DesktopWidgetApp({ widgetId, kind }: Props) {
                 ))}
               </div>
 
-              <div className="widget-cal-grid tabular-nums" style={{ flex: 1, alignContent: "space-around" }}>
+              <div
+                key={`${calMonth.getFullYear()}-${calMonth.getMonth()}`}
+                className="widget-cal-grid tabular-nums cal-month-slide"
+                style={{
+                  flex: 1,
+                  alignContent: "space-around",
+                  ["--cal-dir" as string]: calDir,
+                }}
+              >
                 {calendarCells.map((cell, idx) => {
                   const isToday = isCurrentMonth && cell.inMonth && cell.day === todayDay;
                   return (

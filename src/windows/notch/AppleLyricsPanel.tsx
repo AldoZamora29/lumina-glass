@@ -1,15 +1,160 @@
-import { Loader2 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Languages, Loader2 } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
-import type { LyricLineDto, MediaState, SyncedLyricsDto } from "./MusicTab";
-import { computeLivePosition } from "./types";
+import type { LyricLineDto, LyricWordDto, MediaState, SyncedLyricsDto } from "./MusicTab";
+import {
+  computeHighResPosition,
+  computeLivePosition,
+  createPerfMediaAnchor,
+  type PerfMediaAnchor,
+} from "./types";
 import "./notch-music.css";
 
 export interface AppleLyricsLineState {
   activeIdx: number;
   lineProgress: number;
   interlude: boolean;
+}
+
+export interface LyricWordGroup {
+  startIdx: number;
+  items: { index: number; word: LyricWordDto }[];
+}
+
+export const LYRIC_SYNC_STORAGE_KEY = "lumina-lyrics-sync-offsets-v1";
+export const LYRIC_SYNC_LRU_CAP = 40;
+const LYRIC_SYNC_MIN = -5;
+const LYRIC_SYNC_MAX = 5;
+
+function clampOffset(sec: number): number {
+  if (!Number.isFinite(sec)) return 0;
+  return Math.max(LYRIC_SYNC_MIN, Math.min(LYRIC_SYNC_MAX, Math.round(sec * 100) / 100));
+}
+
+function readSyncOffsetEntries(): [string, number][] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(LYRIC_SYNC_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: [string, number][] = [];
+    for (const entry of parsed) {
+      if (
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "number" &&
+        Number.isFinite(entry[1])
+      ) {
+        out.push([entry[0], clampOffset(entry[1])]);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function writeSyncOffsetEntries(entries: [string, number][], cap = LYRIC_SYNC_LRU_CAP): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    const trimmed = cap > 0 && entries.length > cap ? entries.slice(entries.length - cap) : entries;
+    window.localStorage.setItem(LYRIC_SYNC_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+/**
+ * Loads the persisted manual lyric sync offset (in seconds) for a given trackKey.
+ * Promotes the entry in LRU order on read.
+ */
+export function loadLyricSyncOffset(trackKey: string): number {
+  if (!trackKey) return 0;
+  const entries = readSyncOffsetEntries();
+  const idx = entries.findIndex(([k]) => k === trackKey);
+  if (idx < 0) return 0;
+  const found = entries[idx];
+  // Touch LRU order
+  entries.splice(idx, 1);
+  entries.push(found);
+  writeSyncOffsetEntries(entries, LYRIC_SYNC_LRU_CAP);
+  return found[1];
+}
+
+/**
+ * Saves a manual lyric sync offset for a trackKey in localStorage with an LRU cap.
+ * Setting offset to 0 removes the entry to keep storage clean.
+ */
+export function saveLyricSyncOffset(
+  trackKey: string,
+  offsetSec: number,
+  cap = LYRIC_SYNC_LRU_CAP
+): void {
+  if (!trackKey) return;
+  const clamped = clampOffset(offsetSec);
+  const entries = readSyncOffsetEntries().filter(([k]) => k !== trackKey);
+  if (Math.abs(clamped) >= 0.005) {
+    entries.push([trackKey, clamped]);
+  }
+  writeSyncOffsetEntries(entries, cap);
+}
+
+/**
+ * Analytical critically damped spring step (frame-rate independent at 60/120/144/165/240Hz+).
+ * Zero overshoot, unconditionally stable for any dtSec >= 0.
+ */
+export function stepCriticallyDampedSpring(
+  current: number,
+  velocity: number,
+  target: number,
+  dtSec: number,
+  omega = 12
+): { position: number; velocity: number; settled: boolean } {
+  const dt = Math.max(0, Math.min(0.1, Number.isFinite(dtSec) ? dtSec : 0));
+  const w = Math.max(0.1, Number.isFinite(omega) ? omega : 12);
+  const x0 = current - target;
+  if (Math.abs(x0) < 0.08 && Math.abs(velocity) < 0.6) {
+    return { position: target, velocity: 0, settled: true };
+  }
+  const exp = Math.exp(-w * dt);
+  const c1 = x0;
+  const c2 = velocity + w * x0;
+  const nextX = (c1 + c2 * dt) * exp;
+  const nextV = (c2 - w * (c1 + c2 * dt)) * exp;
+  const settled = Math.abs(nextX) < 0.08 && Math.abs(nextV) < 0.6;
+  return settled
+    ? { position: target, velocity: 0, settled: true }
+    : { position: target + nextX, velocity: nextV, settled: false };
+}
+
+/**
+ * Groups YRC / Enhanced LRC words so tokens marked with `joinPrev` (punctuation,
+ * contractions, hyphenated continuations) attach seamlessly to the previous word
+ * with zero flex column-gap.
+ */
+export function groupLyricWords(words: LyricWordDto[]): LyricWordGroup[] {
+  const groups: LyricWordGroup[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word.joinPrev && groups.length > 0) {
+      groups[groups.length - 1].items.push({ index: i, word });
+    } else {
+      groups.push({ startIdx: i, items: [{ index: i, word }] });
+    }
+  }
+  return groups;
 }
 
 /**
@@ -73,6 +218,7 @@ export function computeWordGradientStops(progress: number): [number, number] {
 
 /**
  * Computes per-word progress (0..1) for the active line:
+ * - Uses YRC exact `durationSec` when available.
  * - Uses Enhanced LRC `line.words` timestamps when available.
  * - Falls back to character-weighted sequential progress with soft overlap
  *   so multi-line wrapped lyrics sweep naturally top-left → bottom-right.
@@ -85,10 +231,17 @@ export function computeWordProgresses(
   if (line.words && line.words.length > 0) {
     const out: number[] = new Array(line.words.length);
     for (let i = 0; i < line.words.length; i++) {
-      const start = line.words[i].timeSec;
-      const next =
-        i + 1 < line.words.length ? line.words[i + 1].timeSec : start + 0.45;
-      const dur = Math.max(0.14, next - start);
+      const w = line.words[i];
+      const start = w.timeSec;
+      const rawDur =
+        typeof w.durationSec === "number" &&
+        Number.isFinite(w.durationSec) &&
+        w.durationSec > 0
+          ? w.durationSec
+          : i + 1 < line.words.length
+          ? line.words[i + 1].timeSec - start
+          : 0.45;
+      const dur = Math.max(0.08, rawDur);
       const raw = (livePos - start) / dur;
       out[i] = Math.max(0, Math.min(1, raw));
     }
@@ -133,6 +286,12 @@ export interface AppleLyricsPanelProps {
   canSeek: boolean;
   onSeek: (sec: number) => void;
   onUnsupportedSeek?: () => void;
+  translatedLines?: string[] | null;
+  showTranslation?: boolean;
+  detectedLang?: string | null;
+  translating?: boolean;
+  translateError?: boolean;
+  onToggleShowTranslation?: () => void;
 }
 
 export function AppleLyricsPanel({
@@ -145,9 +304,16 @@ export function AppleLyricsPanel({
   canSeek,
   onSeek,
   onUnsupportedSeek,
+  translatedLines,
+  showTranslation = false,
+  detectedLang,
+  translating = false,
+  translateError = false,
+  onToggleShowTranslation,
 }: AppleLyricsPanelProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
   const userScrollUntilRef = useRef(0);
@@ -160,9 +326,20 @@ export function AppleLyricsPanel({
   const scrollPosRef = useRef(0);
   const scrollVelRef = useRef(0);
   const scrollInitedRef = useRef(false);
+  const reducedMotionRef = useRef(false);
+  const perfAnchorRef = useRef<PerfMediaAnchor>(
+    createPerfMediaAnchor(
+      computeLivePosition(media, Date.now()),
+      media.isPlaying,
+      media.playbackRate
+    )
+  );
 
-  const [syncOffsetSec, setSyncOffsetSec] = useState(0);
-  const syncOffsetRef = useRef(0);
+  const trackKey = lyrics?.trackKey ?? "";
+  const [syncOffsetSec, setSyncOffsetSec] = useState<number>(() =>
+    trackKey ? loadLyricSyncOffset(trackKey) : 0
+  );
+  const syncOffsetRef = useRef(syncOffsetSec);
   syncOffsetRef.current = syncOffsetSec;
 
   const [displayState, setDisplayState] = useState<{
@@ -172,7 +349,46 @@ export function AppleLyricsPanel({
   const displayStateRef = useRef(displayState);
   displayStateRef.current = displayState;
 
-  // Reset refs and manual sync offset when track lyrics change
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotionRef.current = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => {
+      reducedMotionRef.current = e.matches;
+    };
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    return undefined;
+  }, []);
+
+  const applyTrackTransform = useCallback((y: number) => {
+    const track = trackRef.current;
+    if (!track) return;
+    track.style.transform = `translate3d(0, ${(-y).toFixed(3)}px, 0)`;
+  }, []);
+
+  // Refresh monotonic high-res anchor whenever authoritative media state updates
+  useEffect(() => {
+    const basePos =
+      scrubPos !== null ? scrubPos : computeLivePosition(media, Date.now());
+    perfAnchorRef.current = createPerfMediaAnchor(
+      basePos,
+      media.isPlaying && scrubPos === null,
+      media.playbackRate
+    );
+  }, [
+    media.anchorPositionSec,
+    media.anchorUpdatedUnixMs,
+    media.isPlaying,
+    media.playbackRate,
+    media.hasSession,
+    scrubPos,
+    lyrics,
+  ]);
+
+  // Reset refs and load persisted sync offset when track lyrics change
   useEffect(() => {
     lineRefs.current = [];
     wordRefs.current = [];
@@ -181,10 +397,23 @@ export function AppleLyricsPanel({
     scrollInitedRef.current = false;
     userScrollUntilRef.current = 0;
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    syncOffsetRef.current = 0;
-    setSyncOffsetSec(0);
+    applyTrackTransform(0);
+
+    const saved = lyrics?.trackKey ? loadLyricSyncOffset(lyrics.trackKey) : 0;
+    syncOffsetRef.current = saved;
+    setSyncOffsetSec(saved);
+
     if (lyrics?.synced && lyrics.lines.length > 0) {
-      const pos = scrubPosRef.current ?? computeLivePosition(mediaRef.current, Date.now());
+      const basePos =
+        scrubPosRef.current !== null
+          ? scrubPosRef.current
+          : computeLivePosition(mediaRef.current, Date.now());
+      perfAnchorRef.current = createPerfMediaAnchor(
+        basePos,
+        mediaRef.current.isPlaying && scrubPosRef.current === null,
+        mediaRef.current.playbackRate
+      );
+      const pos = Math.max(0, basePos + saved);
       const st = computeAppleLyricsLineState(lyrics.lines, pos);
       const next = { activeIdx: st.activeIdx, interlude: st.interlude };
       displayStateRef.current = next;
@@ -194,7 +423,7 @@ export function AppleLyricsPanel({
       displayStateRef.current = empty;
       setDisplayState(empty);
     }
-  }, [lyrics]);
+  }, [lyrics, applyTrackTransform]);
 
   const paintActiveWords = useCallback((pos: number, st: AppleLyricsLineState) => {
     const curLyrics = lyricsRef.current;
@@ -208,13 +437,12 @@ export function AppleLyricsPanel({
       const p = progresses[i];
       // Smooth active crest peaks mid-word for Apple Music vocal buoyancy
       const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
-      const glow = p >= 1 ? 0.24 : 0.42 * crest;
       const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
       const [stopA, stopB] = computeWordGradientStops(p);
       el.style.setProperty("--wp-a", `${stopA.toFixed(1)}%`);
       el.style.setProperty("--wp-b", `${stopB.toFixed(1)}%`);
-      el.style.setProperty("--wglow", glow.toFixed(3));
       el.style.setProperty("--wlift", lift.toFixed(3));
+      el.style.setProperty("--wcrest", crest.toFixed(3));
     }
   }, []);
 
@@ -225,7 +453,7 @@ export function AppleLyricsPanel({
     const basePos =
       scrubPosRef.current !== null
         ? scrubPosRef.current
-        : computeLivePosition(mediaRef.current, Date.now());
+        : computeHighResPosition(perfAnchorRef.current, mediaRef.current.durationSec);
     const pos = Math.max(0, basePos + syncOffsetRef.current);
     const st = computeAppleLyricsLineState(curLyrics.lines, pos);
     paintActiveWords(pos, st);
@@ -240,18 +468,21 @@ export function AppleLyricsPanel({
     paintActiveWords,
   ]);
 
-  // 60fps rAF kinetic engine: per-word illumination + second-order spring scroll
+  // Native-Hz rAF kinetic engine (60/120/144/165/240Hz+): monotonic anchor + analytical critically damped spring
   useEffect(() => {
     if (!lyrics?.synced || lyrics.lines.length === 0) return;
 
     let rafId = 0;
-    let lastMs = performance.now();
+    let lastMs: number | null = null;
     let disposed = false;
 
-    const tick = (nowMs: number) => {
+    const tick = (nowPerfMs: DOMHighResTimeStamp) => {
       if (disposed) return;
-      const dt = Math.min(0.04, Math.max(0.001, (nowMs - lastMs) / 1000));
-      lastMs = nowMs;
+      const dt =
+        lastMs === null
+          ? 0.008
+          : Math.min(0.05, Math.max(0.0005, (nowPerfMs - lastMs) / 1000));
+      lastMs = nowPerfMs;
 
       const curLyrics = lyricsRef.current;
       if (!curLyrics?.synced || curLyrics.lines.length === 0) return;
@@ -259,7 +490,11 @@ export function AppleLyricsPanel({
       const basePos =
         scrubPosRef.current !== null
           ? scrubPosRef.current
-          : computeLivePosition(mediaRef.current, Date.now());
+          : computeHighResPosition(
+              perfAnchorRef.current,
+              mediaRef.current.durationSec,
+              nowPerfMs
+            );
       const pos = Math.max(0, basePos + syncOffsetRef.current);
       const st = computeAppleLyricsLineState(curLyrics.lines, pos);
 
@@ -276,48 +511,45 @@ export function AppleLyricsPanel({
         setDisplayState(next);
       }
 
-      // Direct 60fps DOM update for per-word illumination & micro-lift on active line
+      // Direct GPU-friendly DOM update for per-word illumination & micro-lift on active line
       paintActiveWords(pos, st);
 
-      // Second-order spring scroll for organic Apple Music inertia
+      // Analytical critically damped spring scroll driving sub-pixel translate3d
       let scrolling = false;
       const container = scrollRef.current;
-      if (container && st.activeIdx >= 0 && nowMs >= userScrollUntilRef.current) {
+      const track = trackRef.current;
+      if (container && track && st.activeIdx >= 0 && nowPerfMs >= userScrollUntilRef.current) {
         const el = lineRefs.current[st.activeIdx];
         if (el) {
+          const maxScroll = Math.max(0, track.scrollHeight - container.clientHeight);
           const target = Math.max(
             0,
             Math.min(
-              container.scrollHeight - container.clientHeight,
+              maxScroll,
               el.offsetTop - container.clientHeight * 0.36 + el.offsetHeight / 2
             )
           );
-          if (!scrollInitedRef.current) {
-            scrollPosRef.current = container.scrollTop;
-            scrollVelRef.current = 0;
-            scrollInitedRef.current = true;
-          }
-          const diff = target - scrollPosRef.current;
-          if (Math.abs(diff) > 0.35 || Math.abs(scrollVelRef.current) > 1.2) {
-            const k = 115;
-            const c = 20;
-            const acc = diff * k - scrollVelRef.current * c;
-            scrollVelRef.current += acc * dt;
-            scrollPosRef.current = Math.max(
-              0,
-              Math.min(
-                container.scrollHeight - container.clientHeight,
-                scrollPosRef.current + scrollVelRef.current * dt
-              )
-            );
-            container.scrollTop = scrollPosRef.current;
-            scrolling = true;
-          } else {
+          if (!scrollInitedRef.current || reducedMotionRef.current) {
             scrollPosRef.current = target;
             scrollVelRef.current = 0;
-            container.scrollTop = target;
+            scrollInitedRef.current = true;
+            applyTrackTransform(target);
+          } else {
+            const stepped = stepCriticallyDampedSpring(
+              scrollPosRef.current,
+              scrollVelRef.current,
+              target,
+              dt,
+              11.5
+            );
+            scrollPosRef.current = Math.max(0, Math.min(maxScroll, stepped.position));
+            scrollVelRef.current = stepped.velocity;
+            applyTrackTransform(scrollPosRef.current);
+            scrolling = !stepped.settled;
           }
         }
+      } else if (nowPerfMs < userScrollUntilRef.current) {
+        scrolling = true;
       }
 
       if (mediaRef.current.isPlaying || scrubPosRef.current !== null || scrolling) {
@@ -338,34 +570,52 @@ export function AppleLyricsPanel({
     media.playbackRate,
     scrubPos,
     syncOffsetSec,
+    showTranslation,
     paintActiveWords,
+    applyTrackTransform,
   ]);
 
-  const handleWheel = () => {
+  const handleWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
+    if (!lyrics?.synced) return;
+    const container = scrollRef.current;
+    const track = trackRef.current;
+    if (!container || !track) return;
+    const maxScroll = Math.max(0, track.scrollHeight - container.clientHeight);
+    if (maxScroll <= 0) return;
     userScrollUntilRef.current = performance.now() + 3500;
-    if (scrollRef.current) {
-      scrollPosRef.current = scrollRef.current.scrollTop;
-      scrollVelRef.current = 0;
-    }
+    scrollVelRef.current = 0;
+    scrollPosRef.current = Math.max(0, Math.min(maxScroll, scrollPosRef.current + e.deltaY));
+    applyTrackTransform(scrollPosRef.current);
   };
 
   const adjustOffset = (delta: number) => {
     setSyncOffsetSec((prev) => {
-      const next = Math.max(-5, Math.min(5, Math.round((prev + delta) * 100) / 100));
+      const next = clampOffset(prev + delta);
       syncOffsetRef.current = next;
+      if (lyrics?.trackKey) {
+        saveLyricSyncOffset(lyrics.trackKey, next);
+      }
       return next;
     });
   };
 
-  const formattedOffset = `${syncOffsetSec > 0 ? "+" : ""}${syncOffsetSec.toFixed(2).replace(/\.00$/, "")}s`;
+  const formattedOffset = `${syncOffsetSec > 0 ? "+" : ""}${syncOffsetSec
+    .toFixed(2)
+    .replace(/\.00$/, "")
+    .replace(/(\.\d)0$/, "$1")}s`;
+
+  const hasTranslation =
+    Boolean(translatedLines && translatedLines.length > 0);
+  const showTranslatePill =
+    Boolean(lyrics?.synced && lyrics.lines.length > 0) &&
+    (translating || translateError || (hasTranslation && onToggleShowTranslation));
 
   return (
     <div className="apple-lyrics-panel" data-wheel-capture="true">
       <div
         ref={scrollRef}
-        className="apple-lyrics-scroll"
+        className={`apple-lyrics-scroll ${lyrics?.synced ? "is-kinetic" : ""}`}
         onWheel={handleWheel}
-        onTouchMove={handleWheel}
       >
         {loading ? (
           <div className="apple-lyrics-state">
@@ -373,7 +623,7 @@ export function AppleLyricsPanel({
             <span>{t("music.lyricsLoading")}</span>
           </div>
         ) : lyrics?.synced && lyrics.lines.length > 0 ? (
-          <>
+          <div ref={trackRef} className="apple-lyrics-track">
             {displayState.interlude && displayState.activeIdx < 0 && (
               <div className="apple-interlude-dots" aria-hidden="true">
                 <span className="apple-interlude-dot" />
@@ -399,11 +649,26 @@ export function AppleLyricsPanel({
                 : dist === 2
                 ? "dist-2"
                 : "dist-far";
-              const words = isActive
+
+              const wordGroups = isActive
                 ? line.words && line.words.length > 0
-                  ? line.words.map((w) => w.text)
-                  : splitLineWords(line.text)
+                  ? groupLyricWords(line.words)
+                  : groupLyricWords(
+                      splitLineWords(line.text).map((text) => ({
+                        timeSec: line.timeSec,
+                        text,
+                      }))
+                    )
                 : null;
+
+              const rawTranslation =
+                showTranslation && translatedLines ? translatedLines[idx] : undefined;
+              const trimmedTranslation = rawTranslation?.trim() ?? "";
+              const displayTranslation =
+                trimmedTranslation &&
+                trimmedTranslation.toLowerCase() !== line.text.trim().toLowerCase()
+                  ? trimmedTranslation
+                  : "";
 
               return (
                 <div key={`${line.timeSec}-${idx}`} className="apple-lyric-entry">
@@ -433,17 +698,21 @@ export function AppleLyricsPanel({
                         : t("media.seekUnsupportedPlain")
                     }
                   >
-                    {isActive && words ? (
+                    {isActive && wordGroups ? (
                       <span className="apple-lyric-words">
-                        {words.map((word, wIdx) => (
-                          <span
-                            key={`${wIdx}-${word}`}
-                            ref={(el) => {
-                              wordRefs.current[wIdx] = el;
-                            }}
-                            className="apple-lyric-word"
-                          >
-                            {word}
+                        {wordGroups.map((group) => (
+                          <span key={`g-${group.startIdx}`} className="apple-lyric-word-group">
+                            {group.items.map(({ index: wIdx, word }) => (
+                              <span
+                                key={`${wIdx}-${word.text}`}
+                                ref={(el) => {
+                                  wordRefs.current[wIdx] = el;
+                                }}
+                                className="apple-lyric-word"
+                              >
+                                {word.text}
+                              </span>
+                            ))}
                           </span>
                         ))}
                       </span>
@@ -451,6 +720,14 @@ export function AppleLyricsPanel({
                       line.text || "♪"
                     )}
                   </button>
+                  {displayTranslation && (
+                    <div
+                      className={`apple-lyric-translation ${isActive ? "active" : isPast ? "past" : ""}`}
+                      data-lang={detectedLang ?? undefined}
+                    >
+                      {displayTranslation}
+                    </div>
+                  )}
                   {isActive && displayState.interlude && (
                     <div className="apple-interlude-dots inline" aria-hidden="true">
                       <span className="apple-interlude-dot" />
@@ -461,7 +738,7 @@ export function AppleLyricsPanel({
                 </div>
               );
             })}
-          </>
+          </div>
         ) : lyrics?.plainText ? (
           <div className="apple-lyrics-plain">{lyrics.plainText}</div>
         ) : (
@@ -471,26 +748,64 @@ export function AppleLyricsPanel({
         )}
       </div>
 
-      {/* Discreet hover-only sync micro-adjust control */}
+      {/* Compact translation status / toggle pill */}
+      {showTranslatePill && (
+        <div
+          className={`apple-translate-pill ${showTranslation ? "active" : ""} ${
+            translateError ? "error" : ""
+          }`}
+        >
+          {translating ? (
+            <>
+              <Loader2 size={10} className="spin-anim" />
+              <span>{t("lyricsTranslating")}</span>
+            </>
+          ) : translateError ? (
+            <span>{t("lyricsTranslateError")}</span>
+          ) : (
+            <button
+              type="button"
+              className="apple-translate-pill-btn"
+              onClick={onToggleShowTranslation}
+              aria-pressed={showTranslation}
+              title={
+                showTranslation
+                  ? t("lyricsShowOriginal")
+                  : t("lyricsShowTranslation")
+              }
+            >
+              <Languages size={10} />
+              <span>
+                {showTranslation
+                  ? t("lyricsShowOriginal")
+                  : t("lyricsShowTranslation")}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Discreet hover-only sync micro-adjust control (±0.10s, Shift ±0.25s, reset to 0) */}
       {lyrics?.synced && lyrics.lines.length > 0 && (
         <div
           className={`apple-sync-pill ${syncOffsetSec !== 0 ? "modified" : ""}`}
           role="group"
-          aria-label={t("music.syncAdjustLabel")}
+          aria-label={t("lyricsSyncOffset")}
         >
           <button
             type="button"
             className="apple-sync-btn"
-            title={t("music.syncDelay")}
-            aria-label={t("music.syncDelay")}
-            onClick={() => adjustOffset(-0.25)}
+            title={t("lyricsSyncEarlier")}
+            aria-label={t("lyricsSyncEarlier")}
+            onClick={(e) => adjustOffset(e.shiftKey ? -0.25 : -0.1)}
           >
             −
           </button>
           <button
             type="button"
             className="apple-sync-readout tabular-nums"
-            title={t("music.syncReset")}
+            title={t("lyricsSyncReset")}
+            aria-label={t("lyricsSyncReset")}
             onClick={() => adjustOffset(-syncOffsetSec)}
           >
             {syncOffsetSec === 0 ? "0s" : formattedOffset}
@@ -498,9 +813,9 @@ export function AppleLyricsPanel({
           <button
             type="button"
             className="apple-sync-btn"
-            title={t("music.syncAdvance")}
-            aria-label={t("music.syncAdvance")}
-            onClick={() => adjustOffset(0.25)}
+            title={t("lyricsSyncLater")}
+            aria-label={t("lyricsSyncLater")}
+            onClick={(e) => adjustOffset(e.shiftKey ? 0.25 : 0.1)}
           >
             +
           </button>

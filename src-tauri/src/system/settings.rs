@@ -157,6 +157,8 @@ pub struct AppSettings {
     pub notch_notification_style: String,
     #[serde(default = "default_true")]
     pub notch_live_activities_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notch_show_agent_activity: bool,
     pub media_art_bg_opacity: f64,
     pub launch_at_startup: bool,
     pub dock_enabled: bool,
@@ -231,6 +233,7 @@ impl Default for AppSettings {
             notch_suppress_windows_toasts: true,
             notch_notification_style: default_notch_notification_style(),
             notch_live_activities_enabled: true,
+            notch_show_agent_activity: true,
             media_art_bg_opacity: 0.25,
             launch_at_startup: false,
             dock_enabled: true,
@@ -975,5 +978,16 @@ mod tests {
             serde_json::from_str(r#"{ "notchNotificationStyle": "popup" }"#).unwrap();
         let invalid = sanitize_settings(invalid);
         assert_eq!(invalid.notch_notification_style, "inline");
+    }
+
+    #[test]
+    fn notch_show_agent_activity_defaults_true_for_legacy_settings() {
+        let legacy: AppSettings = serde_json::from_str(r#"{ "notchEnabled": true }"#).unwrap();
+        assert!(legacy.notch_show_agent_activity);
+
+        let disabled: AppSettings =
+            serde_json::from_str(r#"{ "notchShowAgentActivity": false }"#).unwrap();
+        assert!(!disabled.notch_show_agent_activity);
+        assert!(!sanitize_settings(disabled).notch_show_agent_activity);
     }
 }

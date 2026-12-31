@@ -29,6 +29,7 @@ import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import { MediaScrubber } from "../../components/MediaScrubber";
+import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
 import {
   ConnectivitySubmenu,
   invokeWithTimeout,
@@ -97,6 +98,30 @@ function HorizontalGlassSlider({
 
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
+  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
+    axis: "horizontal",
+    value: fillPct,
+    disabled,
+  });
+
+  const emitChange = (
+    nextRaw: number,
+    source: "drag" | "click" | "wheel" | "key" | "external"
+  ) => {
+    const nextVal = Math.max(0, Math.min(100, Math.round(nextRaw)));
+    const delta = (nextVal - clampedRef.current) / 100;
+    if (delta !== 0) {
+      pulseImpulse(delta, source);
+    }
+    if (nextVal <= 0 && nextRaw <= 0) {
+      pulseEdge(-1);
+    } else if (nextVal >= 100 && nextRaw >= 100) {
+      pulseEdge(1);
+    }
+    onChangeRef.current(nextVal);
+  };
+  const emitChangeRef = useRef(emitChange);
+  emitChangeRef.current = emitChange;
 
   useEffect(() => {
     if (prevValRef.current === null) {
@@ -147,7 +172,7 @@ function HorizontalGlassSlider({
       e.stopPropagation();
       const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : -e.deltaY;
       const step = raw >= 0 ? 3 : -3;
-      onChangeRef.current(Math.max(0, Math.min(100, clampedRef.current + step)));
+      emitChangeRef.current(clampedRef.current + step, "wheel");
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => {
@@ -170,6 +195,10 @@ function HorizontalGlassSlider({
 
   return (
     <div
+      ref={trackDeformRef}
+      style={{ position: "relative", borderRadius: 14, width: "100%", height: 44 }}
+    >
+    <div
       ref={trackRef}
       role="slider"
       data-wheel-capture="true"
@@ -186,16 +215,16 @@ function HorizontalGlassSlider({
         const step = e.shiftKey ? 10 : 3;
         if (e.key === "ArrowRight" || e.key === "ArrowUp") {
           e.preventDefault();
-          onChange(Math.min(100, clamped + step));
+          emitChange(clamped + step, "key");
         } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
           e.preventDefault();
-          onChange(Math.max(0, clamped - step));
+          emitChange(clamped - step, "key");
         } else if (e.key === "Home") {
           e.preventDefault();
-          onChange(0);
+          emitChange(0, "key");
         } else if (e.key === "End") {
           e.preventDefault();
-          onChange(100);
+          emitChange(100, "key");
         }
       }}
       onPointerDown={(e) => {
@@ -207,11 +236,11 @@ function HorizontalGlassSlider({
         draggingRef.current = true;
         setIsDragging(true);
         onDragStateChange?.(true);
-        onChange(computeFromClientX(e.clientX));
+        emitChange(computeFromClientX(e.clientX), "click");
       }}
       onPointerMove={(e) => {
         if (!draggingRef.current || disabled) return;
-        onChange(computeFromClientX(e.clientX));
+        emitChange(computeFromClientX(e.clientX), "drag");
       }}
       onPointerUp={(e) => {
         if (!draggingRef.current) return;
@@ -254,6 +283,7 @@ function HorizontalGlassSlider({
     >
       {/* Crisp white left-to-right liquid pill fill */}
       <div
+        ref={fillRef}
         className={`slider-fill-liquid slider-fill-horizontal${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
         style={{
           position: "absolute",
@@ -280,6 +310,7 @@ function HorizontalGlassSlider({
         {onIconClick ? (
           <button
             type="button"
+            className="slider-icon-mute-btn"
             data-slider-icon-btn="true"
             onClick={(e) => {
               if (disabled) return;
@@ -339,7 +370,7 @@ function HorizontalGlassSlider({
       </div>
 
       <span
-        className={`tabular-nums${isDragging ? " slider-pct-dragging" : ""}`}
+        className={`tabular-nums slider-pct-readout${isDragging ? " slider-pct-dragging" : ""}`}
         style={{
           position: "relative",
           zIndex: 2,
@@ -348,12 +379,14 @@ function HorizontalGlassSlider({
           letterSpacing: muted ? "0.03em" : "-0.01em",
           color: textOnWhite ? "rgba(16, 20, 28, 0.86)" : "rgba(255, 255, 255, 0.82)",
           pointerEvents: "none",
-          transition: "color 140ms ease",
+          transformOrigin: "right center",
+          transition: "color 140ms ease, transform 160ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1))",
           flexShrink: 0,
         }}
       >
         {muted ? mutedLabel : `${clamped}%`}
       </span>
+    </div>
     </div>
   );
 }

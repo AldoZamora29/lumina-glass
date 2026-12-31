@@ -221,6 +221,9 @@ const ES = {
   "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB y escritorios)",
   "notch.liveActivitiesDesc":
     "Muestra píldoras animadas al conectar dispositivos, unidades USB o cambiar de escritorio virtual",
+  notchShowAgentActivity: "Actividad de agentes IA",
+  notchShowAgentActivityDesc:
+    "Muestra en el Notch cuando un agente de IA está pensando o trabajando",
   "notch.monitorLabel": "Monitor del Notch",
   "notch.monitorDesc": "Selecciona la pantalla donde se fijará la isla superior",
   "notch.dndLabel": "Modo No Molestar",
@@ -621,6 +624,9 @@ const EN: Record<keyof typeof ES, string> = {
   "notch.liveActivitiesLabel": "Live Activities (Bluetooth, USB & desktops)",
   "notch.liveActivitiesDesc":
     "Shows animated pills when connecting devices, USB drives, or switching virtual desktops",
+  notchShowAgentActivity: "AI agent live activity",
+  notchShowAgentActivityDesc:
+    "Shows in the Notch when an AI agent is thinking or working",
   "notch.monitorLabel": "Notch monitor",
   "notch.monitorDesc": "Select which display anchors the top island",
   "notch.dndLabel": "Do Not Disturb",

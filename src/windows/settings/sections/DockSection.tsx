@@ -279,7 +279,7 @@ export function DockSection({
             ))}
           </div>
           {settings.dockDisplayMode === "smart" && (
-            <div style={{ marginTop: 12 }}>
+            <div className="settings-confirm-enter" style={{ marginTop: 12 }}>
               <SettingSlider
                 label={t("dock.smartDelayLabel")}
                 hint={t("dock.smartDelayHint")}
@@ -367,7 +367,11 @@ export function DockSection({
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {pinnedDockApps.map((item, idx) => (
-              <div key={item.id} className="settings-pin-row">
+              <div
+                key={item.id}
+                className="settings-pin-row stagger-item"
+                style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
+              >
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   {item.iconDataUrl ? (
                     <img
@@ -487,8 +491,12 @@ export function DockSection({
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {(settings.dockStacks ?? []).map((st) => (
-              <div key={st.id} className="settings-pin-row">
+            {(settings.dockStacks ?? []).map((st, idx) => (
+              <div
+                key={st.id}
+                className="settings-pin-row stagger-item"
+                style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
+              >
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   <Folder size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
                   <div style={{ minWidth: 0 }}>

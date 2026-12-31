@@ -1,6 +1,21 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { NotificationItemDto } from "./NotchNotificationsTab";
+
+export interface AiAgentActivityDto {
+  active: boolean;
+  agentId: string;
+  agentName: string;
+  status: "thinking" | "working" | "done" | "idle";
+  detail: string;
+  accentHex: string;
+  startedAtUnixMs: number;
+  hwnd: number;
+}
+
+export const AGENT_DONE_DISMISS_MS = 3500;
+const AGENT_BANNER_DURATION_MS = 6500;
 
 export interface BluetoothLiveEventDto {
   id: string;
@@ -59,6 +74,13 @@ export type LiveActivityItem =
     }
   | {
       key: string;
+      kind: "ai-agent";
+      createdAt: number;
+      durationMs: number;
+      payload: AiAgentActivityDto;
+    }
+  | {
+      key: string;
       kind: "notification";
       createdAt: number;
       durationMs: number;
@@ -75,14 +97,88 @@ export type LiveActivityItem =
 export function getLiveActivityPriority(kind: LiveActivityItem["kind"]): number {
   switch (kind) {
     case "usb":
-      return 4;
+      return 5;
     case "bluetooth":
+      return 4;
+    case "ai-agent":
       return 3;
     case "notification":
       return 2;
     case "virtual-desktop":
       return 1;
   }
+}
+
+export function isAiAgentActive(
+  dto: AiAgentActivityDto | null | undefined
+): dto is AiAgentActivityDto {
+  return Boolean(dto && dto.active && dto.status !== "idle");
+}
+
+export function removeLiveActivitiesByKind(
+  state: LiveActivityQueueState,
+  kind: LiveActivityItem["kind"]
+): LiveActivityQueueState {
+  const nextQueue = state.queue.filter((item) => item.kind !== kind);
+  if (state.active?.kind === kind) {
+    return dequeueNextLiveActivity({ active: state.active, queue: nextQueue });
+  }
+  return nextQueue.length === state.queue.length ? state : { ...state, queue: nextQueue };
+}
+
+export interface AiAgentTransitionResult {
+  nextQueue: LiveActivityQueueState;
+  nextAgent: AiAgentActivityDto | null;
+  scheduleDoneClear: boolean;
+  wasAgentActive: boolean;
+}
+
+export function applyAiAgentTransition(
+  state: LiveActivityQueueState,
+  dto: AiAgentActivityDto | null | undefined,
+  opts: {
+    enabled?: boolean;
+    agentActivityEnabled?: boolean;
+    expanded?: boolean;
+    dndEnabled?: boolean;
+    now?: number;
+  } = {}
+): AiAgentTransitionResult {
+  const enabled = opts.enabled ?? true;
+  const agentEnabled = opts.agentActivityEnabled ?? true;
+  const expanded = opts.expanded ?? false;
+  const dndEnabled = opts.dndEnabled ?? false;
+  const now = opts.now ?? Date.now();
+  const wasAgentActive = state.active?.kind === "ai-agent";
+
+  if (!agentEnabled || !isAiAgentActive(dto)) {
+    return {
+      nextQueue: removeLiveActivitiesByKind(state, "ai-agent"),
+      nextAgent: null,
+      scheduleDoneClear: false,
+      wasAgentActive,
+    };
+  }
+
+  const durationMs =
+    dto.status === "done" ? AGENT_DONE_DISMISS_MS : AGENT_BANNER_DURATION_MS;
+  const shouldEnqueue = enabled && !dndEnabled && !expanded;
+  const nextQueue = shouldEnqueue
+    ? enqueueLiveActivity(state, {
+        key: `ai-agent-${dto.agentId}-${now}`,
+        kind: "ai-agent",
+        createdAt: now,
+        durationMs,
+        payload: dto,
+      })
+    : state;
+
+  return {
+    nextQueue,
+    nextAgent: dto,
+    scheduleDoneClear: dto.status === "done",
+    wasAgentActive,
+  };
 }
 
 export function formatDriveCapacity(totalBytes: number, freeBytes: number): string {
@@ -105,8 +201,8 @@ export interface LiveActivityQueueState {
 
 /**
  * Pure priority queue reducer for ephemeral Notch Live Activities.
- * - `usb` (4) > `bluetooth` (3) > `notification` (2) > `virtual-desktop` (1)
- * - Same-kind `virtual-desktop` and `notification` updates replace in-place cleanly.
+ * - `usb` (5) > `bluetooth` (4) > `ai-agent` (3) > `notification` (2) > `virtual-desktop` (1)
+ * - Same-kind `ai-agent`, `virtual-desktop`, and `notification` updates replace in-place cleanly.
  * - Higher priority events preempt lower ones and push the displaced item back to queue.
  */
 export function enqueueLiveActivity(
@@ -125,6 +221,15 @@ export function enqueueLiveActivity(
 
   if (incoming.kind === "notification" && active.kind === "notification") {
     return { active: incoming, queue };
+  }
+
+  if (incoming.kind === "ai-agent" && active.kind === "ai-agent") {
+    const sameAgent = active.payload.agentId === incoming.payload.agentId;
+    const withoutDuplicateAgent = queue.filter((item) => item.kind !== "ai-agent");
+    return {
+      active: sameAgent ? { ...incoming, key: active.key } : incoming,
+      queue: withoutDuplicateAgent,
+    };
   }
 
   // Update visible Bluetooth pill in-place when delayed HFP/case battery percentage arrives.
@@ -156,15 +261,26 @@ export function enqueueLiveActivity(
     const filteredQueue = queue.filter((item) => {
       if (incoming.kind === "virtual-desktop" && item.kind === "virtual-desktop") return false;
       if (incoming.kind === "notification" && item.kind === "notification") return false;
+      if (incoming.kind === "ai-agent" && item.kind === "ai-agent") return false;
       return true;
     });
-    const nextQueue = [active, ...filteredQueue].slice(0, 6);
+    const nextQueue = [active, ...filteredQueue]
+      .sort((a, b) => getLiveActivityPriority(b.kind) - getLiveActivityPriority(a.kind))
+      .slice(0, 6);
     return { active: incoming, queue: nextQueue };
   }
 
   if (incoming.kind === "virtual-desktop") {
     const withoutVd = queue.filter((item) => item.kind !== "virtual-desktop");
     return { active, queue: [...withoutVd, incoming].slice(0, 6) };
+  }
+
+  if (incoming.kind === "ai-agent") {
+    const withoutAgent = queue.filter((item) => item.kind !== "ai-agent");
+    const nextQueue = [...withoutAgent, incoming]
+      .sort((a, b) => getLiveActivityPriority(b.kind) - getLiveActivityPriority(a.kind))
+      .slice(0, 6);
+    return { active, queue: nextQueue };
   }
 
   if (incoming.kind === "notification") {
@@ -195,22 +311,28 @@ export interface UseNotchLiveActivitiesOptions {
   enabled: boolean;
   expanded: boolean;
   dndEnabled: boolean;
+  agentActivityEnabled?: boolean;
 }
 
 export function useNotchLiveActivities({
   enabled,
   expanded,
   dndEnabled,
+  agentActivityEnabled = true,
 }: UseNotchLiveActivitiesOptions) {
   const [state, setState] = useState<LiveActivityQueueState>({ active: null, queue: [] });
+  const [activeAgent, setActiveAgent] = useState<AiAgentActivityDto | null>(null);
   const [hovered, setHovered] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const agentDoneTimerRef = useRef<number | null>(null);
   const enabledRef = useRef(enabled);
   const expandedRef = useRef(expanded);
   const dndRef = useRef(dndEnabled);
+  const agentEnabledRef = useRef(agentActivityEnabled);
   enabledRef.current = enabled;
   expandedRef.current = expanded;
   dndRef.current = dndEnabled;
+  agentEnabledRef.current = agentActivityEnabled;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -219,12 +341,63 @@ export function useNotchLiveActivities({
     }
   }, []);
 
+  const clearAgentDoneTimer = useCallback(() => {
+    if (agentDoneTimerRef.current !== null) {
+      window.clearTimeout(agentDoneTimerRef.current);
+      agentDoneTimerRef.current = null;
+    }
+  }, []);
+
   const push = useCallback((item: LiveActivityItem) => {
     if (item.kind !== "notification" && !enabledRef.current) return;
+    if (item.kind === "ai-agent" && !agentEnabledRef.current) return;
     if (dndRef.current && item.kind !== "virtual-desktop") return;
     if (expandedRef.current) return;
     setState((prev) => enqueueLiveActivity(prev, item));
   }, []);
+
+  const applyAiAgentEvent = useCallback(
+    (dto: AiAgentActivityDto | null | undefined) => {
+      clearAgentDoneTimer();
+      let scheduleDone = false;
+      let clearedActive = false;
+
+      setState((prev) => {
+        const res = applyAiAgentTransition(prev, dto, {
+          enabled: enabledRef.current,
+          agentActivityEnabled: agentEnabledRef.current,
+          expanded: expandedRef.current,
+          dndEnabled: dndRef.current,
+        });
+        setActiveAgent(res.nextAgent);
+        scheduleDone = res.scheduleDoneClear;
+        clearedActive = res.nextAgent === null && res.wasAgentActive;
+        return res.nextQueue;
+      });
+
+      if (clearedActive) {
+        clearTimer();
+        setHovered(false);
+      }
+
+      if (scheduleDone) {
+        agentDoneTimerRef.current = window.setTimeout(() => {
+          agentDoneTimerRef.current = null;
+          setActiveAgent(null);
+          setState((prev) => {
+            const wasAgentActive = prev.active?.kind === "ai-agent";
+            const next = removeLiveActivitiesByKind(prev, "ai-agent");
+            if (wasAgentActive) {
+              clearTimer();
+              setHovered(false);
+            }
+            return next;
+          });
+        }, AGENT_DONE_DISMISS_MS);
+      }
+    },
+    [clearTimer, clearAgentDoneTimer]
+  );
 
   const pushNotification = useCallback(
     (notif: NotificationItemDto) => {
@@ -290,7 +463,7 @@ export function useNotchLiveActivities({
     setState((prev) => enqueueLiveActivity(prev, item));
   }, []);
 
-  // When expanded, clear everything. When non-notification Live Activities toggle turns off, keep inline notifications.
+  // When expanded, clear ephemeral banners. Keep activeAgent pill tracking live unless disabled.
   useEffect(() => {
     if (expanded) {
       clearTimer();
@@ -312,8 +485,45 @@ export function useNotchLiveActivities({
   }, [enabled, expanded, clearTimer]);
 
   useEffect(() => {
+    if (agentActivityEnabled) return;
+    clearAgentDoneTimer();
+    setActiveAgent(null);
+    setState((prev) => {
+      const wasAgentActive = prev.active?.kind === "ai-agent";
+      const next = removeLiveActivitiesByKind(prev, "ai-agent");
+      if (wasAgentActive) {
+        clearTimer();
+        setHovered(false);
+      }
+      return next;
+    });
+  }, [agentActivityEnabled, clearAgentDoneTimer, clearTimer]);
+
+  // Hydrate initial AI agent state cleanly (ignored outside Tauri / in tests).
+  useEffect(() => {
+    if (!agentActivityEnabled) return;
+    let cancelled = false;
+    try {
+      void Promise.resolve(invoke<AiAgentActivityDto | null>("get_ai_agent_activity"))
+        .then((initial) => {
+          if (cancelled) return;
+          if (initial && isAiAgentActive(initial)) {
+            applyAiAgentEvent(initial);
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Non-Tauri environment or mocked runtime without command handler
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [agentActivityEnabled, applyAiAgentEvent]);
+
+  useEffect(() => {
     clearTimer();
     if (!state.active || hovered) return;
+    if (state.active.durationMs <= 0 || !Number.isFinite(state.active.durationMs)) return;
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       setState((prev) => dequeueNextLiveActivity(prev));
@@ -353,17 +563,24 @@ export function useNotchLiveActivities({
         payload: ev.payload,
       });
     });
+    const unAgent = listen<AiAgentActivityDto>("live:ai-agent", (ev) => {
+      if (!ev.payload) return;
+      applyAiAgentEvent(ev.payload);
+    });
 
     return () => {
       void unBt.then((f) => f()).catch(() => {});
       void unUsb.then((f) => f()).catch(() => {});
       void unVd.then((f) => f()).catch(() => {});
+      void unAgent.then((f) => f()).catch(() => {});
       clearTimer();
+      clearAgentDoneTimer();
     };
-  }, [push, clearTimer]);
+  }, [push, applyAiAgentEvent, clearTimer, clearAgentDoneTimer]);
 
   return {
     activeActivity: state.active,
+    activeAgent,
     dismissActivity,
     pushNotification,
     dismissNotificationById,

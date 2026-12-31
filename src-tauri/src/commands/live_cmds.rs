@@ -1,4 +1,5 @@
 use crate::app_state::AppState;
+use crate::system::ai_agents::{focus_agent_hwnd, AiAgentActivityDto};
 use crate::system::media_sessions::MediaSessionInfoDto;
 use crate::system::media_smtc::MediaState;
 use crate::system::usb_devices::{eject_removable_drive, open_usb_drive_folder, UsbDriveDto};
@@ -49,4 +50,14 @@ pub async fn switch_virtual_desktop(
     tauri::async_runtime::spawn_blocking(move || ctrl.switch_by_delta(delta))
         .await
         .map_err(|e| format!("Virtual desktop switch task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_ai_agent_activity(state: State<'_, AppState>) -> AiAgentActivityDto {
+    state.ai_agents.current()
+}
+
+#[tauri::command]
+pub fn focus_ai_agent_window(hwnd: isize) -> bool {
+    focus_agent_hwnd(hwnd)
 }

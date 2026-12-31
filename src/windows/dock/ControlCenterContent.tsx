@@ -26,6 +26,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
+import { AppAudioSlider } from "../../components/AppAudioSlider";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import {
   ConnectivitySubmenu,
@@ -995,9 +996,15 @@ export function ControlCenterContent({
               onClick={() => void invoke("media_play_pause").catch(() => {})}
             >
               {media.isPlaying ? (
-                <Pause size={15} fill="currentColor" />
+                <Pause key="cc-pause" size={15} fill="currentColor" className="media-icon-pop" />
               ) : (
-                <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
+                <Play
+                  key="cc-play"
+                  size={15}
+                  fill="currentColor"
+                  className="media-icon-pop"
+                  style={{ marginLeft: 1 }}
+                />
               )}
             </button>
             <button
@@ -1082,7 +1089,7 @@ export function ControlCenterContent({
           </button>
           <button
             type="button"
-            className={`cc-tile-btn ${audio.muted ? "active" : ""}`}
+            className={`cc-tile-btn${audio.muted ? " active toggle-bounce" : ""}`}
             onClick={() => {
               const next = !audio.muted;
               onAudioChange({ ...audio, muted: next });
@@ -1283,7 +1290,7 @@ export function ControlCenterContent({
           </button>
           <button
             type="button"
-            className={`cc-tile-btn ${energySaverOn ? "active" : ""}`}
+            className={`cc-tile-btn${energySaverOn ? " active toggle-bounce" : ""}`}
             aria-pressed={energySaverOn}
             title={t("cc.energySaverTitle")}
             onClick={handleToggleEnergySaver}
@@ -1349,7 +1356,7 @@ export function ControlCenterContent({
       >
         <button
           type="button"
-          className={`cc-tile-btn ${dndEnabled ? "active" : ""}`}
+          className={`cc-tile-btn${dndEnabled ? " active toggle-bounce" : ""}`}
           aria-pressed={dndEnabled}
           title={dndEnabled ? t("cc.dndDisable") : t("cc.dndEnable")}
           onClick={handleToggleDnd}
@@ -1394,7 +1401,7 @@ export function ControlCenterContent({
 
         <button
           type="button"
-          className={`cc-tile-btn ${micState.muted ? "active" : ""}`}
+          className={`cc-tile-btn${micState.muted ? " active toggle-bounce" : ""}`}
           disabled={micBusy || !micState.available}
           aria-pressed={micState.muted}
           title={
@@ -1597,128 +1604,63 @@ export function ControlCenterContent({
               {t("cc.noAppAudio")}
             </div>
           ) : (
-            appSessions.map((sess, idx) => {
-              const pct = Math.round(sess.volume * 100);
-              const isDraggingApp = draggingAppId === sess.id;
-              const isRowHovered = hoveredAppRowId === sess.id || isDraggingApp;
-              return (
-                <div
-                  key={sess.id}
-                  className="cc-row-enter"
-                  onMouseEnter={() => setHoveredAppRowId(sess.id)}
-                  onMouseLeave={() =>
-                    setHoveredAppRowId((cur) => (cur === sess.id ? null : cur))
+            appSessions.map((sess, idx) => (
+              <div
+                key={sess.id}
+                className="cc-row-enter stagger-item"
+                style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
+              >
+                <AppAudioSlider
+                  id={sess.id}
+                  name={sess.name}
+                  volume={sess.volume}
+                  muted={sess.muted}
+                  isDragging={draggingAppId === sess.id}
+                  hovered={hoveredAppRowId === sess.id || draggingAppId === sess.id}
+                  muteTooltip={t("cc.muteApp")}
+                  unmuteTooltip={t("cc.unmuteApp")}
+                  onHoverChange={(h) =>
+                    setHoveredAppRowId((cur) => (h ? sess.id : cur === sess.id ? null : cur))
                   }
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    padding: "2px 2px",
-                    width: "100%",
-                    minWidth: 0,
-                    borderRadius: 8,
-                    background: isRowHovered ? "rgba(255, 255, 255, 0.065)" : "transparent",
-                    transition: "background 140ms ease",
-                    animationDelay: `${Math.min(idx, 10) * 20}ms`,
+                  onVolumeChange={(val) => {
+                    setAppSessions((prev) =>
+                      prev.map((x) =>
+                        x.id === sess.id ? { ...x, volume: val, muted: false } : x
+                      )
+                    );
+                    scheduleAppVolume(sess.id, val);
                   }}
-                >
-                  <span
-                    title={sess.name}
-                    style={{
-                      width: 72,
-                      fontSize: 11.5,
-                      fontWeight: 550,
-                      color: "rgba(255,255,255,0.92)",
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {sess.name}
-                  </span>
-                  <div className="cc-app-slider-wrap">
-                    <div
-                      className={`cc-app-slider-fill${isDraggingApp ? " is-dragging" : ""}`}
-                      style={{ width: `${sess.muted ? 0 : pct}%` }}
-                    />
-                    <input
-                      type="range"
-                      className="cc-app-slider-overlay"
-                      min={0}
-                      max={100}
-                      value={sess.muted ? 0 : pct}
-                      aria-label={t("cc.appVolumeAria", { name: sess.name })}
-                      title={t("cc.appVolumeTitle", { name: sess.name, pct: sess.muted ? 0 : pct })}
-                      onPointerDown={() => {
-                        draggingSessionPidRef.current = sess.id;
-                        setDraggingAppId(sess.id);
-                      }}
-                      onPointerUp={() => {
-                        draggingSessionPidRef.current = null;
-                        setDraggingAppId(null);
-                        if (Object.keys(appVolPendingRef.current).length > 0) {
-                          flushAppVolumeQueue();
-                        }
-                      }}
-                      onPointerCancel={() => {
-                        draggingSessionPidRef.current = null;
-                        setDraggingAppId(null);
-                      }}
-                      onBlur={() => {
-                        if (draggingSessionPidRef.current === sess.id) {
-                          draggingSessionPidRef.current = null;
-                          setDraggingAppId(null);
-                        }
-                      }}
-                      onChange={(e) => {
-                        const val = Number(e.target.value) / 100;
+                  onDragStart={() => {
+                    draggingSessionPidRef.current = sess.id;
+                    setDraggingAppId(sess.id);
+                  }}
+                  onDragEnd={() => {
+                    draggingSessionPidRef.current = null;
+                    setDraggingAppId((cur) => (cur === sess.id ? null : cur));
+                    if (Object.keys(appVolPendingRef.current).length > 0) {
+                      flushAppVolumeQueue();
+                    }
+                  }}
+                  onToggleMute={() => {
+                    void invoke<AppAudioSessionDto[]>("set_app_audio_mute", {
+                      appId: sess.id,
+                      muted: !sess.muted,
+                    })
+                      .then((list) =>
                         setAppSessions((prev) =>
-                          prev.map((x) =>
-                            x.id === sess.id ? { ...x, volume: val, muted: false } : x
-                          )
-                        );
-                        scheduleAppVolume(sess.id, val);
-                      }}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="shelf-icon-btn"
-                    onClick={() => {
-                      void invoke<AppAudioSessionDto[]>("set_app_audio_mute", {
-                        appId: sess.id,
-                        muted: !sess.muted,
-                      })
-                        .then((list) =>
-                          setAppSessions((prev) =>
-                            mergeAppSessions(
-                              prev,
-                              list,
-                              draggingSessionPidRef.current,
-                              appVolPendingRef.current
-                            )
+                          mergeAppSessions(
+                            prev,
+                            list,
+                            draggingSessionPidRef.current,
+                            appVolPendingRef.current
                           )
                         )
-                        .catch(() => {});
-                    }}
-                    title={sess.muted ? t("cc.unmuteApp") : t("cc.muteApp")}
-                    aria-label={
-                      sess.muted
-                        ? t("cc.unmuteAppAria", { name: sess.name })
-                        : t("cc.muteAppAria", { name: sess.name })
-                    }
-                  >
-                    <AnimatedVolumeIcon
-                      value={pct}
-                      muted={sess.muted}
-                      active={isDraggingApp}
-                      size={13}
-                    />
-                  </button>
-                </div>
-              );
-            })
+                      )
+                      .catch(() => {});
+                  }}
+                />
+              </div>
+            ))
           )}
         </div>
       </div>

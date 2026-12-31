@@ -453,9 +453,7 @@ export function SystemSection({
           >
             <RefreshCw
               size={12}
-              style={{
-                animation: checkingUpdates ? "spin 0.85s linear infinite" : undefined,
-              }}
+              className={checkingUpdates ? "spin-anim" : undefined}
             />
             {checkingUpdates ? t("system.checkingBtn") : t("system.checkBtn")}
           </button>

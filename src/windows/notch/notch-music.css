@@ -391,6 +391,51 @@
   transform: translateY(-50%) scale(0.92);
 }
 
+.music-translate-icon-btn {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.58);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background 180ms ease,
+    color 180ms ease,
+    border-color 180ms ease,
+    transform 220ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.music-translate-icon-btn:hover:not(:disabled) {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.12);
+  transform: translateY(-50%) scale(1.08);
+}
+
+.music-translate-icon-btn.active {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.12);
+}
+
+.music-translate-icon-btn:active:not(:disabled) {
+  transform: translateY(-50%) scale(0.92);
+}
+
+.music-translate-icon-btn:disabled {
+  opacity: 0.48;
+  cursor: progress;
+}
+
 /* Completely borderless Apple Music-style lyrics floating directly over album art */
 .apple-lyrics-panel {
   position: relative;
@@ -447,6 +492,18 @@
     rgba(0, 0, 0, 0.65) 86%,
     transparent 100%
   );
+}
+
+.apple-lyrics-scroll.is-kinetic {
+  overflow-y: hidden;
+}
+
+.apple-lyrics-track {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  will-change: transform;
 }
 
 .apple-lyrics-scroll::-webkit-scrollbar {
@@ -531,6 +588,12 @@
   align-items: baseline;
 }
 
+.apple-lyric-word-group {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
 .apple-lyric-word {
   display: inline-block;
   background-image: linear-gradient(
@@ -546,8 +609,88 @@
   -webkit-text-fill-color: transparent;
   transform: translate3d(0, calc(var(--wlift, 0) * -1.4px), 0)
     scale(calc(1 + var(--wlift, 0) * 0.032));
-  filter: drop-shadow(0 0 calc(var(--wglow, 0) * 14px) rgba(255, 255, 255, var(--wglow, 0)));
-  will-change: transform, filter;
+  opacity: calc(0.88 + var(--wcrest, 0) * 0.12);
+  will-change: transform, opacity;
+}
+
+.apple-lyric-translation {
+  font-size: 10.6px;
+  font-weight: 560;
+  line-height: 1.28;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.62);
+  padding: 0 4px;
+  margin-top: -2px;
+  animation: apple-translation-enter 280ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
+  transition: opacity 260ms ease, color 220ms ease;
+}
+
+.apple-lyric-translation.active {
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.apple-lyric-translation.past {
+  opacity: 0.42;
+}
+
+@keyframes apple-translation-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.apple-translate-pill {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(12, 16, 24, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 9.2px;
+  font-weight: 650;
+  color: rgba(255, 255, 255, 0.82);
+  transition:
+    opacity 180ms ease,
+    border-color 180ms ease,
+    background 180ms ease,
+    transform 220ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.apple-translate-pill.active {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.apple-translate-pill.error {
+  border-color: rgba(248, 113, 113, 0.42);
+  color: rgba(254, 202, 202, 0.95);
+}
+
+.apple-translate-pill-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  cursor: pointer;
 }
 
 .apple-lyrics-scroll:hover .apple-lyric-line {
@@ -670,4 +813,24 @@
   color: rgba(255, 255, 255, 0.88);
   padding-bottom: 18px;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-lyrics-panel,
+  .apple-lyric-translation,
+  .apple-interlude-dots.inline {
+    animation: none !important;
+  }
+
+  .apple-lyric-line,
+  .apple-lyric-word,
+  .apple-sync-pill,
+  .apple-translate-pill,
+  .music-translate-icon-btn {
+    transition: none !important;
+  }
+
+  .apple-lyric-word {
+    transform: none !important;
+  }
 }

@@ -162,9 +162,10 @@ export function NotchApp() {
   const lang = useResolvedLanguage(settings.language);
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
-  // Ephemeral Live Activities (Bluetooth, USB removable drives, Virtual Desktops)
+  // Ephemeral Live Activities (Bluetooth, USB removable drives, AI agents, Virtual Desktops)
   const {
     activeActivity: activeLiveActivity,
+    activeAgent,
     dismissActivity: dismissLiveActivity,
     pushNotification: pushInlineNotification,
     dismissNotificationById: dismissInlineNotificationById,
@@ -175,7 +176,26 @@ export function NotchApp() {
     enabled: settings.notchLiveActivitiesEnabled !== false,
     expanded,
     dndEnabled: settings.dndEnabled,
+    agentActivityEnabled: settings.notchShowAgentActivity !== false,
   });
+  const handleFocusAgent = useCallback((hwnd: number) => {
+    if (!hwnd) return;
+    void invoke("focus_ai_agent_window", { hwnd }).catch(() => {});
+  }, []);
+  const prevAgentStatusRef = useRef<string>("idle");
+  useEffect(() => {
+    const curStatus = activeAgent && activeAgent.active ? activeAgent.status : "idle";
+    const prevStatus = prevAgentStatusRef.current;
+    prevAgentStatusRef.current = curStatus;
+    if (
+      settingsRef.current.notchDisplayMode === "smart" &&
+      smartHiddenRef.current &&
+      curStatus !== prevStatus &&
+      (curStatus === "thinking" || curStatus === "working" || curStatus === "done")
+    ) {
+      setSmartHidden(false);
+    }
+  }, [activeAgent]);
   const [renderedLive, setRenderedLive] = useState<LiveActivityItem | null>(null);
   const activeLiveRef = useRef<LiveActivityItem | null>(null);
   activeLiveRef.current = activeLiveActivity;
@@ -266,7 +286,11 @@ export function NotchApp() {
   const hasActiveDownloads = downloads.active.length > 0;
   const hasRecentCompletedDownload = !hasActiveDownloads && downloads.recentCompleted.length > 0;
   const hasPrivacyDots = privacy.micActive || privacy.camActive;
+  const hasActiveAgentPill = Boolean(
+    activeAgent && activeAgent.active && activeAgent.status !== "idle"
+  );
   const extraIndicatorW =
+    (hasActiveAgentPill ? 28 : 0) +
     (hasPrivacyDots ? (privacy.micActive && privacy.camActive ? 26 : 14) : 0) +
     (hasActiveDownloads || hasRecentCompletedDownload ? 20 : 0) +
     (settings.dndEnabled ? 16 : 0);
@@ -280,7 +304,7 @@ export function NotchApp() {
       : showPomoLive
       ? Math.max(264, compactBaseW + 46)
       : compactBaseW;
-  const compactMaxW = showMusicLive ? 484 : 456;
+  const compactMaxW = (showMusicLive ? 484 : 456) + (hasActiveAgentPill ? 24 : 0);
   const compactDims = isMacNotch
     ? {
         w: Math.min(compactMaxW, baseCompactW + extraChipsW),
@@ -2288,6 +2312,8 @@ export function NotchApp() {
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onExpand={() => openExpanded()}
+        activeAgent={activeAgent}
+        onFocusAgent={handleFocusAgent}
         headerInner={compactHeaderInner}
         liveInlineContent={
           !expanded && renderedLive && !isFullscreen ? (
@@ -2296,6 +2322,7 @@ export function NotchApp() {
               activity={renderedLive}
               bannerRef={liveInlineRef}
               onDismiss={dismissLiveActivity}
+              onFocusAgent={handleFocusAgent}
               onMouseEnter={() => setLiveBannerHovered(true)}
               onMouseLeave={() => setLiveBannerHovered(false)}
               onVirtualDesktopChanged={updateLiveVirtualDesktop}

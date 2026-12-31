@@ -23,6 +23,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+use system::ai_agents::AiAgentsController;
 use system::audio::{spawn_audio_reactive_worker, AudioController, AudioReactiveSample, AudioState};
 use system::brightness::{BrightnessController, BrightnessState, BrightnessSyncBenchmark};
 use system::clipboard::ClipboardController;
@@ -31,6 +32,7 @@ use system::downloads::{DownloadsStateDto, DownloadsTracker};
 use system::lan_drop::LanDropServer;
 use system::logger::{init_logger, log_error, log_info};
 use system::lyrics::LyricsCache;
+use system::lyrics_translate::LyricsTranslateCache;
 use system::media_smtc::{MediaController, MediaState};
 use system::metrics::{MetricsController, SystemMetrics};
 use system::notifications::NotificationsController;
@@ -226,6 +228,7 @@ pub fn run() {
             let ephemeral_reaper = EphemeralWindowReaper::start(app.handle().clone());
             let spotlight_enabled = Arc::new(AtomicBool::new(cur_settings.spotlight_enabled));
             let lyrics_cache = Arc::new(LyricsCache::new());
+            let lyrics_translate_cache = Arc::new(LyricsTranslateCache::new());
             let lan_drop = LanDropServer::new();
             let updater = UpdateManager::new();
             let privacy_state = Arc::new(RwLock::new(PrivacyStateDto::default()));
@@ -241,6 +244,11 @@ pub fn run() {
             let connectivity = ConnectivityController::new(app.handle().clone());
             let usb_devices = UsbDevicesController::new(app.handle().clone());
             let virtual_desktops = VirtualDesktopController::new(app.handle().clone());
+            let ai_agents = AiAgentsController::new(
+                app.handle().clone(),
+                app_data_dir.clone(),
+                cur_settings.notch_enabled && cur_settings.notch_show_agent_activity,
+            );
             let weather = WeatherController::new(app.handle().clone(), app_data_dir.clone());
             let timer = TimerController::new(app.handle().clone());
             let notifications = NotificationsController::new(
@@ -374,6 +382,7 @@ pub fn run() {
                 &sys_status,
                 &dock,
                 &weather,
+                &ai_agents,
             );
 
             let dock_panel_open = Arc::new(Mutex::new((false, Instant::now())));
@@ -544,6 +553,7 @@ pub fn run() {
                 music_reactive_enabled: Arc::clone(&music_reactive_enabled),
                 spotlight_enabled: Arc::clone(&spotlight_enabled),
                 lyrics_cache: Arc::clone(&lyrics_cache),
+                lyrics_translate_cache: Arc::clone(&lyrics_translate_cache),
                 lan_drop: Arc::clone(&lan_drop),
                 privacy_state: Arc::clone(&privacy_state),
                 downloads_state: Arc::clone(&downloads_state),
@@ -553,6 +563,7 @@ pub fn run() {
                 updater: Arc::clone(&updater),
                 usb_devices: Arc::clone(&usb_devices),
                 virtual_desktops: Arc::clone(&virtual_desktops),
+                ai_agents: Arc::clone(&ai_agents),
                 ephemeral_reaper: Arc::clone(&ephemeral_reaper),
                 pending_lang_osd: Arc::clone(&pending_lang_osd),
             });
@@ -1006,6 +1017,7 @@ pub fn run() {
             let connectivity_menu = Arc::clone(&connectivity);
             let usb_menu = Arc::clone(&usb_devices);
             let vdesktop_menu = Arc::clone(&virtual_desktops);
+            let ai_agents_menu = Arc::clone(&ai_agents);
             let osd_active_menu = Arc::clone(&side_hud_osd_active);
             let ready_overlays_menu = Arc::clone(&ready_overlays);
             let reaper_menu = Arc::clone(&ephemeral_reaper);
@@ -1214,6 +1226,7 @@ pub fn run() {
                         connectivity_menu.shutdown();
                         usb_menu.shutdown();
                         vdesktop_menu.shutdown();
+                        ai_agents_menu.shutdown();
                         reaper_menu.shutdown();
                         win_key_menu.shutdown();
                         taskbar_menu.restore_now();
@@ -1347,6 +1360,7 @@ pub fn run() {
             commands::system_cmds::get_privacy_state,
             commands::system_cmds::get_downloads_state,
             commands::system_cmds::get_synced_lyrics,
+            commands::system_cmds::translate_lyrics,
             commands::dock_cmds::get_app_window_previews,
             commands::dock_cmds::focus_window_hwnd,
             commands::dock_cmds::close_window_hwnd,
@@ -1381,6 +1395,8 @@ pub fn run() {
             commands::live_cmds::select_media_session,
             commands::live_cmds::get_virtual_desktop_state,
             commands::live_cmds::switch_virtual_desktop,
+            commands::live_cmds::get_ai_agent_activity,
+            commands::live_cmds::focus_ai_agent_window,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -1401,6 +1417,7 @@ pub fn run() {
                 st.connectivity.shutdown();
                 st.usb_devices.shutdown();
                 st.virtual_desktops.shutdown();
+                st.ai_agents.shutdown();
                 st.ephemeral_reaper.shutdown();
                 st.win_key.shutdown();
                 st.taskbar.restore_now();

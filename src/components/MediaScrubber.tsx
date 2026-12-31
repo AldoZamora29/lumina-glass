@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useSliderLiquidDeform } from "./useSliderLiquidDeform";
+import "./slider-liquid.css";
 
 export interface MediaScrubberLabels {
   seekAria: string;
@@ -97,6 +99,62 @@ export function MediaScrubber({
   const progressPct =
     duration > 0 ? Math.max(0, Math.min(100, (effectivePos / duration) * 100)) : 0;
 
+  // Liquid elastic deformation ONLY on explicit user interactions (drag/click/wheel/key)
+  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
+    axis: "horizontal",
+    value: progressPct / 100,
+    disabled: !interactive || !hasSession || !canSeek || duration <= 0,
+    intensity: 0.9,
+  });
+
+  const lastDragPctRef = useRef<number | null>(null);
+  const effectivePosRef = useRef(effectivePos);
+  effectivePosRef.current = effectivePos;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const canSeekRef = useRef(canSeek);
+  canSeekRef.current = canSeek;
+  const hasSessionRef = useRef(hasSession);
+  hasSessionRef.current = hasSession;
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
+  const onSeekRef = useRef(onSeek);
+  onSeekRef.current = onSeek;
+  const pulseImpulseRef = useRef(pulseImpulse);
+  pulseImpulseRef.current = pulseImpulse;
+  const pulseEdgeRef = useRef(pulseEdge);
+  pulseEdgeRef.current = pulseEdge;
+
+  useEffect(() => {
+    const el = barRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (
+        !interactiveRef.current ||
+        !hasSessionRef.current ||
+        !canSeekRef.current ||
+        durationRef.current <= 0
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const dur = durationRef.current;
+      const cur = effectivePosRef.current;
+      const step = e.shiftKey ? 15 : 5;
+      const dir = e.deltaY < 0 ? 1 : -1;
+      const next = Math.max(0, Math.min(dur, cur + dir * step));
+      if (Math.abs(next - cur) < 0.01) {
+        pulseEdgeRef.current(dir);
+        return;
+      }
+      pulseImpulseRef.current((next - cur) / dur, "wheel");
+      onSeekRef.current(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
   const pctFromClientX = (clientX: number) => {
     const el = barRef.current;
     if (!el) return 0;
@@ -142,16 +200,38 @@ export function MediaScrubber({
           }
           if (e.key === "ArrowLeft") {
             e.preventDefault();
-            onSeek(Math.max(0, effectivePos - (e.shiftKey ? 15 : 5)));
+            const next = Math.max(0, effectivePos - (e.shiftKey ? 15 : 5));
+            if (next === effectivePos) {
+              pulseEdge(-1);
+            } else {
+              pulseImpulse((next - effectivePos) / duration, "key");
+              onSeek(next);
+            }
           } else if (e.key === "ArrowRight") {
             e.preventDefault();
-            onSeek(Math.min(duration, effectivePos + (e.shiftKey ? 15 : 5)));
+            const next = Math.min(duration, effectivePos + (e.shiftKey ? 15 : 5));
+            if (next === effectivePos) {
+              pulseEdge(1);
+            } else {
+              pulseImpulse((next - effectivePos) / duration, "key");
+              onSeek(next);
+            }
           } else if (e.key === "Home") {
             e.preventDefault();
-            onSeek(0);
+            if (effectivePos <= 0) {
+              pulseEdge(-1);
+            } else {
+              pulseImpulse(-effectivePos / duration, "key");
+              onSeek(0);
+            }
           } else if (e.key === "End") {
             e.preventDefault();
-            onSeek(duration);
+            if (effectivePos >= duration) {
+              pulseEdge(1);
+            } else {
+              pulseImpulse((duration - effectivePos) / duration, "key");
+              onSeek(duration);
+            }
           }
         }}
         title={
@@ -174,10 +254,17 @@ export function MediaScrubber({
           e.currentTarget.setPointerCapture(e.pointerId);
           activePointerIdRef.current = e.pointerId;
           const pct = pctFromClientX(e.clientX);
+          const prevPct = duration > 0 ? Math.max(0, Math.min(1, effectivePos / duration)) : 0;
+          lastDragPctRef.current = pct;
           draggingRef.current = true;
           setDragPct(pct);
           onScrubbingChange?.(true);
           onScrubPreview?.(pct * duration);
+          if (Math.abs(pct - prevPct) > 0.002) {
+            pulseImpulse(pct - prevPct, "click");
+          }
+          if (pct <= 0) pulseEdge(-1);
+          else if (pct >= 1) pulseEdge(1);
         }}
         onPointerMove={(e) => {
           if (!draggingRef.current) return;
@@ -186,8 +273,15 @@ export function MediaScrubber({
           }
           e.stopPropagation();
           const pct = pctFromClientX(e.clientX);
+          const prevPct = lastDragPctRef.current ?? pct;
+          lastDragPctRef.current = pct;
           setDragPct(pct);
           onScrubPreview?.(pct * duration);
+          if (Math.abs(pct - prevPct) > 0.001) {
+            pulseImpulse(pct - prevPct, "drag");
+          }
+          if (pct <= 0 && prevPct > 0) pulseEdge(-1);
+          else if (pct >= 1 && prevPct < 1) pulseEdge(1);
         }}
         onPointerUp={(e) => {
           if (!draggingRef.current) return;
@@ -200,6 +294,7 @@ export function MediaScrubber({
           }
           const pct = pctFromClientX(e.clientX);
           activePointerIdRef.current = null;
+          lastDragPctRef.current = null;
           draggingRef.current = false;
           onScrubPreview?.(null);
           setDragPct(null);
@@ -215,6 +310,7 @@ export function MediaScrubber({
             e.currentTarget.releasePointerCapture(e.pointerId);
           }
           activePointerIdRef.current = null;
+          lastDragPctRef.current = null;
           draggingRef.current = false;
           onScrubPreview?.(null);
           setDragPct(null);
@@ -235,6 +331,8 @@ export function MediaScrubber({
         }}
       >
         <div
+          ref={trackDeformRef}
+          className="slider-liquid-track"
           style={{
             position: "relative",
             width: "100%",
@@ -245,7 +343,11 @@ export function MediaScrubber({
           }}
         >
           <div
+            ref={fillRef}
+            className="slider-liquid-fill slider-liquid-fill-h"
             style={{
+              position: "relative",
+              overflow: "hidden",
               width: `${progressPct}%`,
               height: "100%",
               borderRadius: 999,
@@ -265,7 +367,9 @@ export function MediaScrubber({
                   ? "none"
                   : "width 140ms linear, background 150ms ease, box-shadow 180ms ease",
             }}
-          />
+          >
+            <span className="slider-liquid-bulge" aria-hidden="true" />
+          </div>
           {hasSession && canSeek && duration > 0 && (
             <div
               style={{
