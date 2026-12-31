@@ -1,5 +1,6 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
+import "../../components/slider-liquid.css";
 
 export function SectionHeader({
   title,
@@ -58,6 +59,8 @@ export function SettingSlider({
   const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
   const valueRef = useRef(value);
   valueRef.current = value;
   const onChangeRef = useRef(onChange);
@@ -65,12 +68,14 @@ export function SettingSlider({
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
 
-  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
-    axis: "horizontal",
-    value: pct,
-    disabled,
-    intensity: 0.75,
-  });
+  const { fillRef, trackDeformRef, thumbRef, pulseImpulse, pulseEdge } =
+    useSliderLiquidDeform({
+      axis: "horizontal",
+      value: pct / 100,
+      isDragging,
+      disabled,
+      intensity: 0.75,
+    });
   const pulseImpulseRef = useRef(pulseImpulse);
   pulseImpulseRef.current = pulseImpulse;
   const pulseEdgeRef = useRef(pulseEdge);
@@ -120,40 +125,62 @@ export function SettingSlider({
           {suffix}
         </span>
       </div>
-      <div ref={wrapRef} className="glass-range-liquid-wrap">
-        <div ref={trackDeformRef} className="glass-range-liquid-track">
-          <div
-            ref={fillRef}
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              left: 0,
-              top: "50%",
-              transform: "translateY(-50%)",
-              height: 6,
-              width: `${pct}%`,
-              borderRadius: 999,
-              pointerEvents: "none",
-              opacity: 0,
-            }}
-          />
+      <div
+        ref={wrapRef}
+        className="glass-range-liquid-wrap"
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+      >
+        <div ref={trackDeformRef} className="glass-range-liquid-track slider-liquid-track">
+          <div className="glass-range-track-bg" aria-hidden="true">
+            <div
+              ref={fillRef}
+              className="slider-liquid-fill slider-liquid-fill-h"
+              style={{
+                borderRadius: 999,
+                background: "linear-gradient(90deg, rgba(255, 255, 255, 0.88) 0%, var(--accent) 100%)",
+              }}
+            >
+              <span className="slider-liquid-meniscus" aria-hidden="true" />
+            </div>
+          </div>
+          <div ref={thumbRef} className="slider-liquid-thumb-track-h" aria-hidden="true">
+            <div
+              className="slider-liquid-thumb-dot"
+              style={
+                {
+                  width: 14,
+                  height: 14,
+                  boxShadow: "0 1px 4px rgba(0, 0, 0, 0.45)",
+                  "--thumb-scale": isDragging ? 1.08 : isHovered ? 1.15 : 1,
+                  transition: "transform 120ms ease",
+                } as CSSProperties
+              }
+            />
+          </div>
           <input
             type="range"
-            className="glass-range"
+            className="glass-range glass-range-overlay"
             min={min}
             max={max}
             step={step}
             value={value}
             disabled={disabled}
-            style={{ "--range-pct": `${pct}%`, position: "relative", zIndex: 1 } as CSSProperties}
             onPointerDown={() => {
               draggingRef.current = true;
+              setIsDragging(true);
             }}
             onPointerUp={() => {
               draggingRef.current = false;
+              setIsDragging(false);
             }}
             onPointerCancel={() => {
               draggingRef.current = false;
+              setIsDragging(false);
+            }}
+            onBlur={() => {
+              draggingRef.current = false;
+              setIsDragging(false);
             }}
             onKeyDown={(e) => {
               if (e.key === "ArrowLeft" || e.key === "ArrowDown" || e.key === "Home") {

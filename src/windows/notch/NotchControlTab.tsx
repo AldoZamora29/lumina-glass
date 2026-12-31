@@ -24,12 +24,13 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { AnimatedSunIcon, AnimatedVolumeIcon } from "../../components/AnimatedSliderIcons";
 import { AudioDevicesSubmenu } from "../../components/AudioDevicesSubmenu";
 import { MediaScrubber } from "../../components/MediaScrubber";
 import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
+import "../../components/slider-liquid.css";
 import {
   ConnectivitySubmenu,
   invokeWithTimeout,
@@ -92,15 +93,13 @@ function HorizontalGlassSlider({
   const draggingRef = useRef(false);
   const [isDragging, setIsDragging] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
-  const [isPulsing, setIsPulsing] = useState(false);
-  const prevValRef = useRef<number | null>(null);
-  const pulseTimerRef = useRef<number | null>(null);
 
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
   const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
     axis: "horizontal",
-    value: fillPct,
+    value: fillPct / 100,
+    isDragging,
     disabled,
   });
 
@@ -122,33 +121,6 @@ function HorizontalGlassSlider({
   };
   const emitChangeRef = useRef(emitChange);
   emitChangeRef.current = emitChange;
-
-  useEffect(() => {
-    if (prevValRef.current === null) {
-      prevValRef.current = clamped;
-      return;
-    }
-    if (prevValRef.current === clamped) return;
-    prevValRef.current = clamped;
-    if (isDragging) return;
-    setIsPulsing(true);
-    if (pulseTimerRef.current !== null) {
-      window.clearTimeout(pulseTimerRef.current);
-    }
-    pulseTimerRef.current = window.setTimeout(() => {
-      pulseTimerRef.current = null;
-      setIsPulsing(false);
-    }, 340);
-  }, [clamped, isDragging]);
-
-  useEffect(() => {
-    return () => {
-      if (pulseTimerRef.current !== null) {
-        window.clearTimeout(pulseTimerRef.current);
-        pulseTimerRef.current = null;
-      }
-    };
-  }, []);
   const iconOnWhite = fillPct >= 14;
   const textOnWhite = fillPct >= 82;
   const renderedIcon =
@@ -196,7 +168,14 @@ function HorizontalGlassSlider({
   return (
     <div
       ref={trackDeformRef}
-      style={{ position: "relative", borderRadius: 14, width: "100%", height: 44 }}
+      className="slider-liquid-track"
+      style={{
+        position: "relative",
+        borderRadius: 14,
+        width: "100%",
+        height: 44,
+        "--slider-drag-scale": isDragging ? 1.015 : 1,
+      } as CSSProperties}
     >
     <div
       ref={trackRef}
@@ -272,8 +251,7 @@ function HorizontalGlassSlider({
         overflow: "hidden",
         cursor: disabled ? "not-allowed" : isDragging ? "grabbing" : "pointer",
         opacity: disabled ? 0.45 : 1,
-        transform: isDragging ? "scale(1.015)" : "scale(1)",
-        transition: "transform 130ms cubic-bezier(0.22, 1, 0.36, 1), border-color 130ms ease",
+        transition: "border-color 130ms ease",
         touchAction: "none",
         display: "flex",
         alignItems: "center",
@@ -281,21 +259,27 @@ function HorizontalGlassSlider({
         padding: "0 11px 0 6px",
       }}
     >
-      {/* Crisp white left-to-right liquid pill fill */}
+      {/* Crisp white left-to-right GPU liquid pill fill */}
       <div
-        ref={fillRef}
-        className={`slider-fill-liquid slider-fill-horizontal${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
         style={{
           position: "absolute",
-          top: 0,
-          left: 0,
-          bottom: 0,
-          width: `${fillPct}%`,
-          borderRadius: fillPct > 94 ? 13 : "13px 4px 4px 13px",
-          zIndex: 1,
+          inset: 0,
+          overflow: "hidden",
+          borderRadius: 13,
           pointerEvents: "none",
+          zIndex: 1,
         }}
-      />
+      >
+        <div
+          ref={fillRef}
+          className="slider-fill-liquid slider-fill-horizontal slider-liquid-fill slider-liquid-fill-h"
+          style={{
+            borderRadius: fillPct > 94 ? 13 : "13px 4px 4px 13px",
+          }}
+        >
+          <span className="slider-liquid-meniscus" aria-hidden="true" />
+        </div>
+      </div>
 
       <div
         style={{

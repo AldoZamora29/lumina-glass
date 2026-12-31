@@ -3,6 +3,9 @@ import {
   LYRIC_SYNC_LRU_CAP,
   LYRIC_SYNC_STORAGE_KEY,
   computeAppleLyricsLineState,
+  computeEffectiveLineProgress,
+  computeLyricsScrollTarget,
+  computeTranslationWordProgresses,
   computeWordGradientStops,
   computeWordProgresses,
   groupLyricWords,
@@ -248,5 +251,83 @@ describe("sync offset LRU persistence", () => {
     // Saving 0 deletes entry
     saveLyricSyncOffset("track-45", 0);
     expect(loadLyricSyncOffset("track-45")).toBe(0);
+  });
+});
+
+describe("computeLyricsScrollTarget", () => {
+  it("anchors higher when translations are visible than when hidden", () => {
+    const noTrans = computeLyricsScrollTarget(120, 200, 600, false);
+    const withTrans = computeLyricsScrollTarget(120, 200, 600, true);
+    expect(noTrans).toBeCloseTo(120 - 200 * 0.23, 3);
+    expect(withTrans).toBeCloseTo(120 - 200 * 0.19, 3);
+    expect(withTrans).toBeGreaterThan(noTrans);
+  });
+
+  it("clamps at 0 and maxScroll", () => {
+    expect(computeLyricsScrollTarget(10, 200, 600, false)).toBe(0);
+    expect(computeLyricsScrollTarget(580, 200, 600, true)).toBe(400);
+    expect(computeLyricsScrollTarget(50, 300, 200, false)).toBe(0);
+  });
+});
+
+describe("computeEffectiveLineProgress", () => {
+  it("uses YRC word timings and last word durationSec when available", () => {
+    const line = {
+      timeSec: 10,
+      text: "Bright lights",
+      words: [
+        { timeSec: 10.0, durationSec: 1.0, text: "Bright" },
+        { timeSec: 11.0, durationSec: 1.0, text: "lights" },
+      ],
+    };
+    expect(computeEffectiveLineProgress(line, 9.5, 0.4)).toBe(0);
+    expect(computeEffectiveLineProgress(line, 11.0, 0.2)).toBeCloseTo(0.5, 3);
+    expect(computeEffectiveLineProgress(line, 12.5, 0.8)).toBe(1);
+  });
+
+  it("defaults last word durationSec to 0.45s and handles degenerate span safely", () => {
+    const line = {
+      timeSec: 5,
+      text: "Go",
+      words: [{ timeSec: 5.0, text: "Go" }],
+    };
+    expect(computeEffectiveLineProgress(line, 5.225, 0.1)).toBeCloseTo(0.5, 3);
+
+    const degenerate = {
+      timeSec: 5,
+      text: "Bad",
+      words: [
+        { timeSec: 5.0, text: "Bad" },
+        { timeSec: 4.5, durationSec: 0.1, text: "span" },
+      ],
+    };
+    expect(computeEffectiveLineProgress(degenerate, 5.2, 0.65)).toBeCloseTo(0.65, 3);
+  });
+
+  it("falls back to clamped lineProgress when no word timings exist", () => {
+    const line = { timeSec: 10, text: "Plain synced line" };
+    expect(computeEffectiveLineProgress(line, 12, 0.42)).toBeCloseTo(0.42, 3);
+    expect(computeEffectiveLineProgress(line, 12, -0.5)).toBe(0);
+    expect(computeEffectiveLineProgress(line, 12, 1.5)).toBe(1);
+  });
+});
+
+describe("computeTranslationWordProgresses", () => {
+  it("handles empty text safely", () => {
+    expect(computeTranslationWordProgresses("", 0.5)).toEqual([]);
+    expect(computeTranslationWordProgresses("   ", 0.5)).toEqual([]);
+  });
+
+  it("progresses translated words from 0% to mid-line to 100%", () => {
+    const text = "Hola mundo brillante";
+    expect(computeTranslationWordProgresses(text, 0)).toEqual([0, 0, 0]);
+
+    const mid = computeTranslationWordProgresses(text, 0.45);
+    expect(mid).toHaveLength(3);
+    expect(mid[0]).toBe(1);
+    expect(mid[1]).toBeGreaterThan(0);
+    expect(mid[2]).toBeLessThan(mid[1]);
+
+    expect(computeTranslationWordProgresses(text, 1)).toEqual([1, 1, 1]);
   });
 });

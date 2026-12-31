@@ -1,30 +1,87 @@
-/* GPU-only elastic liquid deformation helpers for Lumina Glass sliders */
+/* GPU-only native-Hz spring fill & elastic liquid deformation for Lumina Glass sliders */
 
 .slider-liquid-track {
   transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
-    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1));
+    scale(
+      calc(var(--slider-track-sx, 1) * var(--slider-drag-scale, 1)),
+      calc(var(--slider-track-sy, 1) * var(--slider-drag-scale, 1))
+    );
   transform-origin: center center;
   will-change: transform;
 }
 
 .slider-liquid-fill {
-  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
-    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1));
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   will-change: transform;
 }
 
 .slider-liquid-fill-h {
   transform-origin: left center;
-  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
-    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1))
-    skewX(var(--slider-skew, 0deg));
+  transform: translate3d(calc((var(--slider-fill, 0) - 1) * 100%), 0, 0);
 }
 
 .slider-liquid-fill-v {
   transform-origin: bottom center;
-  transform: translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0)
-    scale(var(--slider-stretch-x, 1), var(--slider-stretch-y, 1))
-    skewY(var(--slider-skew, 0deg));
+  transform: translate3d(0, calc((1 - var(--slider-fill, 0)) * 100%), 0);
+}
+
+.slider-liquid-meniscus {
+  position: absolute;
+  pointer-events: none;
+  opacity: calc(0.28 + var(--slider-meniscus-glow, 0) * 0.72);
+  will-change: transform, opacity;
+}
+
+.slider-liquid-fill-h > .slider-liquid-meniscus {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  transform-origin: right center;
+  transform: scaleX(var(--slider-meniscus-scale, 1));
+  background: linear-gradient(
+    270deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.42) 48%,
+    transparent 100%
+  );
+}
+
+.slider-liquid-fill-v > .slider-liquid-meniscus {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+  transform-origin: top center;
+  transform: scaleY(var(--slider-meniscus-scale, 1));
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(255, 255, 255, 0.42) 48%,
+    transparent 100%
+  );
+}
+
+.slider-liquid-thumb-track-h {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translate3d(calc(var(--slider-fill, 0) * 100%), 0, 0);
+  will-change: transform;
+}
+
+.slider-liquid-thumb-dot {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.48);
+  transform: translate(-50%, -50%) scale(var(--thumb-scale, 1));
+  pointer-events: none;
+  will-change: transform;
 }
 
 .slider-liquid-bulge {
@@ -32,14 +89,14 @@
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
-  opacity: calc(var(--slider-glow, 0) * 0.85);
+  opacity: calc(var(--slider-glow, 0) * 0.72);
   background: radial-gradient(
     ellipse at center,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(255, 255, 255, 0.25) 45%,
+    rgba(255, 255, 255, 0.85) 0%,
+    rgba(255, 255, 255, 0.2) 45%,
     transparent 78%
   );
-  transform: scale(calc(1 + var(--slider-bulge, 0) * 0.85));
+  transform: scale(calc(1 + var(--slider-bulge, 0) * 0.65));
   will-change: transform, opacity;
 }
 
@@ -49,8 +106,8 @@
   max-width: 100%;
   background: linear-gradient(
     270deg,
-    rgba(255, 255, 255, 0.95) 0%,
-    rgba(255, 255, 255, 0.36) 45%,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0.3) 45%,
     transparent 100%
   );
 }
@@ -61,21 +118,28 @@
   max-height: 100%;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.95) 0%,
-    rgba(255, 255, 255, 0.36) 45%,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0.3) 45%,
     transparent 100%
   );
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .slider-liquid-track,
-  .slider-liquid-fill,
-  .slider-liquid-fill-h,
-  .slider-liquid-fill-v {
+  /* Keep --slider-fill positioning intact on fill and thumb elements */
+  .slider-liquid-track {
     transform: none !important;
     will-change: auto;
   }
 
+  .slider-liquid-fill,
+  .slider-liquid-fill-h,
+  .slider-liquid-fill-v,
+  .slider-liquid-thumb-track-h,
+  .slider-liquid-thumb-dot {
+    will-change: auto;
+  }
+
+  .slider-liquid-meniscus,
   .slider-liquid-bulge {
     opacity: 0 !important;
     transform: none !important;

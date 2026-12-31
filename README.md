@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.6.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.0-x64-setup.exe)
+[![Descargar v2.6.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.1-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,24 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.6.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.6.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.1-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.6.1
+
+- **Live Activity de agentes IA más precisa y sin superposición:**
+  - Se excluye el tráfico IPC de Chromium/Electron (`OtherTransferCount`), se rastrean deltas por subproceso *worker* real y se exigen **2 sondeos heurísticos consecutivos** para eliminar falsos positivos cuando Antigravity/Cursor/navegadores están en reposo.
+  - Se añade guardia contra nombres de archivo (`thinking.ts`, `working.rs`, rutas) y detalle limpio (sin `"20 subprocess active"`).
+  - La píldora compacta `.notch-agent-pill` ahora se mueve dentro de `headerInnerRef` para desvanecerse junto con la cabecera cuando aparece una Live Activity inline (modo compacto de solo orbe mientras suena música).
+- **Letras en el tercio superior y traducción sincronizada:**
+  - Re-anclaje vertical de la línea activa al ~19–23% superior (estilo Apple Music) eliminando el desplazamiento por `padding-top`, con máscara superior ajustada y `ResizeObserver`.
+  - La traducción ahora comparte las mismas clases de profundidad, desenfoque y escala, y anima cada palabra con progreso sincronizado a los Hz nativos del monitor en el mismo `requestAnimationFrame`.
+- **Sliders líquidos 100% GPU y auditoría de micro-animaciones:**
+  - Relleno, menisco luminoso y thumb reescritos para moverse exclusivamente con `translate3d` a los Hz del monitor (`stepLiquidFillSpring`, sin `width`/`height` ni `skewX`/`skewY`, con `0` re-renders por frame y `prefers-reduced-motion` que preserva el valor real).
+  - Corregidos los bugs de normalización en `HorizontalGlassSlider` y `SettingSlider`, eliminadas transiciones en conflicto de `global.css` y deduplicadas/limpiadas las reglas de `micro-animations.css` y `onboarding.css` (`animation-fill-mode: backwards`).
 
 ---
 

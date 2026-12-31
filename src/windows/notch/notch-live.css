@@ -595,6 +595,13 @@
   transform: scale(0.93);
 }
 
+.notch-agent-pill.orb-only {
+  width: 22px;
+  min-width: 22px;
+  padding: 0;
+  justify-content: center;
+}
+
 .notch-agent-pill.status-done {
   border-color: rgba(52, 211, 153, 0.55);
   background: rgba(16, 185, 129, 0.24);
@@ -647,11 +654,11 @@
 @keyframes agent-orb-breathe {
   0%, 100% {
     transform: scale(0.88);
-    filter: brightness(0.95);
+    opacity: 0.78;
   }
   50% {
     transform: scale(1.08);
-    filter: brightness(1.18);
+    opacity: 1;
   }
 }
 

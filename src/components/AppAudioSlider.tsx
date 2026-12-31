@@ -43,6 +43,7 @@ export function AppAudioSlider({
   const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
     axis: "horizontal",
     value: effectivePct / 100,
+    isDragging,
     intensity: 0.9,
   });
 
@@ -123,12 +124,9 @@ export function AppAudioSlider({
       <div ref={setTrackRef} className="cc-app-slider-wrap slider-liquid-track">
         <div
           ref={fillRef}
-          className={`cc-app-slider-fill slider-liquid-fill slider-liquid-fill-h${
-            isDragging ? " is-dragging" : ""
-          }`}
-          style={{ width: `${effectivePct}%` }}
+          className="cc-app-slider-fill slider-liquid-fill slider-liquid-fill-h"
         >
-          <span className="slider-liquid-bulge" aria-hidden="true" />
+          <span className="slider-liquid-meniscus" aria-hidden="true" />
         </div>
         <input
           type="range"

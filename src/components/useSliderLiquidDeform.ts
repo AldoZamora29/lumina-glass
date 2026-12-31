@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 
 export type SliderDeformAxis = "horizontal" | "vertical";
 export type SliderImpulseSource = "drag" | "click" | "wheel" | "key" | "external";
+export type SliderFillFollowMode = "drag" | "spring" | "direct";
 
 export interface UseSliderLiquidDeformOptions {
   axis: SliderDeformAxis;
-  value: number;
+  value: number; // normalized 0..1 (clamped cleanly if out of range)
+  isDragging?: boolean;
+  directFollow?: boolean; // true during passive media playback: snap cleanly without spring bounce
   disabled?: boolean;
   intensity?: number;
 }
@@ -13,14 +16,24 @@ export interface UseSliderLiquidDeformOptions {
 export interface UseSliderLiquidDeformResult {
   fillRef: RefObject<HTMLDivElement | null>;
   trackDeformRef: RefObject<HTMLDivElement | null>;
+  thumbRef: RefObject<HTMLDivElement | null>;
   pulseImpulse: (deltaNormalized: number, source: SliderImpulseSource) => void;
   pulseEdge: (direction: -1 | 1) => void;
 }
 
 export const LIQUID_SPRING_K = 290;
 export const LIQUID_SPRING_C = 17.5;
+export const LIQUID_FILL_DRAG_OMEGA = 46;
+export const LIQUID_FILL_SPRING_K = 310;
+export const LIQUID_FILL_SPRING_C = 29;
 export const LIQUID_MAX_SUBSTEP_SEC = 0.004;
 const LIQUID_MAX_FRAME_DT_SEC = 0.05;
+
+export interface LiquidFillSpringResult {
+  value: number;
+  velocity: number;
+  settled: boolean;
+}
 
 export interface LiquidSpringState {
   stretch: number;
@@ -54,6 +67,72 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function normalizeUnit(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return clamp(v, 0, 1);
+}
+
+/**
+ * Advances the normalized slider fill (0..1) using sub-stepped spring physics
+ * (dt <= 4ms) so 60/120/144/165/240Hz displays feel identical.
+ * Pure helper exported for deterministic unit testing.
+ */
+export function stepLiquidFillSpring(
+  current: number,
+  velocity: number,
+  target: number,
+  dtSec: number,
+  mode: SliderFillFollowMode
+): LiquidFillSpringResult {
+  const safeTarget = normalizeUnit(target);
+  const safeCurrent = Number.isFinite(current) ? current : safeTarget;
+  const safeVelocity = Number.isFinite(velocity) ? velocity : 0;
+
+  if (mode === "direct") {
+    return { value: safeTarget, velocity: 0, settled: true };
+  }
+
+  const totalDt = clamp(Number.isFinite(dtSec) ? dtSec : 0, 0, LIQUID_MAX_FRAME_DT_SEC);
+  if (totalDt === 0) {
+    const settled =
+      Math.abs(safeTarget - safeCurrent) < 0.00025 && Math.abs(safeVelocity) < 0.002;
+    return settled
+      ? { value: safeTarget, velocity: 0, settled: true }
+      : { value: safeCurrent, velocity: safeVelocity, settled: false };
+  }
+
+  const k =
+    mode === "drag"
+      ? LIQUID_FILL_DRAG_OMEGA * LIQUID_FILL_DRAG_OMEGA
+      : LIQUID_FILL_SPRING_K;
+  const c = mode === "drag" ? 2 * LIQUID_FILL_DRAG_OMEGA : LIQUID_FILL_SPRING_C;
+
+  const steps = Math.max(1, Math.ceil(totalDt / LIQUID_MAX_SUBSTEP_SEC));
+  const h = totalDt / steps;
+
+  let x = safeCurrent;
+  let v = safeVelocity;
+
+  for (let i = 0; i < steps; i++) {
+    const acc = k * (safeTarget - x) - c * v;
+    v += acc * h;
+    x += v * h;
+  }
+
+  const settled =
+    Math.abs(safeTarget - x) < 0.00025 && Math.abs(v) < 0.002;
+
+  if (settled) {
+    return { value: safeTarget, velocity: 0, settled: true };
+  }
+
+  return {
+    value: x,
+    velocity: v,
+    settled: false,
+  };
+}
+
 const SOURCE_GAIN: Record<SliderImpulseSource, number> = {
   drag: 0.9,
   click: 1.35,
@@ -83,10 +162,9 @@ export function applyLiquidImpulse(
   const mag = Math.abs(clampedDelta);
   const sign = clampedDelta >= 0 ? 1 : -1;
 
-  // Elastic axial elongation along motion direction, slight volume-preserving bulge
+  // Volume-preserving axial stretch + subtle crest bulge (zero diagonal skew)
   const stretchImpulse = mag * 1.45 * gain * safeIntensity * sign;
   const bulgeImpulse = mag * 1.2 * gain * safeIntensity;
-  const skewImpulse = clampedDelta * 26 * gain * safeIntensity;
   const glowBump = clamp(mag * 1.9 * gain * safeIntensity, 0.14, 1);
 
   return {
@@ -96,8 +174,8 @@ export function applyLiquidImpulse(
     bulgeVel: clamp(state.bulgeVel + bulgeImpulse * 1.35, -4.5, 4.5),
     edge: state.edge,
     edgeVel: state.edgeVel,
-    skew: clamp(state.skew + skewImpulse * 0.04, -3.5, 3.5),
-    skewVel: clamp(state.skewVel + skewImpulse * 0.85, -36, 36),
+    skew: 0,
+    skewVel: 0,
     glow: clamp(Math.max(state.glow, glowBump), 0, 1),
     glowVel: Math.max(state.glowVel, glowBump * 0.6),
   };
@@ -123,8 +201,8 @@ export function applyLiquidEdgeBump(
     bulgeVel: clamp(state.bulgeVel + 1.25 * safeIntensity, -4.5, 4.5),
     edge: clamp(state.edge + dir * 2.2 * safeIntensity, -8, 8),
     edgeVel: clamp(state.edgeVel + dir * 72 * safeIntensity, -180, 180),
-    skew: state.skew,
-    skewVel: state.skewVel,
+    skew: 0,
+    skewVel: 0,
     glow: clamp(Math.max(state.glow, 0.85 * safeIntensity), 0, 1),
     glowVel: state.glowVel,
   };
@@ -162,24 +240,11 @@ export function stepLiquidSpring(
       Math.abs(state.bulgeVel) < 0.004 &&
       Math.abs(state.edge) < 0.04 &&
       Math.abs(state.edgeVel) < 0.25 &&
-      Math.abs(state.skew) < 0.02 &&
-      Math.abs(state.skewVel) < 0.12 &&
       state.glow < 0.005;
     return { state, settled: isSettled };
   }
 
-  let {
-    stretch,
-    stretchVel,
-    bulge,
-    bulgeVel,
-    edge,
-    edgeVel,
-    skew,
-    skewVel,
-    glow,
-    glowVel,
-  } = state;
+  let { stretch, stretchVel, bulge, bulgeVel, edge, edgeVel, glow, glowVel } = state;
 
   const steps = Math.max(1, Math.ceil(totalDt / LIQUID_MAX_SUBSTEP_SEC));
   const h = totalDt / steps;
@@ -188,7 +253,6 @@ export function stepLiquidSpring(
     [stretch, stretchVel] = stepOscillator(stretch, stretchVel, h, k, c);
     [bulge, bulgeVel] = stepOscillator(bulge, bulgeVel, h, k * 0.92, c * 0.96);
     [edge, edgeVel] = stepOscillator(edge, edgeVel, h, k * 1.15, c * 1.05);
-    [skew, skewVel] = stepOscillator(skew, skewVel, h, k * 1.02, c * 1.02);
     // Exponential glow decay keeps specular sheen smooth and non-negative
     glow = Math.max(0, glow * Math.exp(-h * 7.2) + glowVel * h * 0.05);
     glowVel *= Math.exp(-h * 14);
@@ -203,8 +267,6 @@ export function stepLiquidSpring(
     Math.abs(bulgeVel) < 0.004 &&
     Math.abs(edge) < 0.04 &&
     Math.abs(edgeVel) < 0.25 &&
-    Math.abs(skew) < 0.02 &&
-    Math.abs(skewVel) < 0.12 &&
     glow < 0.005;
 
   if (settled) {
@@ -219,8 +281,8 @@ export function stepLiquidSpring(
       bulgeVel,
       edge,
       edgeVel,
-      skew,
-      skewVel,
+      skew: 0,
+      skewVel: 0,
       glow,
       glowVel,
     },
@@ -228,76 +290,130 @@ export function stepLiquidSpring(
   };
 }
 
-function applyRestVars(
+function applyFillVar(
   fillEl: HTMLDivElement | null,
-  trackEl: HTMLDivElement | null
+  trackEl: HTMLDivElement | null,
+  thumbEl: HTMLDivElement | null,
+  fillValue: number
 ): void {
+  const formatted = clamp(Number.isFinite(fillValue) ? fillValue : 0, 0, 1).toFixed(4);
   if (fillEl) {
-    fillEl.style.setProperty("--slider-stretch-x", "1");
-    fillEl.style.setProperty("--slider-stretch-y", "1");
-    fillEl.style.setProperty("--slider-skew", "0deg");
-    fillEl.style.setProperty("--slider-edge-x", "0px");
-    fillEl.style.setProperty("--slider-edge-y", "0px");
-    fillEl.style.setProperty("--slider-glow", "0");
-    fillEl.style.setProperty("--slider-bulge", "0");
+    fillEl.style.setProperty("--slider-fill", formatted);
   }
   if (trackEl) {
-    trackEl.style.setProperty("--slider-stretch-x", "1");
-    trackEl.style.setProperty("--slider-stretch-y", "1");
+    trackEl.style.setProperty("--slider-fill", formatted);
+  }
+  if (thumbEl) {
+    thumbEl.style.setProperty("--slider-fill", formatted);
+  }
+}
+
+function applyRestDeformVars(
+  fillEl: HTMLDivElement | null,
+  trackEl: HTMLDivElement | null,
+  thumbEl: HTMLDivElement | null
+): void {
+  if (fillEl) {
+    fillEl.style.setProperty("--slider-track-sx", "1");
+    fillEl.style.setProperty("--slider-track-sy", "1");
+    fillEl.style.setProperty("--slider-edge-x", "0px");
+    fillEl.style.setProperty("--slider-edge-y", "0px");
+    fillEl.style.setProperty("--slider-meniscus-scale", "1");
+    fillEl.style.setProperty("--slider-meniscus-glow", "0");
+    fillEl.style.setProperty("--slider-bulge", "0");
+    fillEl.style.setProperty("--slider-glow", "0");
+  }
+  if (trackEl) {
+    trackEl.style.setProperty("--slider-track-sx", "1");
+    trackEl.style.setProperty("--slider-track-sy", "1");
     trackEl.style.setProperty("--slider-edge-x", "0px");
     trackEl.style.setProperty("--slider-edge-y", "0px");
     trackEl.style.setProperty("--slider-glow", "0");
+  }
+  if (thumbEl) {
+    thumbEl.style.setProperty("--slider-meniscus-scale", "1");
+    thumbEl.style.setProperty("--slider-meniscus-glow", "0");
+    thumbEl.style.setProperty("--slider-glow", "0");
   }
 }
 
 function applyStateVars(
   fillEl: HTMLDivElement | null,
   trackEl: HTMLDivElement | null,
+  thumbEl: HTMLDivElement | null,
+  fillValue: number,
+  fillVel: number,
   state: LiquidSpringState,
   axis: SliderDeformAxis
 ): void {
-  const isHorizontal = axis === "horizontal";
-  const primaryScale = clamp(1 + state.stretch, 0.88, 1.14);
-  const crossScale = clamp(1 - state.stretch * 0.34 + state.bulge * 0.24, 0.9, 1.12);
+  applyFillVar(fillEl, trackEl, thumbEl, fillValue);
 
-  const sx = isHorizontal ? primaryScale : crossScale;
-  const sy = isHorizontal ? crossScale : primaryScale;
+  const isHorizontal = axis === "horizontal";
   const edgeX = isHorizontal ? state.edge : 0;
   const edgeY = isHorizontal ? 0 : -state.edge;
 
+  const speedNorm = clamp(Math.abs(fillVel) * 0.32, 0, 1);
+  const meniscusGlow = clamp(Math.max(state.glow, speedNorm), 0, 1);
+  const meniscusScale = clamp(1 + meniscusGlow * 0.85 + Math.abs(state.bulge) * 1.4, 1, 2.2);
+
+  // Subtle volume-preserving track stretch clamped to +/- 3.2% max
+  const rawAxisStretch = clamp(
+    state.stretch * 0.35 + speedNorm * 0.018 + Math.abs(state.edge) * 0.004,
+    -0.032,
+    0.032
+  );
+  const rawCrossStretch = clamp(
+    -rawAxisStretch * 0.65 + state.bulge * 0.08,
+    -0.025,
+    0.025
+  );
+
+  const trackSx = isHorizontal ? 1 + rawAxisStretch : 1 + rawCrossStretch;
+  const trackSy = isHorizontal ? 1 + rawCrossStretch : 1 + rawAxisStretch;
+
   if (fillEl) {
-    fillEl.style.setProperty("--slider-stretch-x", sx.toFixed(4));
-    fillEl.style.setProperty("--slider-stretch-y", sy.toFixed(4));
-    fillEl.style.setProperty("--slider-skew", `${state.skew.toFixed(3)}deg`);
+    fillEl.style.setProperty("--slider-track-sx", trackSx.toFixed(4));
+    fillEl.style.setProperty("--slider-track-sy", trackSy.toFixed(4));
     fillEl.style.setProperty("--slider-edge-x", `${edgeX.toFixed(2)}px`);
     fillEl.style.setProperty("--slider-edge-y", `${edgeY.toFixed(2)}px`);
-    fillEl.style.setProperty("--slider-glow", state.glow.toFixed(3));
+    fillEl.style.setProperty("--slider-meniscus-scale", meniscusScale.toFixed(4));
+    fillEl.style.setProperty("--slider-meniscus-glow", meniscusGlow.toFixed(3));
     fillEl.style.setProperty("--slider-bulge", state.bulge.toFixed(4));
+    fillEl.style.setProperty("--slider-glow", meniscusGlow.toFixed(3));
   }
 
   if (trackEl) {
-    const trackSx = isHorizontal
-      ? clamp(1 + state.stretch * 0.14 + Math.abs(state.edge) * 0.008, 0.96, 1.05)
-      : clamp(1 - state.stretch * 0.08 + state.bulge * 0.14, 0.96, 1.05);
-    const trackSy = isHorizontal
-      ? clamp(1 - state.stretch * 0.08 + state.bulge * 0.18, 0.96, 1.06)
-      : clamp(1 + state.stretch * 0.12 + Math.abs(state.edge) * 0.006, 0.96, 1.04);
-    trackEl.style.setProperty("--slider-stretch-x", trackSx.toFixed(4));
-    trackEl.style.setProperty("--slider-stretch-y", trackSy.toFixed(4));
+    trackEl.style.setProperty("--slider-track-sx", trackSx.toFixed(4));
+    trackEl.style.setProperty("--slider-track-sy", trackSy.toFixed(4));
     trackEl.style.setProperty("--slider-edge-x", `${(edgeX * 0.65).toFixed(2)}px`);
     trackEl.style.setProperty("--slider-edge-y", `${(edgeY * 0.65).toFixed(2)}px`);
-    trackEl.style.setProperty("--slider-glow", state.glow.toFixed(3));
+    trackEl.style.setProperty("--slider-glow", meniscusGlow.toFixed(3));
+  }
+
+  if (thumbEl) {
+    thumbEl.style.setProperty("--slider-meniscus-scale", meniscusScale.toFixed(4));
+    thumbEl.style.setProperty("--slider-meniscus-glow", meniscusGlow.toFixed(3));
+    thumbEl.style.setProperty("--slider-glow", meniscusGlow.toFixed(3));
   }
 }
 
 export function useSliderLiquidDeform({
   axis,
-  value: _value,
+  value,
+  isDragging = false,
+  directFollow = false,
   disabled = false,
   intensity = 1,
 }: UseSliderLiquidDeformOptions): UseSliderLiquidDeformResult {
   const fillRef = useRef<HTMLDivElement | null>(null);
   const trackDeformRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
+
+  const initialTarget = normalizeUnit(value);
+  const initializedRef = useRef<boolean>(false);
+  const fillValueRef = useRef<number>(initialTarget);
+  const fillVelRef = useRef<number>(0);
+  const targetFillRef = useRef<number>(initialTarget);
 
   const stateRef = useRef<LiquidSpringState>(createLiquidSpringState());
   const rafIdRef = useRef<number | null>(null);
@@ -306,6 +422,10 @@ export function useSliderLiquidDeform({
 
   const axisRef = useRef(axis);
   axisRef.current = axis;
+  const isDraggingRef = useRef(isDragging);
+  isDraggingRef.current = isDragging;
+  const directFollowRef = useRef(directFollow);
+  directFollowRef.current = directFollow;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
   const intensityRef = useRef(intensity);
@@ -318,6 +438,107 @@ export function useSliderLiquidDeform({
     }
   }, []);
 
+  const startLoop = useCallback(() => {
+    if (rafIdRef.current !== null || reducedMotionRef.current) return;
+    lastFrameMsRef.current =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    const tick = (nowMs: number) => {
+      const dtSec = Math.max(0.001, (nowMs - lastFrameMsRef.current) / 1000);
+      lastFrameMsRef.current = nowMs;
+
+      const mode: SliderFillFollowMode = disabledRef.current
+        ? "direct"
+        : isDraggingRef.current
+        ? "drag"
+        : directFollowRef.current
+        ? "direct"
+        : "spring";
+
+      const fillStep = stepLiquidFillSpring(
+        fillValueRef.current,
+        fillVelRef.current,
+        targetFillRef.current,
+        dtSec,
+        mode
+      );
+      fillValueRef.current = fillStep.value;
+      fillVelRef.current = fillStep.velocity;
+
+      const { state: nextDeform, settled: deformSettled } = stepLiquidSpring(
+        stateRef.current,
+        dtSec
+      );
+      stateRef.current = nextDeform;
+
+      if (fillStep.settled && deformSettled) {
+        applyFillVar(
+          fillRef.current,
+          trackDeformRef.current,
+          thumbRef.current,
+          fillValueRef.current
+        );
+        applyRestDeformVars(
+          fillRef.current,
+          trackDeformRef.current,
+          thumbRef.current
+        );
+        rafIdRef.current = null;
+        return;
+      }
+
+      applyStateVars(
+        fillRef.current,
+        trackDeformRef.current,
+        thumbRef.current,
+        fillValueRef.current,
+        fillVelRef.current,
+        nextDeform,
+        axisRef.current
+      );
+      rafIdRef.current = requestAnimationFrame(tick);
+    };
+
+    rafIdRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  // Apply initial --slider-fill synchronously on mount so sliders never flash at 0%
+  useLayoutEffect(() => {
+    const safeTarget = normalizeUnit(value);
+    targetFillRef.current = safeTarget;
+
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      fillValueRef.current = safeTarget;
+      fillVelRef.current = 0;
+      if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+        reducedMotionRef.current = window.matchMedia(
+          "(prefers-reduced-motion: reduce)"
+        ).matches;
+      }
+      applyFillVar(fillRef.current, trackDeformRef.current, thumbRef.current, safeTarget);
+      applyRestDeformVars(fillRef.current, trackDeformRef.current, thumbRef.current);
+      return;
+    }
+
+    if (disabled || reducedMotionRef.current || (directFollow && !isDragging)) {
+      fillValueRef.current = safeTarget;
+      fillVelRef.current = 0;
+      applyFillVar(fillRef.current, trackDeformRef.current, thumbRef.current, safeTarget);
+      if (disabled || reducedMotionRef.current) {
+        stopLoop();
+        stateRef.current = createLiquidSpringState();
+        applyRestDeformVars(fillRef.current, trackDeformRef.current, thumbRef.current);
+      }
+      return;
+    }
+
+    const delta = Math.abs(safeTarget - fillValueRef.current);
+    if (delta > 0.00025 || Math.abs(fillVelRef.current) > 0.002) {
+      startLoop();
+    }
+  }, [value, isDragging, directFollow, disabled, startLoop, stopLoop]);
+
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
       return;
@@ -326,15 +547,31 @@ export function useSliderLiquidDeform({
     reducedMotionRef.current = mq.matches;
     if (mq.matches) {
       stopLoop();
+      fillValueRef.current = targetFillRef.current;
+      fillVelRef.current = 0;
       stateRef.current = createLiquidSpringState();
-      applyRestVars(fillRef.current, trackDeformRef.current);
+      applyFillVar(
+        fillRef.current,
+        trackDeformRef.current,
+        thumbRef.current,
+        targetFillRef.current
+      );
+      applyRestDeformVars(fillRef.current, trackDeformRef.current, thumbRef.current);
     }
     const onChange = (e: MediaQueryListEvent) => {
       reducedMotionRef.current = e.matches;
       if (e.matches) {
         stopLoop();
+        fillValueRef.current = targetFillRef.current;
+        fillVelRef.current = 0;
         stateRef.current = createLiquidSpringState();
-        applyRestVars(fillRef.current, trackDeformRef.current);
+        applyFillVar(
+          fillRef.current,
+          trackDeformRef.current,
+          thumbRef.current,
+          targetFillRef.current
+        );
+        applyRestDeformVars(fillRef.current, trackDeformRef.current, thumbRef.current);
       }
     };
     if (typeof mq.addEventListener === "function") {
@@ -350,31 +587,6 @@ export function useSliderLiquidDeform({
     };
   }, [stopLoop]);
 
-  const startLoop = useCallback(() => {
-    if (rafIdRef.current !== null || reducedMotionRef.current) return;
-    lastFrameMsRef.current =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
-
-    const tick = (nowMs: number) => {
-      const dtSec = Math.max(0.001, (nowMs - lastFrameMsRef.current) / 1000);
-      lastFrameMsRef.current = nowMs;
-
-      const { state: next, settled } = stepLiquidSpring(stateRef.current, dtSec);
-      stateRef.current = next;
-
-      if (settled) {
-        applyRestVars(fillRef.current, trackDeformRef.current);
-        rafIdRef.current = null;
-        return;
-      }
-
-      applyStateVars(fillRef.current, trackDeformRef.current, next, axisRef.current);
-      rafIdRef.current = requestAnimationFrame(tick);
-    };
-
-    rafIdRef.current = requestAnimationFrame(tick);
-  }, []);
-
   const pulseImpulse = useCallback(
     (deltaNormalized: number, source: SliderImpulseSource) => {
       if (disabledRef.current || reducedMotionRef.current) return;
@@ -387,6 +599,9 @@ export function useSliderLiquidDeform({
       applyStateVars(
         fillRef.current,
         trackDeformRef.current,
+        thumbRef.current,
+        fillValueRef.current,
+        fillVelRef.current,
         stateRef.current,
         axisRef.current
       );
@@ -406,6 +621,9 @@ export function useSliderLiquidDeform({
       applyStateVars(
         fillRef.current,
         trackDeformRef.current,
+        thumbRef.current,
+        fillValueRef.current,
+        fillVelRef.current,
         stateRef.current,
         axisRef.current
       );
@@ -417,6 +635,7 @@ export function useSliderLiquidDeform({
   return {
     fillRef,
     trackDeformRef,
+    thumbRef,
     pulseImpulse,
     pulseEdge,
   };

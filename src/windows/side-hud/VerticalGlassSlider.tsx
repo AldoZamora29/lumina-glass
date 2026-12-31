@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
 import "../../components/slider-liquid.css";
 
@@ -30,9 +30,7 @@ export function VerticalGlassSlider({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
-  const [isPulsing, setIsPulsing] = useState(false);
   const prevValRef = useRef<number | null>(null);
-  const pulseTimerRef = useRef<number | null>(null);
 
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const fillPct = muted ? 0 : clamped;
@@ -40,6 +38,7 @@ export function VerticalGlassSlider({
   const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
     axis: "vertical",
     value: fillPct / 100,
+    isDragging,
     disabled,
   });
 
@@ -58,24 +57,7 @@ export function VerticalGlassSlider({
     prevValRef.current = clamped;
     if (isDragging) return;
     pulseImpulseRef.current((clamped - prev) / 100, "external");
-    setIsPulsing(true);
-    if (pulseTimerRef.current !== null) {
-      window.clearTimeout(pulseTimerRef.current);
-    }
-    pulseTimerRef.current = window.setTimeout(() => {
-      pulseTimerRef.current = null;
-      setIsPulsing(false);
-    }, 340);
   }, [clamped, isDragging]);
-
-  useEffect(() => {
-    return () => {
-      if (pulseTimerRef.current !== null) {
-        window.clearTimeout(pulseTimerRef.current);
-        pulseTimerRef.current = null;
-      }
-    };
-  }, []);
   const iconOnWhite = fillPct >= 22;
   const renderedIcon =
     typeof icon === "function"
@@ -243,12 +225,10 @@ export function VerticalGlassSlider({
           overflow: "hidden",
           cursor: disabled ? "not-allowed" : isDragging ? "grabbing" : "pointer",
           opacity: disabled ? 0.45 : 1,
-          transform: `translate3d(var(--slider-edge-x, 0px), var(--slider-edge-y, 0px), 0) scale(calc(var(--slider-stretch-x, 1) * ${
-            isDragging ? 1.03 : 1
-          }), calc(var(--slider-stretch-y, 1) * ${isDragging ? 1.03 : 1}))`,
           transition: "border-color 140ms ease",
           touchAction: "none",
-        }}
+          "--slider-drag-scale": isDragging ? 1.02 : 1,
+        } as CSSProperties}
       >
         {/* Top percentage label inside the glass pill (matching Glass Dock Control Center) */}
         <span
@@ -272,21 +252,26 @@ export function VerticalGlassSlider({
           {muted ? "SILENCIO" : `${clamped}%`}
         </span>
 
-        {/* Crisp white bottom-up pill fill */}
+        {/* Crisp white bottom-up GPU liquid pill fill */}
         <div
-          ref={fillRef}
-          className={`slider-fill-liquid slider-fill-vertical slider-liquid-fill slider-liquid-fill-v${isDragging ? " is-dragging" : ""}${isPulsing ? " is-pulsing" : ""}`}
           style={{
             position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: `${fillPct}%`,
-            borderRadius: fillPct > 94 ? 17 : "4px 4px 17px 17px",
+            inset: 0,
+            overflow: "hidden",
+            borderRadius: 17,
+            pointerEvents: "none",
             zIndex: 1,
           }}
         >
-          <span className="slider-liquid-bulge" aria-hidden="true" />
+          <div
+            ref={fillRef}
+            className="slider-fill-liquid slider-fill-vertical slider-liquid-fill slider-liquid-fill-v"
+            style={{
+              borderRadius: fillPct > 94 ? 17 : "4px 4px 17px 17px",
+            }}
+          >
+            <span className="slider-liquid-meniscus" aria-hidden="true" />
+          </div>
         </div>
 
         {/* Bottom icon (auto-contrasts against white fill or dark track) */}

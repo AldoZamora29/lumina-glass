@@ -469,7 +469,7 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 58px 8px 92px;
+  padding: 0 8px;
   display: flex;
   flex-direction: column;
   gap: 11px;
@@ -477,19 +477,19 @@
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    rgba(0, 0, 0, 0.72) 14%,
-    #000 26%,
-    #000 72%,
-    rgba(0, 0, 0, 0.65) 86%,
+    rgba(0, 0, 0, 0.82) 9%,
+    #000 17%,
+    #000 76%,
+    rgba(0, 0, 0, 0.55) 90%,
     transparent 100%
   );
   mask-image: linear-gradient(
     to bottom,
     transparent 0%,
-    rgba(0, 0, 0, 0.72) 14%,
-    #000 26%,
-    #000 72%,
-    rgba(0, 0, 0, 0.65) 86%,
+    rgba(0, 0, 0, 0.82) 9%,
+    #000 17%,
+    #000 76%,
+    rgba(0, 0, 0, 0.55) 90%,
     transparent 100%
   );
 }
@@ -503,6 +503,7 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
+  padding: 24px 0 136px;
   will-change: transform;
 }
 
@@ -614,23 +615,86 @@
 }
 
 .apple-lyric-translation {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0 4px;
+  margin: -2px 0 0;
+  text-align: left;
+  font-family: inherit;
   font-size: 10.6px;
   font-weight: 560;
   line-height: 1.28;
   letter-spacing: -0.01em;
-  color: rgba(255, 255, 255, 0.62);
-  padding: 0 4px;
-  margin-top: -2px;
-  animation: apple-translation-enter 280ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) both;
-  transition: opacity 260ms ease, color 220ms ease;
-}
-
-.apple-lyric-translation.active {
-  color: rgba(255, 255, 255, 0.84);
+  color: rgba(255, 255, 255, 0.54);
+  transform-origin: left center;
+  border-radius: 6px;
+  will-change: transform, opacity, filter;
+  animation: apple-translation-enter 280ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)) backwards;
+  transition:
+    transform 560ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--line-dist, 0) * 18ms),
+    opacity 460ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--line-dist, 0) * 14ms),
+    filter 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 320ms ease,
+    background 180ms ease;
 }
 
 .apple-lyric-translation.past {
+  opacity: 0.22;
+  filter: blur(1.35px);
+  transform: scale(0.95) translate3d(0, -3px, 0);
+}
+
+.apple-lyric-translation.dist-1 {
+  opacity: 0.54;
+  filter: blur(0.35px);
+  transform: scale(0.975) translate3d(0, 0, 0);
+}
+
+.apple-lyric-translation.dist-1.past {
   opacity: 0.42;
+  filter: blur(0.55px);
+  transform: scale(0.968) translate3d(0, -2px, 0);
+}
+
+.apple-lyric-translation.dist-2 {
+  opacity: 0.3;
+  filter: blur(1.15px);
+  transform: scale(0.955) translate3d(0, 2px, 0);
+}
+
+.apple-lyric-translation.dist-far {
+  opacity: 0.14;
+  filter: blur(1.9px);
+  transform: scale(0.935) translate3d(0, 3px, 0);
+}
+
+.apple-lyric-translation.active {
+  font-size: 11.4px;
+  font-weight: 660;
+  opacity: 1;
+  filter: blur(0px);
+  transform: scale(1.035) translate3d(0, 0, 0);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.apple-lyric-translation-word {
+  display: inline-block;
+  background-image: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 255, 255, 0.92) var(--wp-a, -24%),
+    rgba(255, 255, 255, 0.34) var(--wp-b, 0%),
+    rgba(255, 255, 255, 0.34) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  transform: translate3d(0, calc(var(--wlift, 0) * -1.1px), 0)
+    scale(calc(1 + var(--wlift, 0) * 0.025));
+  opacity: calc(0.88 + var(--wcrest, 0) * 0.12);
+  will-change: transform, opacity;
 }
 
 @keyframes apple-translation-enter {
@@ -693,11 +757,13 @@
   cursor: pointer;
 }
 
-.apple-lyrics-scroll:hover .apple-lyric-line {
+.apple-lyrics-scroll:hover .apple-lyric-line,
+.apple-lyrics-scroll:hover .apple-lyric-translation {
   filter: blur(0px);
 }
 
-.apple-lyrics-scroll:hover .apple-lyric-line:not(.active):hover {
+.apple-lyrics-scroll:hover .apple-lyric-line:not(.active):hover,
+.apple-lyrics-scroll:hover .apple-lyric-translation:not(.active):hover {
   opacity: 0.92;
   background: rgba(255, 255, 255, 0.08);
 }
@@ -823,6 +889,7 @@
   }
 
   .apple-lyric-line,
+  .apple-lyric-translation,
   .apple-lyric-word,
   .apple-sync-pill,
   .apple-translate-pill,

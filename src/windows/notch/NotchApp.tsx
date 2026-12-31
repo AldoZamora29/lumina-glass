@@ -290,7 +290,7 @@ export function NotchApp() {
     activeAgent && activeAgent.active && activeAgent.status !== "idle"
   );
   const extraIndicatorW =
-    (hasActiveAgentPill ? 28 : 0) +
+    (hasActiveAgentPill ? (showMusicLive ? 28 : 92) : 0) +
     (hasPrivacyDots ? (privacy.micActive && privacy.camActive ? 26 : 14) : 0) +
     (hasActiveDownloads || hasRecentCompletedDownload ? 20 : 0) +
     (settings.dndEnabled ? 16 : 0);
@@ -304,7 +304,8 @@ export function NotchApp() {
       : showPomoLive
       ? Math.max(264, compactBaseW + 46)
       : compactBaseW;
-  const compactMaxW = (showMusicLive ? 484 : 456) + (hasActiveAgentPill ? 24 : 0);
+  const compactMaxW =
+    (showMusicLive ? 484 : 456) + (hasActiveAgentPill ? (showMusicLive ? 24 : 76) : 0);
   const compactDims = isMacNotch
     ? {
         w: Math.min(compactMaxW, baseCompactW + extraChipsW),
@@ -2314,6 +2315,7 @@ export function NotchApp() {
         onExpand={() => openExpanded()}
         activeAgent={activeAgent}
         onFocusAgent={handleFocusAgent}
+        compactAgentOrbOnly={showMusicLive}
         headerInner={compactHeaderInner}
         liveInlineContent={
           !expanded && renderedLive && !isFullscreen ? (

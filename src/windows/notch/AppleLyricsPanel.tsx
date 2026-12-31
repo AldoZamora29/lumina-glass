@@ -217,6 +217,84 @@ export function computeWordGradientStops(progress: number): [number, number] {
 }
 
 /**
+ * Computes the clamped scroll target that anchors the active lyric line in the
+ * upper-third Apple Music framing (19% with translations visible, 23% without).
+ */
+export function computeLyricsScrollTarget(
+  elOffsetTop: number,
+  containerHeight: number,
+  trackHeight: number,
+  showTranslation: boolean
+): number {
+  const anchorRatio = showTranslation ? 0.19 : 0.23;
+  const maxScroll = Math.max(0, trackHeight - containerHeight);
+  return Math.max(0, Math.min(maxScroll, elOffsetTop - containerHeight * anchorRatio));
+}
+
+/**
+ * Computes effective line progress (0..1) across a line's word timings when
+ * word-level timestamps exist (falling back to clamped `lineProgress`).
+ */
+export function computeEffectiveLineProgress(
+  line: LyricLineDto,
+  livePos: number,
+  lineProgress: number
+): number {
+  const fallback = Number.isFinite(lineProgress) ? Math.max(0, Math.min(1, lineProgress)) : 0;
+  if (line.words && line.words.length > 0) {
+    const firstWord = line.words[0];
+    const lastWord = line.words[line.words.length - 1];
+    const lastDur =
+      typeof lastWord.durationSec === "number" &&
+      Number.isFinite(lastWord.durationSec) &&
+      lastWord.durationSec > 0
+        ? lastWord.durationSec
+        : 0.45;
+    const start = firstWord.timeSec;
+    const end = lastWord.timeSec + lastDur;
+    const span = end - start;
+    if (!Number.isFinite(span) || span <= 0.05) {
+      return fallback;
+    }
+    const pos = Number.isFinite(livePos) ? livePos : start;
+    return Math.max(0, Math.min(1, (pos - start) / span));
+  }
+  return fallback;
+}
+
+/**
+ * Computes character-weighted sequential per-word progress (0..1) for a
+ * translated lyric line with the same soft vocal overlap as `computeWordProgresses`.
+ */
+export function computeTranslationWordProgresses(
+  translatedText: string,
+  effectiveLineProgress: number
+): number[] {
+  const trimmed = (translatedText || "").trim();
+  if (!trimmed) return [];
+  const words = splitLineWords(trimmed);
+  const totalWeight = words.reduce((acc, w) => acc + Math.max(2, w.length), 0);
+  const lp = Number.isFinite(effectiveLineProgress)
+    ? Math.max(0, Math.min(1, effectiveLineProgress))
+    : 0;
+  if (totalWeight <= 0) return [lp];
+  if (lp <= 0) return words.map(() => 0);
+  if (lp >= 0.999) return words.map(() => 1);
+  const out: number[] = new Array(words.length);
+  let cursor = 0;
+  for (let i = 0; i < words.length; i++) {
+    const weight = Math.max(2, words[i].length);
+    const start = (cursor / totalWeight) * 0.88;
+    const span = weight / totalWeight;
+    cursor += weight;
+    const denom = Math.max(0.04, span * 1.12);
+    const raw = (lp - start) / denom;
+    out[i] = Math.max(0, Math.min(1, raw));
+  }
+  return out;
+}
+
+/**
  * Computes per-word progress (0..1) for the active line:
  * - Uses YRC exact `durationSec` when available.
  * - Uses Enhanced LRC `line.words` timestamps when available.
@@ -316,6 +394,11 @@ export function AppleLyricsPanel({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const wordRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const translationWordRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const translatedLinesRef = useRef(translatedLines);
+  translatedLinesRef.current = translatedLines;
+  const showTranslationRef = useRef(showTranslation);
+  showTranslationRef.current = showTranslation;
   const userScrollUntilRef = useRef(0);
   const mediaRef = useRef(media);
   mediaRef.current = media;
@@ -348,6 +431,32 @@ export function AppleLyricsPanel({
   }>({ activeIdx: -1, interlude: false });
   const displayStateRef = useRef(displayState);
   displayStateRef.current = displayState;
+
+  const prevTransResetRef = useRef<{
+    activeIdx: number;
+    lyrics: SyncedLyricsDto | null;
+    translatedLines: string[] | null | undefined;
+    showTranslation: boolean;
+  }>({
+    activeIdx: -1,
+    lyrics,
+    translatedLines,
+    showTranslation,
+  });
+  if (
+    prevTransResetRef.current.activeIdx !== displayState.activeIdx ||
+    prevTransResetRef.current.lyrics !== lyrics ||
+    prevTransResetRef.current.translatedLines !== translatedLines ||
+    prevTransResetRef.current.showTranslation !== showTranslation
+  ) {
+    translationWordRefs.current = [];
+    prevTransResetRef.current = {
+      activeIdx: displayState.activeIdx,
+      lyrics,
+      translatedLines,
+      showTranslation,
+    };
+  }
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -444,6 +553,27 @@ export function AppleLyricsPanel({
       el.style.setProperty("--wlift", lift.toFixed(3));
       el.style.setProperty("--wcrest", crest.toFixed(3));
     }
+
+    if (showTranslationRef.current) {
+      const rawT = translatedLinesRef.current?.[st.activeIdx];
+      const tText = rawT?.trim() ?? "";
+      if (tText && tText.toLowerCase() !== line.text.trim().toLowerCase()) {
+        const effProgress = computeEffectiveLineProgress(line, pos, st.lineProgress);
+        const tProgresses = computeTranslationWordProgresses(tText, effProgress);
+        for (let i = 0; i < tProgresses.length; i++) {
+          const el = translationWordRefs.current[i];
+          if (!el) continue;
+          const p = tProgresses[i];
+          const crest = p > 0 && p < 1 ? Math.sin(p * Math.PI) : 0;
+          const lift = p > 0 && p < 1 ? crest : p >= 1 ? 0.14 : 0;
+          const [stopA, stopB] = computeWordGradientStops(p);
+          el.style.setProperty("--wp-a", `${stopA.toFixed(1)}%`);
+          el.style.setProperty("--wp-b", `${stopB.toFixed(1)}%`);
+          el.style.setProperty("--wlift", lift.toFixed(3));
+          el.style.setProperty("--wcrest", crest.toFixed(3));
+        }
+      }
+    }
   }, []);
 
   // Immediately illuminate active line words on seeks or sync-offset changes even while paused
@@ -465,6 +595,8 @@ export function AppleLyricsPanel({
     media.isPlaying,
     scrubPos,
     syncOffsetSec,
+    showTranslation,
+    translatedLines,
     paintActiveWords,
   ]);
 
@@ -477,6 +609,7 @@ export function AppleLyricsPanel({
     let disposed = false;
 
     const tick = (nowPerfMs: DOMHighResTimeStamp) => {
+      rafId = 0;
       if (disposed) return;
       const dt =
         lastMs === null
@@ -505,6 +638,7 @@ export function AppleLyricsPanel({
       ) {
         if (st.activeIdx !== displayStateRef.current.activeIdx) {
           wordRefs.current = [];
+          translationWordRefs.current = [];
         }
         const next = { activeIdx: st.activeIdx, interlude: st.interlude };
         displayStateRef.current = next;
@@ -522,12 +656,11 @@ export function AppleLyricsPanel({
         const el = lineRefs.current[st.activeIdx];
         if (el) {
           const maxScroll = Math.max(0, track.scrollHeight - container.clientHeight);
-          const target = Math.max(
-            0,
-            Math.min(
-              maxScroll,
-              el.offsetTop - container.clientHeight * 0.36 + el.offsetHeight / 2
-            )
+          const target = computeLyricsScrollTarget(
+            el.offsetTop,
+            container.clientHeight,
+            track.scrollHeight,
+            showTranslationRef.current
           );
           if (!scrollInitedRef.current || reducedMotionRef.current) {
             scrollPosRef.current = target;
@@ -557,9 +690,26 @@ export function AppleLyricsPanel({
       }
     };
 
-    rafId = requestAnimationFrame(tick);
+    const scheduleTick = () => {
+      if (disposed || rafId !== 0) return;
+      lastMs = null;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    scheduleTick();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleTick();
+      });
+      if (scrollRef.current) resizeObserver.observe(scrollRef.current);
+      if (trackRef.current) resizeObserver.observe(trackRef.current);
+    }
+
     return () => {
       disposed = true;
+      if (resizeObserver) resizeObserver.disconnect();
       if (rafId !== 0) cancelAnimationFrame(rafId);
     };
   }, [
@@ -721,12 +871,48 @@ export function AppleLyricsPanel({
                     )}
                   </button>
                   {displayTranslation && (
-                    <div
-                      className={`apple-lyric-translation ${isActive ? "active" : isPast ? "past" : ""}`}
+                    <button
+                      type="button"
+                      className={`apple-lyric-translation ${stateCls}`}
+                      style={
+                        {
+                          cursor: canSeek ? "pointer" : "default",
+                          "--line-dist": Math.min(4, dist),
+                        } as CSSProperties
+                      }
                       data-lang={detectedLang ?? undefined}
+                      onClick={() => {
+                        userScrollUntilRef.current = 0;
+                        if (canSeek) {
+                          onSeek(Math.max(0, line.timeSec - syncOffsetRef.current));
+                        } else {
+                          onUnsupportedSeek?.();
+                        }
+                      }}
+                      title={
+                        canSeek
+                          ? t("music.jumpTo", { time: formatDuration(line.timeSec) })
+                          : t("media.seekUnsupportedPlain")
+                      }
                     >
-                      {displayTranslation}
-                    </div>
+                      {isActive ? (
+                        <span className="apple-lyric-words apple-lyric-translation-words">
+                          {splitLineWords(displayTranslation).map((tw, twIdx) => (
+                            <span
+                              key={`${twIdx}-${tw}`}
+                              ref={(el) => {
+                                translationWordRefs.current[twIdx] = el;
+                              }}
+                              className="apple-lyric-word apple-lyric-translation-word"
+                            >
+                              {tw}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        displayTranslation
+                      )}
+                    </button>
                   )}
                   {isActive && displayState.interlude && (
                     <div className="apple-interlude-dots inline" aria-hidden="true">

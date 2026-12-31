@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -214,33 +214,202 @@ pub fn has_braille_spinner(text: &str) -> bool {
     text.chars().any(|c| BRAILLE_SPINNERS.contains(&c))
 }
 
+const MAX_TREE_PIDS: usize = 48;
+
+fn is_worker_process(exe_name: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".exe").unwrap_or(&low);
+    if stem.is_empty() {
+        return false;
+    }
+    if stem.contains("language_server") {
+        return true;
+    }
+    const WORKER_STEMS: &[&str] = &[
+        "node",
+        "python",
+        "python3",
+        "cargo",
+        "rustc",
+        "git",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "bash",
+        "sh",
+        "language_server",
+        "agent",
+        "claude",
+        "codex",
+        "esbuild",
+        "tsc",
+        "vite",
+        "rg",
+        "fd",
+        "go",
+        "dotnet",
+        "java",
+        "bun",
+        "deno",
+        "uv",
+        "pip",
+        "npm",
+        "pnpm",
+        "yarn",
+    ];
+    WORKER_STEMS.contains(&stem)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ProcessActivitySample {
-    pub cpu_100ns: u64,
-    pub io_bytes: u64,
-    pub active_child_count: u32,
+struct PidSample {
+    pid: u32,
+    cpu_100ns: u64,
+    disk_io_bytes: u64,
+    is_worker: bool,
+    is_child: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProcessActivityDelta {
-    pub cpu_delta_100ns: u64,
-    pub io_delta_bytes: u64,
-    pub active_child_count: u32,
+    pub tree_cpu_delta_100ns: u64,
+    pub tree_disk_io_delta_bytes: u64,
+    pub worker_cpu_delta_100ns: u64,
+    pub worker_disk_io_delta_bytes: u64,
+    pub active_worker_count: u32,
     pub dt_ms: u64,
+    pub is_foreground: bool,
+}
+
+fn is_filename_token_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\')
+}
+
+fn token_has_file_extension(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    for i in 0..bytes.len().saturating_sub(1) {
+        if bytes[i] == b'.' && bytes[i + 1].is_ascii_alphanumeric() {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_status_keyword(title_low: &str, keyword: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = title_low[start..].find(keyword) {
+        let abs = start + pos;
+        let end = abs + keyword.len();
+
+        let prev_char = title_low[..abs].chars().next_back();
+        let next_char = title_low[end..].chars().next();
+
+        let before_ok = prev_char.map(|c| !c.is_alphanumeric()).unwrap_or(true);
+        let after_ok = next_char.map(|c| !c.is_alphanumeric()).unwrap_or(true);
+
+        if before_ok && after_ok {
+            let preceded_by_slash = matches!(prev_char, Some('/' | '\\'));
+            let followed_by_dot_alnum = next_char == Some('.')
+                && title_low[end..]
+                    .chars()
+                    .nth(1)
+                    .map(|c| c.is_ascii_alphanumeric())
+                    .unwrap_or(false);
+
+            if !preceded_by_slash && !followed_by_dot_alnum {
+                let mut tok_start = abs;
+                for (idx, c) in title_low[..abs].char_indices().rev() {
+                    if is_filename_token_char(c) {
+                        tok_start = idx;
+                    } else {
+                        break;
+                    }
+                }
+                let mut tok_end = end;
+                for (rel_idx, c) in title_low[end..].char_indices() {
+                    if is_filename_token_char(c) {
+                        tok_end = end + rel_idx + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let token = &title_low[tok_start..tok_end];
+                let looks_like_path = token.contains('/') || token.contains('\\');
+                let looks_like_file = token_has_file_extension(token);
+                if !looks_like_path && !looks_like_file {
+                    return true;
+                }
+            }
+        }
+
+        start = abs + keyword.len();
+    }
+    false
+}
+
+/// Strips braille spinners and redundant agent name segments from a window title.
+pub fn clean_agent_detail(title: &str, agent_name: &str) -> String {
+    let no_braille: String = title
+        .chars()
+        .filter(|c| !BRAILLE_SPINNERS.contains(c))
+        .collect();
+    let normalized = no_braille
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if normalized.is_empty() {
+        return String::new();
+    }
+
+    let agent_trim = agent_name.trim();
+    if !agent_trim.is_empty() && normalized.eq_ignore_ascii_case(agent_trim) {
+        return String::new();
+    }
+
+    let mut segments: Vec<&str> = Vec::new();
+    let mut rest = normalized.as_str();
+    loop {
+        let next_sep = [" — ", " – ", " - ", " | "]
+            .iter()
+            .filter_map(|sep| rest.find(sep).map(|idx| (idx, sep.len())))
+            .min_by_key(|(idx, _)| *idx);
+        if let Some((idx, sep_len)) = next_sep {
+            let part = rest[..idx].trim();
+            if !part.is_empty()
+                && (agent_trim.is_empty() || !part.eq_ignore_ascii_case(agent_trim))
+            {
+                segments.push(part);
+            }
+            rest = &rest[idx + sep_len..];
+        } else {
+            let part = rest.trim();
+            if !part.is_empty()
+                && (agent_trim.is_empty() || !part.eq_ignore_ascii_case(agent_trim))
+            {
+                segments.push(part);
+            }
+            break;
+        }
+    }
+
+    let joined = segments.join(" - ");
+    if joined.is_empty() || (!agent_trim.is_empty() && joined.eq_ignore_ascii_case(agent_trim)) {
+        return String::new();
+    }
+    truncate_detail(&joined, 72)
 }
 
 /// Detects `"thinking"`, `"working"`, or `"idle"` from window title and process activity deltas.
+/// Returns `(status, detail, is_explicit)`.
 pub fn detect_status_from_signals(
     title: &str,
+    agent_name: &str,
     delta: Option<ProcessActivityDelta>,
-) -> (&'static str, String) {
+) -> (&'static str, String, bool) {
     let trimmed = title.trim();
+    let detail = clean_agent_detail(trimmed, agent_name);
+
     if has_braille_spinner(trimmed) {
-        let clean: String = trimmed
-            .chars()
-            .filter(|c| !BRAILLE_SPINNERS.contains(c))
-            .collect();
-        return ("thinking", truncate_detail(clean.trim(), 96));
+        return ("thinking", detail, true);
     }
 
     let low = trimmed.to_ascii_lowercase();
@@ -254,8 +423,11 @@ pub fn detect_status_from_signals(
         "pensando",
         "analizando",
     ];
-    if THINKING_KEYWORDS.iter().any(|k| low.contains(k)) {
-        return ("thinking", truncate_detail(trimmed, 96));
+    if THINKING_KEYWORDS
+        .iter()
+        .any(|k| contains_status_keyword(&low, k))
+    {
+        return ("thinking", detail, true);
     }
 
     const WORKING_KEYWORDS: &[&str] = &[
@@ -264,41 +436,38 @@ pub fn detect_status_from_signals(
         "building",
         "compiling",
         "testing",
-        "editing",
-        "writing",
-        "searching",
-        "reading",
         "executing",
         "trabajando",
         "ejecutando",
         "compilando",
     ];
-    if WORKING_KEYWORDS.iter().any(|k| low.contains(k)) {
-        return ("working", truncate_detail(trimmed, 96));
+    if WORKING_KEYWORDS
+        .iter()
+        .any(|k| contains_status_keyword(&low, k))
+    {
+        return ("working", detail, true);
     }
 
     if let Some(d) = delta {
         let dt_scale = (d.dt_ms.max(400) as f64) / 1000.0;
-        let cpu_ms_per_sec = (d.cpu_delta_100ns as f64 / 10_000.0) / dt_scale;
-        let io_kb_per_sec = (d.io_delta_bytes as f64 / 1024.0) / dt_scale;
+        let tree_cpu_ms_per_sec = (d.tree_cpu_delta_100ns as f64 / 10_000.0) / dt_scale;
+        let tree_io_kb_per_sec = (d.tree_disk_io_delta_bytes as f64 / 1024.0) / dt_scale;
+        let worker_cpu_ms_per_sec = (d.worker_cpu_delta_100ns as f64 / 10_000.0) / dt_scale;
+        let worker_io_kb_per_sec = (d.worker_disk_io_delta_bytes as f64 / 1024.0) / dt_scale;
 
-        if io_kb_per_sec >= 96.0 || (d.active_child_count > 0 && (cpu_ms_per_sec >= 35.0 || io_kb_per_sec >= 24.0)) {
-            let detail = if d.active_child_count > 0 {
-                format!("{} subprocess active", d.active_child_count)
-            } else {
-                truncate_detail(trimmed, 96)
-            };
-            return ("working", detail);
+        if worker_cpu_ms_per_sec >= 250.0
+            || worker_io_kb_per_sec >= 1024.0
+            || (tree_cpu_ms_per_sec >= 480.0
+                && (d.active_worker_count > 0 || tree_io_kb_per_sec >= 1024.0))
+        {
+            return ("working", detail, false);
         }
-        if cpu_ms_per_sec >= 80.0 {
-            return ("working", truncate_detail(trimmed, 96));
-        }
-        if cpu_ms_per_sec >= 28.0 {
-            return ("thinking", truncate_detail(trimmed, 96));
+        if worker_cpu_ms_per_sec >= 130.0 || (d.is_foreground && tree_cpu_ms_per_sec >= 260.0) {
+            return ("thinking", detail, false);
         }
     }
 
-    ("idle", truncate_detail(trimmed, 96))
+    ("idle", detail, false)
 }
 
 fn truncate_detail(s: &str, max_chars: usize) -> String {
@@ -428,6 +597,8 @@ pub struct AgentActivityTracker {
     active_hold_ms: u64,
     done_display_ms: u64,
     status_switch_min_ms: u64,
+    consecutive_heuristic_polls: u8,
+    pending_agent_id: String,
 }
 
 impl Default for AgentActivityTracker {
@@ -446,6 +617,8 @@ impl AgentActivityTracker {
             active_hold_ms: ACTIVE_HOLD_MS,
             done_display_ms: DONE_DISPLAY_MS,
             status_switch_min_ms: STATUS_SWITCH_MIN_MS,
+            consecutive_heuristic_polls: 0,
+            pending_agent_id: String::new(),
         }
     }
 
@@ -454,6 +627,8 @@ impl AgentActivityTracker {
         self.last_active_signal_ms = 0;
         self.last_status_change_ms = 0;
         self.done_until_ms = 0;
+        self.consecutive_heuristic_polls = 0;
+        self.pending_agent_id.clear();
         self.current.clone()
     }
 
@@ -462,9 +637,33 @@ impl AgentActivityTracker {
         observation: Option<AiAgentActivityDto>,
         now_unix_ms: u64,
     ) -> AiAgentActivityDto {
+        self.update_with_confidence(observation, true, now_unix_ms)
+    }
+
+    pub fn update_with_confidence(
+        &mut self,
+        observation: Option<AiAgentActivityDto>,
+        is_explicit: bool,
+        now_unix_ms: u64,
+    ) -> AiAgentActivityDto {
         let active_obs = observation.filter(|o| o.active && o.status != "idle");
 
         if let Some(obs) = active_obs {
+            if !self.current.active && !is_explicit {
+                if self.pending_agent_id == obs.agent_id {
+                    self.consecutive_heuristic_polls =
+                        self.consecutive_heuristic_polls.saturating_add(1);
+                } else {
+                    self.pending_agent_id = obs.agent_id.clone();
+                    self.consecutive_heuristic_polls = 1;
+                }
+                if self.consecutive_heuristic_polls < 2 {
+                    return self.current.clone();
+                }
+            }
+            self.consecutive_heuristic_polls = 0;
+            self.pending_agent_id.clear();
+
             if obs.status == "done" {
                 let mut done_dto = obs;
                 if self.current.active && self.current.agent_id == done_dto.agent_id {
@@ -514,7 +713,10 @@ impl AgentActivityTracker {
             return self.current.clone();
         }
 
-        // No active observation right now.
+        // No active observation right now: clear any pending heuristic streak.
+        self.consecutive_heuristic_polls = 0;
+        self.pending_agent_id.clear();
+
         if !self.current.active || self.current.status == "idle" {
             self.current = AiAgentActivityDto::idle();
             return self.current.clone();
@@ -597,10 +799,9 @@ fn query_process_cpu_and_io(pid: u32) -> Option<(u64, u64)> {
 
     let mut io = IO_COUNTERS::default();
     let io_ok = unsafe { GetProcessIoCounters(handle, &mut io).is_ok() };
-    let io_bytes = if io_ok {
-        io.ReadTransferCount
-            .saturating_add(io.WriteTransferCount)
-            .saturating_add(io.OtherTransferCount)
+    // Exclude OtherTransferCount so Chromium/Electron IPC pipe chatter doesn't inflate I/O deltas.
+    let disk_io_bytes = if io_ok {
+        io.ReadTransferCount.saturating_add(io.WriteTransferCount)
     } else {
         0
     };
@@ -608,7 +809,7 @@ fn query_process_cpu_and_io(pid: u32) -> Option<(u64, u64)> {
     if !cpu_ok && !io_ok {
         None
     } else {
-        Some((cpu_100ns, io_bytes))
+        Some((cpu_100ns, disk_io_bytes))
     }
 }
 
@@ -637,35 +838,44 @@ fn snapshot_process_children() -> HashMap<u32, Vec<u32>> {
     map
 }
 
-fn collect_tree_sample(pid: u32, children_map: &HashMap<u32, Vec<u32>>) -> ProcessActivitySample {
-    let mut sample = ProcessActivitySample::default();
-    let mut stack = vec![(pid, 0u8)];
-    let mut visited = Vec::with_capacity(16);
+fn collect_tree_sample(
+    root_pid: u32,
+    children_map: &HashMap<u32, Vec<u32>>,
+    exe_cache: &mut HashMap<u32, String>,
+) -> Vec<PidSample> {
+    let mut out = Vec::with_capacity(16);
+    let mut stack = vec![(root_pid, 0u8)];
+    let mut visited = HashSet::with_capacity(16);
 
     while let Some((cur, depth)) = stack.pop() {
-        if visited.contains(&cur) || visited.len() >= 32 {
+        if out.len() >= MAX_TREE_PIDS || !visited.insert(cur) {
             continue;
         }
-        visited.push(cur);
 
-        if let Some((cpu, io)) = query_process_cpu_and_io(cur) {
-            sample.cpu_100ns = sample.cpu_100ns.saturating_add(cpu);
-            sample.io_bytes = sample.io_bytes.saturating_add(io);
-        }
-
-        if depth > 0 {
-            sample.active_child_count = sample.active_child_count.saturating_add(1);
+        if let Some((cpu_100ns, disk_io_bytes)) = query_process_cpu_and_io(cur) {
+            let exe = exe_cache
+                .entry(cur)
+                .or_insert_with(|| query_process_image_name(cur).unwrap_or_default());
+            out.push(PidSample {
+                pid: cur,
+                cpu_100ns,
+                disk_io_bytes,
+                is_worker: is_worker_process(exe),
+                is_child: depth > 0,
+            });
         }
 
         if depth < 2 {
             if let Some(kids) = children_map.get(&cur) {
                 for &kid in kids {
-                    stack.push((kid, depth + 1));
+                    if !visited.contains(&kid) {
+                        stack.push((kid, depth + 1));
+                    }
                 }
             }
         }
     }
-    sample
+    out
 }
 
 struct EnumWindowCandidate {
@@ -712,38 +922,77 @@ fn enum_visible_titled_windows() -> Vec<EnumWindowCandidate> {
 
 #[derive(Default)]
 struct ProcessSampler {
-    prev: HashMap<u32, (ProcessActivitySample, u64)>,
+    prev_pids: HashMap<u32, (u64, u64)>,
+    prev_roots: HashMap<u32, u64>,
 }
 
 impl ProcessSampler {
-    fn sample_delta(
+    fn sample_tree_delta(
         &mut self,
-        pid: u32,
-        sample: ProcessActivitySample,
+        root_pid: u32,
+        samples: &[PidSample],
         now_ms: u64,
     ) -> Option<ProcessActivityDelta> {
-        let prev = self.prev.insert(pid, (sample, now_ms))?;
-        let dt_ms = now_ms.saturating_sub(prev.1);
+        let prev_ts = self.prev_roots.insert(root_pid, now_ms);
+        let dt_ms = prev_ts.map(|t| now_ms.saturating_sub(t)).unwrap_or(0);
+        let dt_scale = (dt_ms.max(400) as f64) / 1000.0;
+
+        let mut tree_cpu_delta_100ns = 0u64;
+        let mut tree_disk_io_delta_bytes = 0u64;
+        let mut worker_cpu_delta_100ns = 0u64;
+        let mut worker_disk_io_delta_bytes = 0u64;
+        let mut active_worker_count = 0u32;
+
+        for s in samples {
+            if let Some((prev_cpu, prev_io)) =
+                self.prev_pids.insert(s.pid, (s.cpu_100ns, s.disk_io_bytes))
+            {
+                if dt_ms > 0 {
+                    let d_cpu = s.cpu_100ns.saturating_sub(prev_cpu);
+                    let d_io = s.disk_io_bytes.saturating_sub(prev_io);
+                    tree_cpu_delta_100ns = tree_cpu_delta_100ns.saturating_add(d_cpu);
+                    tree_disk_io_delta_bytes = tree_disk_io_delta_bytes.saturating_add(d_io);
+                    if s.is_worker {
+                        worker_cpu_delta_100ns = worker_cpu_delta_100ns.saturating_add(d_cpu);
+                        worker_disk_io_delta_bytes =
+                            worker_disk_io_delta_bytes.saturating_add(d_io);
+                        if s.is_child {
+                            let child_cpu_ms_per_sec = (d_cpu as f64 / 10_000.0) / dt_scale;
+                            let child_io_kb_per_sec = (d_io as f64 / 1024.0) / dt_scale;
+                            if child_cpu_ms_per_sec >= 80.0 || child_io_kb_per_sec >= 512.0 {
+                                active_worker_count = active_worker_count.saturating_add(1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if dt_ms == 0 {
             return None;
         }
+
         Some(ProcessActivityDelta {
-            cpu_delta_100ns: sample.cpu_100ns.saturating_sub(prev.0.cpu_100ns),
-            io_delta_bytes: sample.io_bytes.saturating_sub(prev.0.io_bytes),
-            active_child_count: sample.active_child_count,
+            tree_cpu_delta_100ns,
+            tree_disk_io_delta_bytes,
+            worker_cpu_delta_100ns,
+            worker_disk_io_delta_bytes,
+            active_worker_count,
             dt_ms,
+            is_foreground: false,
         })
     }
 
-    fn retain_pids(&mut self, live_pids: &[u32]) {
-        self.prev.retain(|pid, _| live_pids.contains(pid));
+    fn retain_pids(&mut self, live_pids: &HashSet<u32>, live_roots: &HashSet<u32>) {
+        self.prev_pids.retain(|pid, _| live_pids.contains(pid));
+        self.prev_roots.retain(|pid, _| live_roots.contains(pid));
     }
 }
 
 fn scan_windows_for_active_agent(
     sampler: &mut ProcessSampler,
     now_unix_ms: u64,
-) -> Option<AiAgentActivityDto> {
+) -> Option<(AiAgentActivityDto, bool)> {
     let self_pid = std::process::id();
     let windows = enum_visible_titled_windows();
     let fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
@@ -763,28 +1012,42 @@ fn scan_windows_for_active_agent(
     }
 
     if matched.is_empty() {
-        sampler.retain_pids(&[]);
+        let empty = HashSet::new();
+        sampler.retain_pids(&empty, &empty);
         return None;
     }
 
     let children_map = snapshot_process_children();
-    let live_pids: Vec<u32> = matched.iter().map(|(w, _)| w.pid).collect();
-    sampler.retain_pids(&live_pids);
+    let mut live_pids: HashSet<u32> = HashSet::new();
+    let mut live_roots: HashSet<u32> = HashSet::new();
 
-    let mut best: Option<(i32, AiAgentActivityDto)> = None;
+    let mut best: Option<(i32, AiAgentActivityDto, bool)> = None;
     let mut sampled_deltas: HashMap<u32, Option<ProcessActivityDelta>> = HashMap::new();
 
     for (win, profile) in matched {
-        let delta = *sampled_deltas.entry(win.pid).or_insert_with(|| {
-            let sample = collect_tree_sample(win.pid, &children_map);
-            sampler.sample_delta(win.pid, sample, now_unix_ms)
+        let is_foreground = win.hwnd == fg_hwnd;
+        live_roots.insert(win.pid);
+        let base_delta = *sampled_deltas.entry(win.pid).or_insert_with(|| {
+            let tree_samples = collect_tree_sample(win.pid, &children_map, &mut exe_cache);
+            for s in &tree_samples {
+                live_pids.insert(s.pid);
+            }
+            sampler.sample_tree_delta(win.pid, &tree_samples, now_unix_ms)
         });
-        let (status, detail) = detect_status_from_signals(&win.title, delta);
+        let delta = base_delta.map(|mut d| {
+            d.is_foreground = is_foreground;
+            d
+        });
+        let (status, detail, is_explicit) =
+            detect_status_from_signals(&win.title, profile.name, delta);
         if status == "idle" {
             continue;
         }
         let mut score = if status == "working" { 30 } else { 20 };
-        if win.hwnd == fg_hwnd {
+        if is_explicit {
+            score += 15;
+        }
+        if is_foreground {
             score += 15;
         }
         if has_braille_spinner(&win.title) {
@@ -801,12 +1064,13 @@ fn scan_windows_for_active_agent(
             hwnd: win.hwnd,
         };
         match &best {
-            Some((bs, _)) if score <= *bs => {}
-            _ => best = Some((score, dto)),
+            Some((bs, _, _)) if score <= *bs => {}
+            _ => best = Some((score, dto, is_explicit)),
         }
     }
 
-    best.map(|(_, dto)| dto)
+    sampler.retain_pids(&live_pids, &live_roots);
+    best.map(|(_, dto, is_explicit)| (dto, is_explicit))
 }
 
 /// Brings a detected AI agent window to the foreground, restoring it if minimized.
@@ -887,9 +1151,16 @@ impl AiAgentsController {
                         }
                     } else {
                         let now_ms = unix_now_ms();
-                        let observation = read_hook_file(&app_data_dir, now_ms)
-                            .or_else(|| scan_windows_for_active_agent(&mut sampler, now_ms));
-                        let next = tracker.update(observation, now_ms);
+                        let (observation, is_explicit) =
+                            match read_hook_file(&app_data_dir, now_ms) {
+                                Some(hook_dto) => (Some(hook_dto), true),
+                                None => match scan_windows_for_active_agent(&mut sampler, now_ms) {
+                                    Some((dto, explicit)) => (Some(dto), explicit),
+                                    None => (None, false),
+                                },
+                            };
+                        let next =
+                            tracker.update_with_confidence(observation, is_explicit, now_ms);
                         if last_emitted != next {
                             last_emitted = next.clone();
                             *latest_worker.write().unwrap_or_else(|e| e.into_inner()) = next.clone();
@@ -997,43 +1268,209 @@ mod tests {
 
     #[test]
     fn detects_status_from_braille_keywords_and_process_deltas() {
-        let (st_braille, detail) = detect_status_from_signals("⠋ Claude Code - reading files", None);
+        let (st_braille, detail, exp_braille) =
+            detect_status_from_signals("⠋ Claude Code - reading files", "Claude", None);
         assert_eq!(st_braille, "thinking");
+        assert!(exp_braille);
         assert_eq!(detail, "Claude Code - reading files");
 
-        let (st_think, _) = detect_status_from_signals("Gemini — Thinking...", None);
+        let (st_think, d_think, exp_think) =
+            detect_status_from_signals("Gemini — Thinking...", "Gemini", None);
         assert_eq!(st_think, "thinking");
+        assert!(exp_think);
+        assert_eq!(d_think, "Thinking...");
 
-        let (st_work, _) = detect_status_from_signals("Cursor - Running tests", None);
+        let (st_work, d_work, exp_work) =
+            detect_status_from_signals("Cursor - Running tests", "Cursor", None);
         assert_eq!(st_work, "working");
+        assert!(exp_work);
+        assert_eq!(d_work, "Running tests");
 
-        let heavy_io = ProcessActivityDelta {
-            cpu_delta_100ns: 100_000,
-            io_delta_bytes: 256 * 1024,
-            active_child_count: 2,
+        // Idle Electron IDE: moderate background tree CPU & disk I/O with 0 active workers -> idle
+        let idle_electron = ProcessActivityDelta {
+            tree_cpu_delta_100ns: 650_000, // 65 ms/s
+            tree_disk_io_delta_bytes: 80 * 1024, // 80 KB/s
+            worker_cpu_delta_100ns: 0,
+            worker_disk_io_delta_bytes: 0,
+            active_worker_count: 0,
             dt_ms: 1_000,
+            is_foreground: true,
         };
-        let (st_io, d_io) = detect_status_from_signals("Codex", Some(heavy_io));
+        let (st_idle_el, d_idle_el, exp_idle_el) = detect_status_from_signals(
+            "desarrollo - Lumina Glass - Antigravity",
+            "Antigravity",
+            Some(idle_electron),
+        );
+        assert_eq!(st_idle_el, "idle");
+        assert!(!exp_idle_el);
+        assert_eq!(d_idle_el, "desarrollo - Lumina Glass");
+        assert!(!d_idle_el.contains("subprocess active"));
+
+        // Heavy worker CPU/IO triggers working (heuristic) and never emits "subprocess active"
+        let heavy_worker = ProcessActivityDelta {
+            tree_cpu_delta_100ns: 3_000_000,
+            tree_disk_io_delta_bytes: 1_536 * 1024,
+            worker_cpu_delta_100ns: 2_600_000, // 260 ms/s
+            worker_disk_io_delta_bytes: 1_536 * 1024, // 1536 KB/s
+            active_worker_count: 2,
+            dt_ms: 1_000,
+            is_foreground: false,
+        };
+        let (st_io, d_io, exp_io) =
+            detect_status_from_signals("Codex", "Codex", Some(heavy_worker));
         assert_eq!(st_io, "working");
-        assert!(d_io.contains("2 subprocess"));
+        assert!(!exp_io);
+        assert_eq!(d_io, "");
+        assert!(!d_io.contains("subprocess active"));
 
-        let mod_cpu = ProcessActivityDelta {
-            cpu_delta_100ns: 400_000, // 40ms/s
-            io_delta_bytes: 0,
-            active_child_count: 0,
+        // Moderate worker CPU -> thinking (heuristic)
+        let mod_worker_cpu = ProcessActivityDelta {
+            tree_cpu_delta_100ns: 1_500_000,
+            tree_disk_io_delta_bytes: 0,
+            worker_cpu_delta_100ns: 1_400_000, // 140 ms/s
+            worker_disk_io_delta_bytes: 0,
+            active_worker_count: 1,
             dt_ms: 1_000,
+            is_foreground: false,
         };
-        let (st_cpu, _) = detect_status_from_signals("Claude", Some(mod_cpu));
+        let (st_cpu, _, exp_cpu) =
+            detect_status_from_signals("Claude", "Claude", Some(mod_worker_cpu));
         assert_eq!(st_cpu, "thinking");
+        assert!(!exp_cpu);
 
         let idle_delta = ProcessActivityDelta {
-            cpu_delta_100ns: 10_000, // 1ms/s
-            io_delta_bytes: 128,
-            active_child_count: 0,
+            tree_cpu_delta_100ns: 10_000,
+            tree_disk_io_delta_bytes: 128,
+            worker_cpu_delta_100ns: 0,
+            worker_disk_io_delta_bytes: 0,
+            active_worker_count: 0,
             dt_ms: 1_000,
+            is_foreground: false,
         };
-        let (st_idle, _) = detect_status_from_signals("Claude", Some(idle_delta));
+        let (st_idle, _, _) = detect_status_from_signals("Claude", "Claude", Some(idle_delta));
         assert_eq!(st_idle, "idle");
+    }
+
+    #[test]
+    fn filename_guard_ignores_keywords_in_filenames_and_paths() {
+        for title in [
+            "thinking.ts - Antigravity",
+            "working.rs - Cursor",
+            "src/planning/notes.md - Antigravity",
+            "working_notes.md - Antigravity",
+            "src\\executing\\runner.rs - Cursor",
+            "my-testing-helper.spec.ts - Antigravity",
+        ] {
+            let (status, detail, is_explicit) =
+                detect_status_from_signals(title, "Antigravity", None);
+            assert_eq!(status, "idle", "expected idle for title: {title}");
+            assert!(!is_explicit, "expected non-explicit for title: {title}");
+            assert!(!detail.contains("subprocess active"));
+        }
+    }
+
+    #[test]
+    fn clean_agent_detail_strips_redundant_name_and_subprocess_text() {
+        assert_eq!(
+            clean_agent_detail("desarrollo - Lumina Glass - Antigravity", "Antigravity"),
+            "desarrollo - Lumina Glass"
+        );
+        assert_eq!(clean_agent_detail("Antigravity", "Antigravity"), "");
+        assert_eq!(
+            clean_agent_detail("Cursor — Refactoring", "Cursor"),
+            "Refactoring"
+        );
+        assert_eq!(
+            clean_agent_detail("Claude | Building UI", "Claude"),
+            "Building UI"
+        );
+        assert!(!clean_agent_detail("desarrollo - Lumina Glass - Antigravity", "Antigravity")
+            .contains("subprocess active"));
+    }
+
+    #[test]
+    fn tracker_requires_two_consecutive_heuristic_polls_but_activates_explicit_immediately() {
+        let mut tracker = AgentActivityTracker::new();
+        let make_obs = |agent_id: &str, status: &str| AiAgentActivityDto {
+            active: true,
+            agent_id: agent_id.to_string(),
+            agent_name: agent_id.to_string(),
+            status: status.to_string(),
+            detail: "Lumina Glass".to_string(),
+            accent_hex: "#38bdf8".to_string(),
+            started_at_unix_ms: 0,
+            hwnd: 100,
+        };
+
+        // Single heuristic spike is ignored
+        let h1 = tracker.update_with_confidence(Some(make_obs("antigravity", "thinking")), false, 1_000);
+        assert!(!h1.active);
+        assert_eq!(h1.status, "idle");
+
+        // Idle resets streak
+        let _ = tracker.update_with_confidence(None, false, 2_000);
+        let h2 = tracker.update_with_confidence(Some(make_obs("antigravity", "thinking")), false, 3_000);
+        assert!(!h2.active);
+
+        // Different agent resets streak
+        let h3 = tracker.update_with_confidence(Some(make_obs("cursor", "working")), false, 4_000);
+        assert!(!h3.active);
+
+        // Second consecutive poll for the same agent activates
+        let h4 = tracker.update_with_confidence(Some(make_obs("cursor", "working")), false, 5_000);
+        assert!(h4.active);
+        assert_eq!(h4.agent_id, "cursor");
+        assert_eq!(h4.status, "working");
+
+        // Explicit signal activates immediately on poll 1
+        let mut explicit_tracker = AgentActivityTracker::new();
+        let e1 = explicit_tracker.update_with_confidence(
+            Some(make_obs("claude", "thinking")),
+            true,
+            10_000,
+        );
+        assert!(e1.active);
+        assert_eq!(e1.agent_id, "claude");
+        assert_eq!(e1.status, "thinking");
+    }
+
+    #[test]
+    fn worker_process_classification_excludes_ide_and_browser_helpers() {
+        for worker in [
+            "node.exe",
+            "python.exe",
+            "python3",
+            "cargo.exe",
+            "rustc.exe",
+            "git.exe",
+            "powershell.exe",
+            "pwsh.exe",
+            "cmd.exe",
+            "bash.exe",
+            "language_server_windows_x64.exe",
+            "claude.exe",
+            "codex.exe",
+            "esbuild.exe",
+            "rg.exe",
+        ] {
+            assert!(is_worker_process(worker), "expected worker: {worker}");
+        }
+        for helper in [
+            "Antigravity.exe",
+            "Cursor.exe",
+            "Windsurf.exe",
+            "chrome.exe",
+            "brave.exe",
+            "msedge.exe",
+            "firefox.exe",
+            "electron.exe",
+            "crashpad_handler.exe",
+            "msedgewebview2.exe",
+            "conhost.exe",
+            "",
+        ] {
+            assert!(!is_worker_process(helper), "expected non-worker: {helper}");
+        }
     }
 
     #[test]

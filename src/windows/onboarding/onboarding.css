@@ -132,7 +132,7 @@
   flex-direction: column;
   justify-content: center;
   gap: 14px;
-  animation: onboardingStepIn 260ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1));
+  animation: onboardingStepIn 260ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
 }
 
 @keyframes onboardingStepIn {

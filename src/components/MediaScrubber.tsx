@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useSliderLiquidDeform } from "./useSliderLiquidDeform";
 import "./slider-liquid.css";
 
@@ -52,12 +52,18 @@ export function MediaScrubber({
   const barRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
+  const userSeekUntilRef = useRef<number>(0);
   const [dragPct, setDragPct] = useState<number | null>(null);
   const [hovered, setHovered] = useState(false);
   const onScrubbingChangeRef = useRef(onScrubbingChange);
   onScrubbingChangeRef.current = onScrubbingChange;
   const onScrubPreviewRef = useRef(onScrubPreview);
   onScrubPreviewRef.current = onScrubPreview;
+
+  const markUserSeek = () => {
+    userSeekUntilRef.current =
+      (typeof performance !== "undefined" ? performance.now() : Date.now()) + 380;
+  };
 
   // Immediately clear any in-progress scrub when the active track changes
   useEffect(() => {
@@ -99,13 +105,20 @@ export function MediaScrubber({
   const progressPct =
     duration > 0 ? Math.max(0, Math.min(100, (effectivePos / duration) * 100)) : 0;
 
-  // Liquid elastic deformation ONLY on explicit user interactions (drag/click/wheel/key)
-  const { fillRef, trackDeformRef, pulseImpulse, pulseEdge } = useSliderLiquidDeform({
-    axis: "horizontal",
-    value: progressPct / 100,
-    disabled: !interactive || !hasSession || !canSeek || duration <= 0,
-    intensity: 0.9,
-  });
+  const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const isRecentUserSeek = nowMs < userSeekUntilRef.current;
+
+  // Liquid elastic deformation ONLY on explicit user interactions (drag/click/wheel/key);
+  // directFollow snaps cleanly during passive media playback without spring bounce.
+  const { fillRef, trackDeformRef, thumbRef, pulseImpulse, pulseEdge } =
+    useSliderLiquidDeform({
+      axis: "horizontal",
+      value: progressPct / 100,
+      isDragging: dragPct !== null,
+      directFollow: dragPct === null && !isRecentUserSeek,
+      disabled: !interactive || !hasSession || !canSeek || duration <= 0,
+      intensity: 0.9,
+    });
 
   const lastDragPctRef = useRef<number | null>(null);
   const effectivePosRef = useRef(effectivePos);
@@ -149,6 +162,7 @@ export function MediaScrubber({
         return;
       }
       pulseImpulseRef.current((next - cur) / dur, "wheel");
+      markUserSeek();
       onSeekRef.current(next);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -205,6 +219,7 @@ export function MediaScrubber({
               pulseEdge(-1);
             } else {
               pulseImpulse((next - effectivePos) / duration, "key");
+              markUserSeek();
               onSeek(next);
             }
           } else if (e.key === "ArrowRight") {
@@ -214,6 +229,7 @@ export function MediaScrubber({
               pulseEdge(1);
             } else {
               pulseImpulse((next - effectivePos) / duration, "key");
+              markUserSeek();
               onSeek(next);
             }
           } else if (e.key === "Home") {
@@ -222,6 +238,7 @@ export function MediaScrubber({
               pulseEdge(-1);
             } else {
               pulseImpulse(-effectivePos / duration, "key");
+              markUserSeek();
               onSeek(0);
             }
           } else if (e.key === "End") {
@@ -230,6 +247,7 @@ export function MediaScrubber({
               pulseEdge(1);
             } else {
               pulseImpulse((duration - effectivePos) / duration, "key");
+              markUserSeek();
               onSeek(duration);
             }
           }
@@ -257,6 +275,7 @@ export function MediaScrubber({
           const prevPct = duration > 0 ? Math.max(0, Math.min(1, effectivePos / duration)) : 0;
           lastDragPctRef.current = pct;
           draggingRef.current = true;
+          markUserSeek();
           setDragPct(pct);
           onScrubbingChange?.(true);
           onScrubPreview?.(pct * duration);
@@ -297,6 +316,7 @@ export function MediaScrubber({
           lastDragPctRef.current = null;
           draggingRef.current = false;
           onScrubPreview?.(null);
+          markUserSeek();
           setDragPct(null);
           onScrubbingChange?.(false);
           onSeek(pct * duration);
@@ -343,51 +363,52 @@ export function MediaScrubber({
           }}
         >
           <div
-            ref={fillRef}
-            className="slider-liquid-fill slider-liquid-fill-h"
             style={{
-              position: "relative",
+              position: "absolute",
+              inset: 0,
               overflow: "hidden",
-              width: `${progressPct}%`,
-              height: "100%",
               borderRadius: 999,
-              background:
-                isHighlighted && accentOnHover
-                  ? "var(--accent)"
-                  : isHighlighted
-                  ? "#ffffff"
-                  : "rgba(255, 255, 255, 0.94)",
-              boxShadow: isHighlighted
-                ? accentOnHover
-                  ? "0 0 10px var(--accent-glow)"
-                  : "0 0 10px rgba(255, 255, 255, 0.45)"
-                : "none",
-              transition:
-                dragPct !== null
-                  ? "none"
-                  : "width 140ms linear, background 150ms ease, box-shadow 180ms ease",
+              pointerEvents: "none",
             }}
           >
-            <span className="slider-liquid-bulge" aria-hidden="true" />
+            <div
+              ref={fillRef}
+              className="slider-liquid-fill slider-liquid-fill-h"
+              style={{
+                borderRadius: 999,
+                background:
+                  isHighlighted && accentOnHover
+                    ? "var(--accent)"
+                    : isHighlighted
+                    ? "#ffffff"
+                    : "rgba(255, 255, 255, 0.94)",
+                boxShadow: isHighlighted
+                  ? accentOnHover
+                    ? "0 0 10px var(--accent-glow)"
+                    : "0 0 10px rgba(255, 255, 255, 0.45)"
+                  : "none",
+                transition: "background 150ms ease, box-shadow 180ms ease",
+              }}
+            >
+              <span className="slider-liquid-meniscus" aria-hidden="true" />
+            </div>
           </div>
           {hasSession && canSeek && duration > 0 && (
-            <div
-              style={{
-                position: "absolute",
-                left: `${progressPct}%`,
-                top: "50%",
-                width: compact ? 10 : 11,
-                height: compact ? 10 : 11,
-                borderRadius: "50%",
-                background: "#ffffff",
-                boxShadow: "0 2px 8px rgba(0, 0, 0, 0.52)",
-                transform: `translate(-50%, -50%) scale(${isHighlighted ? 1 : 0})`,
-                opacity: isHighlighted ? 1 : 0,
-                pointerEvents: "none",
-                transition:
-                  "transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease",
-              }}
-            />
+            <div ref={thumbRef} className="slider-liquid-thumb-track-h">
+              <div
+                className="slider-liquid-thumb-dot"
+                style={
+                  {
+                    width: compact ? 10 : 11,
+                    height: compact ? 10 : 11,
+                    opacity: isHighlighted ? 1 : 0,
+                    "--thumb-scale": isHighlighted ? 1 : 0,
+                    transition:
+                      "transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease",
+                  } as CSSProperties
+                }
+              />
+            </div>
           )}
         </div>
       </div>

@@ -581,6 +581,7 @@ export interface NotchCompactViewProps {
   liveInlineContent?: ReactNode;
   activeAgent?: AiAgentActivityDto | null;
   onFocusAgent?: (hwnd: number) => void;
+  compactAgentOrbOnly?: boolean;
 }
 
 export function NotchCompactView({
@@ -599,6 +600,7 @@ export function NotchCompactView({
   liveInlineContent,
   activeAgent,
   onFocusAgent,
+  compactAgentOrbOnly = false,
 }: NotchCompactViewProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const showAgentPill = Boolean(
@@ -635,73 +637,81 @@ export function NotchCompactView({
           transformOrigin: "top left",
           zIndex: 2,
           display: "flex",
-          flexDirection: showAgentPill ? "row" : "column",
-          alignItems: showAgentPill ? "center" : undefined,
+          flexDirection: "column",
           pointerEvents: smartHidden && !expanded ? "none" : "auto",
         }}
       >
-        {showAgentPill && activeAgent && (
-          <button
-            type="button"
-            className={`notch-agent-pill status-${activeAgent.status}`}
-            style={{
-              ["--agent-accent" as string]: agentAccent,
-              opacity: smartHidden && !expanded ? 0 : 1,
-              pointerEvents: smartHidden && !expanded ? "none" : "auto",
-              marginLeft: 9,
-              flexShrink: 0,
-            } as CSSProperties}
-            title={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
-            aria-label={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onFocusAgent?.(activeAgent.hwnd);
-            }}
-          >
-            <span className="notch-agent-pill-orb" aria-hidden="true">
-              <span className="notch-agent-pill-core" />
-              {activeAgent.status === "working" && (
-                <span className="notch-agent-pill-orbit" />
-              )}
-            </span>
-            <span className="notch-agent-pill-label">{activeAgent.agentName}</span>
-          </button>
-        )}
         <div
           ref={headerInnerRef}
-          role="button"
-          tabIndex={0}
-          className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
-          aria-expanded={expanded}
-          aria-label={t("compact.expandNotch")}
-          onClick={onExpand}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              onExpand();
-            }
-          }}
           style={{
-            height: "100%",
-            width: showAgentPill ? undefined : "100%",
-            flex: showAgentPill ? 1 : undefined,
-            minWidth: showAgentPill ? 0 : undefined,
-            padding: showAgentPill ? "0 11px 0 8px" : "0 13px",
-            border: "none",
-            background: "transparent",
-            color: "inherit",
-            fontFamily: "inherit",
-            textAlign: "left",
-            display: "grid",
-            gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
+            display: "flex",
             alignItems: "center",
-            gap: 8,
-            cursor: "pointer",
+            width: "100%",
+            height: "100%",
             opacity: smartHidden && !expanded ? 0 : 1,
+            pointerEvents: smartHidden && !expanded ? "none" : "auto",
             transition: "opacity 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1))",
           }}
         >
-          {headerInner}
+          {showAgentPill && activeAgent && (
+            <button
+              type="button"
+              className={`notch-agent-pill status-${activeAgent.status}${compactAgentOrbOnly ? " orb-only" : ""}`}
+              style={{
+                ["--agent-accent" as string]: agentAccent,
+                marginLeft: compactAgentOrbOnly ? 8 : 9,
+                flexShrink: 0,
+              } as CSSProperties}
+              title={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
+              aria-label={`${activeAgent.agentName} · ${agentStatusLabel} — ${t("agentFocusHint")}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onFocusAgent?.(activeAgent.hwnd);
+              }}
+            >
+              <span className="notch-agent-pill-orb" aria-hidden="true">
+                <span className="notch-agent-pill-core" />
+                {activeAgent.status === "working" && (
+                  <span className="notch-agent-pill-orbit" />
+                )}
+              </span>
+              {!compactAgentOrbOnly && (
+                <span className="notch-agent-pill-label">{activeAgent.agentName}</span>
+              )}
+            </button>
+          )}
+          <div
+            role="button"
+            tabIndex={0}
+            className={isMediaPulsing && !expanded ? "media-pill-pulse" : undefined}
+            aria-expanded={expanded}
+            aria-label={t("compact.expandNotch")}
+            onClick={onExpand}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onExpand();
+              }
+            }}
+            style={{
+              height: "100%",
+              flex: 1,
+              minWidth: 0,
+              padding: showAgentPill ? "0 11px 0 8px" : "0 13px",
+              border: "none",
+              background: "transparent",
+              color: "inherit",
+              fontFamily: "inherit",
+              textAlign: "left",
+              display: "grid",
+              gridTemplateColumns: "minmax(0, 1fr) auto minmax(0, 1fr)",
+              alignItems: "center",
+              gap: 8,
+              cursor: "pointer",
+            }}
+          >
+            {headerInner}
+          </div>
         </div>
         {liveInlineContent}
       </div>
