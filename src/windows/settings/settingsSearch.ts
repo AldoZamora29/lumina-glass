@@ -125,7 +125,7 @@ export function buildSettingsSearchCatalog(lang: ResolvedLanguage): SettingsSear
       groupId: "notch-style",
       title: t("notch.visualStyleCard"),
       subtitle: t("notch.displayModeCard"),
-      keywords: "notch isla island macos expand expandir hover inteligente smart fijo fixed",
+      keywords: "notch isla island macos expand expandir hover inteligente smart fijo fixed liquido liquid gota droplet animaciones animations sutil subtle",
     },
     {
       id: "notch-media",

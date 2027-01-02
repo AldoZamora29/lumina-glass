@@ -565,6 +565,7 @@ mod tests {
         assert_eq!(bundle.settings.notif_screen_effect_intensity, "medium");
         assert_eq!(bundle.settings.notif_screen_effect_color, "app");
         assert_eq!(bundle.settings.notif_animation_style, "droplet");
+        assert_eq!(bundle.settings.notch_liquid_ui_style, "liquid");
         assert!(bundle.settings.dock_stacks.is_empty());
     }
 
@@ -629,6 +630,7 @@ mod tests {
         assert_eq!(v264.settings.notif_screen_effect_intensity, "medium");
         assert_eq!(v264.settings.notif_screen_effect_color, "app");
         assert_eq!(v264.settings.notif_animation_style, "droplet");
+        assert_eq!(v264.settings.notch_liquid_ui_style, "liquid");
 
         let v23_json = r#"{
             "schemaVersion": 1,
@@ -657,6 +659,7 @@ mod tests {
                 notif_screen_effect_intensity: "vivid".to_string(),
                 notif_screen_effect_color: "accent".to_string(),
                 notif_animation_style: "classic".to_string(),
+                notch_liquid_ui_style: "subtle".to_string(),
                 ..Default::default()
             },
             pinned_apps: vec![PinnedApp {
@@ -692,6 +695,7 @@ mod tests {
         assert_eq!(parsed.settings.notif_screen_effect_intensity, "vivid");
         assert_eq!(parsed.settings.notif_screen_effect_color, "accent");
         assert_eq!(parsed.settings.notif_animation_style, "classic");
+        assert_eq!(parsed.settings.notch_liquid_ui_style, "subtle");
         assert_eq!(parsed.pinned_apps, current.pinned_apps);
         assert_eq!(parsed.widgets.len(), 1);
         assert_eq!(parsed.widgets[0].note_text, "hello");

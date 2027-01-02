@@ -12,12 +12,15 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useMemo, type MutableRefObject, type ReactNode, type RefObject } from "react";
+import { useLiquidPillSpring } from "../../components/useLiquidPillSpring";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { NotchLiquidUiStyle } from "../../shared/settings";
 import type { NotchTab } from "./types";
 
 export interface NotchExpandedHeaderProps {
   lang: ResolvedLanguage;
+  liquidStyle?: NotchLiquidUiStyle;
   compactHeight: number;
   expanded: boolean;
   headerInner: ReactNode;
@@ -40,6 +43,7 @@ export interface NotchExpandedHeaderProps {
 
 export function NotchExpandedHeader({
   lang,
+  liquidStyle = "liquid",
   compactHeight,
   expanded,
   headerInner,
@@ -60,6 +64,11 @@ export function NotchExpandedHeader({
   children,
 }: NotchExpandedHeaderProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const tabPillRef = useLiquidPillSpring({
+    target: tabIndicator,
+    style: liquidStyle,
+    enabled: expanded && !showNotifications,
+  });
 
   const tabs: { id: NotchTab; label: string; icon: ReactNode }[] = [
     { id: "control", label: t("header.tab.control"), icon: <SlidersHorizontal size={10} /> },
@@ -139,11 +148,8 @@ export function NotchExpandedHeader({
         >
           {tabIndicator.ready && !showNotifications && (
             <span
-              className="notch-tab-indicator"
-              style={{
-                transform: `translate3d(${tabIndicator.left}px, 0, 0)`,
-                width: `${tabIndicator.width}px`,
-              }}
+              ref={tabPillRef}
+              className="notch-tab-indicator liquid-pill-indicator"
             />
           )}
           {tabs.map((tab) => {

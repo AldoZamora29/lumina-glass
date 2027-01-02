@@ -309,7 +309,7 @@ export function useNotchCompactHeader({
   const recentDl = downloads.recentCompleted[0] ?? null;
 
   const privacyDots = (privacy.micActive || privacy.camActive) ? (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+    <span className="notch-chip-droplet-pop" style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
       {privacy.micActive && (
         <button
           type="button"
@@ -382,6 +382,7 @@ export function useNotchCompactHeader({
   ) : recentDl ? (
     <button
       type="button"
+      className="notch-chip-droplet-pop"
       title={t("compact.downloadDone", { name: recentDl.fileName })}
       aria-label={t("compact.downloadOpenAria")}
       onClick={(e) => {
@@ -565,6 +566,7 @@ export function useNotchCompactHeader({
 
 export interface NotchCompactViewProps {
   lang: ResolvedLanguage;
+  hasActiveDownload?: boolean;
   compactPillRef: RefObject<HTMLDivElement | null>;
   headerInnerRef?: RefObject<HTMLDivElement | null>;
   compactDims: NotchCapsuleTarget;
@@ -586,6 +588,7 @@ export interface NotchCompactViewProps {
 
 export function NotchCompactView({
   lang,
+  hasActiveDownload = false,
   compactPillRef,
   headerInnerRef,
   compactDims,
@@ -656,7 +659,7 @@ export function NotchCompactView({
           {showAgentPill && activeAgent && (
             <button
               type="button"
-              className={`notch-agent-pill status-${activeAgent.status}${compactAgentOrbOnly ? " orb-only" : ""}`}
+              className={`notch-agent-pill notch-chip-droplet-pop status-${activeAgent.status}${compactAgentOrbOnly ? " orb-only" : ""}`}
               style={{
                 ["--agent-accent" as string]: agentAccent,
                 marginLeft: compactAgentOrbOnly ? 8 : 9,
@@ -714,6 +717,11 @@ export function NotchCompactView({
           </div>
         </div>
         {liveInlineContent}
+        {hasActiveDownload && !expanded && (
+          <div className="notch-dl-meniscus-track" aria-hidden="true">
+            <div className="notch-dl-meniscus-fill" />
+          </div>
+        )}
       </div>
     </>
   );

@@ -18,8 +18,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { QrCodeSvg } from "../../components/QrCodeSvg";
+import {
+  useLiquidPillSpring,
+  useMeasuredPillTarget,
+} from "../../components/useLiquidPillSpring";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { NotchLiquidUiStyle } from "../../shared/settings";
 
 export interface LanDropSessionDto {
   active: boolean;
@@ -75,6 +80,7 @@ export interface ClipboardEntryDto {
 
 interface ShelfTabProps {
   lang?: ResolvedLanguage;
+  liquidStyle?: NotchLiquidUiStyle;
   subTab: "files" | "clipboard";
   onSubTabChange: (t: "files" | "clipboard") => void;
   shelfFiles: ShelfFileInfo[];
@@ -96,6 +102,7 @@ interface ShelfTabProps {
 
 export function ShelfTab({
   lang = "es",
+  liquidStyle = "liquid",
   subTab,
   onSubTabChange,
   shelfFiles,
@@ -121,12 +128,60 @@ export function ShelfTab({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lanDrop, setLanDrop] = useState<LanDropSessionDto | null>(null);
   const [lanNowMs, setLanNowMs] = useState<number>(() => Date.now());
+  const [splashActive, setSplashActive] = useState(false);
+  const [freshPaths, setFreshPaths] = useState<Set<string>>(() => new Set());
   const prevSubTabRef = useRef<"files" | "clipboard">(subTab);
+  const subTabBtnRefs = useRef<Partial<Record<"files" | "clipboard", HTMLButtonElement | null>>>({});
+  const prevFilePathsRef = useRef<Set<string>>(new Set(shelfFiles.map((f) => f.path)));
+  const splashTimerRef = useRef<number | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; paths: string[] } | null>(null);
   const suppressClickRef = useRef(false);
   const copiedTimerRef = useRef<number | null>(null);
   const errorTimerRef = useRef<number | null>(null);
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const subTabPillTarget = useMeasuredPillTarget(
+    subTab,
+    (k) => subTabBtnRefs.current[k as "files" | "clipboard"],
+    [shelfFiles.length, clipboard.length, lang],
+    true
+  );
+  const subTabPillRef = useLiquidPillSpring({
+    target: subTabPillTarget,
+    style: liquidStyle,
+    enabled: true,
+  });
+
+  useEffect(() => {
+    const prev = prevFilePathsRef.current;
+    const added = new Set<string>();
+    for (const f of shelfFiles) {
+      if (!prev.has(f.path)) {
+        added.add(f.path);
+      }
+    }
+    prevFilePathsRef.current = new Set(shelfFiles.map((f) => f.path));
+    if (added.size > 0) {
+      setFreshPaths(added);
+      setSplashActive(true);
+      if (splashTimerRef.current !== null) {
+        window.clearTimeout(splashTimerRef.current);
+      }
+      splashTimerRef.current = window.setTimeout(() => {
+        splashTimerRef.current = null;
+        setSplashActive(false);
+        setFreshPaths(new Set());
+      }, 540);
+    }
+  }, [shelfFiles]);
+
+  useEffect(() => {
+    return () => {
+      if (splashTimerRef.current !== null) {
+        window.clearTimeout(splashTimerRef.current);
+        splashTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const showError = (err: unknown, fallback: string) => {
     setErrorMsg(extractErrorMsg(err, fallback));
@@ -382,8 +437,18 @@ export function ShelfTab({
 
       {/* Top Sub-Tab Switcher + Contextual Action */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div style={{ display: "flex", gap: 5 }}>
+        <div className="shelf-seg-track">
+          {subTabPillTarget.ready && (
+            <span
+              ref={subTabPillRef}
+              className="shelf-seg-indicator liquid-pill-indicator"
+              aria-hidden="true"
+            />
+          )}
           <button
+            ref={(el) => {
+              subTabBtnRefs.current.files = el;
+            }}
             type="button"
             className={`shelf-seg-btn ${subTab === "files" ? "active" : ""}`}
             onClick={() => switchSubTab("files")}
@@ -391,6 +456,9 @@ export function ShelfTab({
             <FolderOpen size={12} /> {t("shelf.tab.files", { count: shelfFiles.length })}
           </button>
           <button
+            ref={(el) => {
+              subTabBtnRefs.current.clipboard = el;
+            }}
             type="button"
             className={`shelf-seg-btn ${subTab === "clipboard" ? "active" : ""}`}
             onClick={() => switchSubTab("clipboard")}
@@ -501,7 +569,7 @@ export function ShelfTab({
       {subTab === "files" && (
         <div
           key={subTab}
-          className={`glass-tile glass-scroll shelf-subtab-panel ${isDragHovering ? "shelf-drag-active" : ""}`.trim()}
+          className={`glass-tile glass-scroll shelf-subtab-panel ${isDragHovering ? "shelf-liquid-tension" : ""} ${splashActive ? "shelf-drop-splash" : ""}`.trim()}
           style={{
             flex: 1,
             minHeight: 0,
@@ -555,7 +623,7 @@ export function ShelfTab({
             shelfFiles.map((file, i) => (
               <div
                 key={file.path}
-                className={`shelf-row ${i < 8 ? "shelf-item-enter" : ""}`.trim()}
+                className={`shelf-row ${freshPaths.has(file.path) ? "shelf-droplet-pop" : i < 8 ? "shelf-item-enter" : ""}`.trim()}
                 onPointerDown={(e) => {
                   if (e.button !== 0) return;
                   if ((e.target as HTMLElement).closest("button")) return;

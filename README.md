@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.9.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.9.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.9.0-x64-setup.exe)
+[![Descargar v2.10.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.10.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,21 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.9.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.9.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.9.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.10.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.10.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.10.0
+
+- **Paquete B — Notch 100% Líquido (selector `Líquido` / `Sutil` / `Off` en Ajustes → Notch):**
+  - **Dos micro-motores reutilizables 100% GPU (`src/components/`):**
+    - `useLiquidPillSpring.ts` (+ pruebas unitarias): resorte con sub-pasos (`dt <= 4 ms`) idéntico en 60/120/144/165/240 Hz, *squash & stretch* proporcional a la velocidad, destello suave `--pill-glow` y 0% CPU en reposo.
+    - `useLiquidTapRipple.ts` y `liquid-interactions.css`: onda radial táctil GPU desde el punto exacto del clic (`--tap-x`, `--tap-y`) y *press squash* sin `backdrop-filter`.
+  - **Refactor quirúrgico de `NotchControlTab.tsx` → `NotchControlQuickTiles.tsx`:** tiles rápidos con ondas táctiles y micro-gestos GPU en los iconos (inclinación de luna en No Molestar, pulso de ondas en Wi-Fi/Bluetooth, rebote elástico en Micrófono).
+  - **Física líquida extendida a todo el Notch (`notch-liquid-ui.css`):** pestañas principales (`NotchExpandedHeader`), selector y *splash*/tensión superficial en File Shelf (`ShelfTab`), botón Play/Pause con *morphing* elástico, selector multi-sesión SMTC y rebote direccional en carátula (`MusicTab`), selector Pomodoro + pulso respiratorio en ejecución + triple onda al finalizar (`ClockPomodoroTab`), *droplet pop* en chips dinámicos y menisco de descargas activas (`NotchCompactView`), colapso líquido suave al descartar notificaciones (`NotchNotificationsTab`) y cascada/reflejo especular en Clima (`NotchWeatherTab`).
+  - **Retrocompatibilidad y accesibilidad:** `notchLiquidUiStyle` con `#[serde(default)]`, validación en `sanitize_settings`, tests de regresión `.json` (`v2.0`–`v2.6.4`) y respeto total a `full`/`eco`/`solid` y `prefers-reduced-motion`.
 
 ---
 

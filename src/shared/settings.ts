@@ -12,6 +12,7 @@ export type NotifScreenEffect = "off" | "edge-glow" | "top-ripple" | "corner-hal
 export type NotifScreenEffectIntensity = "subtle" | "medium" | "vivid";
 export type NotifScreenEffectColor = "app" | "accent";
 export type NotifAnimationStyle = "droplet" | "classic";
+export type NotchLiquidUiStyle = "liquid" | "subtle" | "off";
 
 export interface DockStackConfig {
   id: string;
@@ -50,6 +51,7 @@ export interface AppSettings {
   notifScreenEffectIntensity: NotifScreenEffectIntensity;
   notifScreenEffectColor: NotifScreenEffectColor;
   notifAnimationStyle: NotifAnimationStyle;
+  notchLiquidUiStyle: NotchLiquidUiStyle;
   notchLiveActivitiesEnabled: boolean;
   notchShowAgentActivity: boolean;
   launchAtStartup: boolean;
@@ -128,6 +130,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notifScreenEffectIntensity: "medium",
   notifScreenEffectColor: "app",
   notifAnimationStyle: "droplet",
+  notchLiquidUiStyle: "liquid",
   notchLiveActivitiesEnabled: true,
   notchShowAgentActivity: true,
   launchAtStartup: false,
@@ -182,6 +185,19 @@ export function resolvePerformanceMode(
     return s.performanceMode;
   }
   return s.powerSaverMode ? "eco" : "full";
+}
+
+export function resolveLiquidUiIntensity(
+  style?: string | null,
+  reducedMotion = false
+): { style: NotchLiquidUiStyle; intensity: number } {
+  if (reducedMotion || style === "off") {
+    return { style: "off", intensity: 0 };
+  }
+  if (style === "subtle") {
+    return { style: "subtle", intensity: 0.45 };
+  }
+  return { style: "liquid", intensity: 1 };
 }
 
 export function applyAccentColor(hex: string): void {

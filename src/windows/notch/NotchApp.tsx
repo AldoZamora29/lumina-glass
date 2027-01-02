@@ -25,9 +25,11 @@ import { NOTCH_I18N } from "../../shared/i18n/notch";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
+  resolveLiquidUiIntensity,
   resolvePerformanceMode,
   type AppSettings,
 } from "../../shared/settings";
+import "./notch-liquid-ui.css";
 import {
   playLiveActivitySound,
   playNotifSound,
@@ -174,6 +176,25 @@ export function NotchApp() {
   const lang = useResolvedLanguage(settings.language);
   const langRef = useRef(lang);
   langRef.current = lang;
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return undefined;
+    }
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    }
+    return undefined;
+  }, []);
+  const liquidUi = resolveLiquidUiIntensity(settings.notchLiquidUiStyle, reducedMotion);
 
   const [notifAccentHex, setNotifAccentHex] = useState<string>(DEFAULT_APP_SETTINGS.accentColor);
   const [inlineBeadMeta, setInlineBeadMeta] = useState<{
@@ -2154,6 +2175,7 @@ export function NotchApp() {
   return (
     <div
       ref={outerRef}
+      data-liquid-ui={liquidUi.style}
       onMouseLeave={handleMouseLeave}
       onPointerDownCapture={(e) => {
         const target = e.target as HTMLElement | null;
@@ -2192,7 +2214,15 @@ export function NotchApp() {
           }
         });
       }}
-      style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}
+      style={
+        {
+          position: "relative",
+          width: "100vw",
+          height: "100vh",
+          overflow: "hidden",
+          ["--liquid-ui-intensity" as string]: String(liquidUi.intensity),
+        } as CSSProperties
+      }
     >
       {settings.notchEnabled && (
         <BackdropSurface
@@ -2214,6 +2244,7 @@ export function NotchApp() {
 
       <NotchCompactView
         lang={lang}
+        hasActiveDownload={hasActiveDownloads}
         compactPillRef={compactPillRef}
         headerInnerRef={compactHeaderInnerRef}
         compactDims={compactDims}
@@ -2303,6 +2334,7 @@ export function NotchApp() {
         >
           <NotchExpandedHeader
             lang={lang}
+            liquidStyle={liquidUi.style}
             compactHeight={compactDims.h}
             expanded={expanded}
             headerInner={compactHeaderInner}
@@ -2360,6 +2392,7 @@ export function NotchApp() {
                 {activeTab === "control" && (
                   <NotchControlTab
                     lang={lang}
+                    liquidStyle={liquidUi.style}
                     sysStatus={sysStatus}
                     btState={btState}
                     onBtStateChange={setBtState}
@@ -2414,6 +2447,7 @@ export function NotchApp() {
                 {activeTab === "music" && (
                   <MusicTab
                     lang={lang}
+                    liquidStyle={liquidUi.style}
                     media={media}
                     livePosition={livePosition}
                     seekHint={seekHint}
@@ -2442,6 +2476,7 @@ export function NotchApp() {
                 {activeTab === "clock" && (
                   <ClockPomodoroTab
                     lang={lang}
+                    liquidStyle={liquidUi.style}
                     now={now}
                     clock24h={settings.dockClock24h}
                     mode={pomoMode}
@@ -2472,6 +2507,7 @@ export function NotchApp() {
                 {activeTab === "shelf" && (
                   <ShelfTab
                     lang={lang}
+                    liquidStyle={liquidUi.style}
                     subTab={shelfSubTab}
                     onSubTabChange={setShelfSubTab}
                     shelfFiles={shelfFiles}

@@ -1,11 +1,16 @@
 import { Bell, ChevronLeft, ChevronRight, Minus, Pause, Play, Plus, RotateCcw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import {
+  useLiquidPillSpring,
+  useMeasuredPillTarget,
+} from "../../components/useLiquidPillSpring";
 import {
   createTranslator,
   getIntlLocale,
   type ResolvedLanguage,
 } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { NotchLiquidUiStyle } from "../../shared/settings";
 
 export type PomodoroMode = "focus" | "short" | "long";
 export type TimerKind = "pomodoro" | "quick";
@@ -41,6 +46,7 @@ export const DEFAULT_TIMER_STATE: TimerStateDto = {
 
 interface ClockPomodoroTabProps {
   lang?: ResolvedLanguage;
+  liquidStyle?: NotchLiquidUiStyle;
   now: Date;
   clock24h: boolean;
   mode: TimerMode;
@@ -59,6 +65,7 @@ interface ClockPomodoroTabProps {
 
 export function ClockPomodoroTab({
   lang = "es",
+  liquidStyle = "liquid",
   now,
   clock24h,
   mode,
@@ -76,7 +83,20 @@ export function ClockPomodoroTab({
 }: ClockPomodoroTabProps) {
   const [monthOffset, setMonthOffset] = useState(0);
   const [monthDir, setMonthDir] = useState<1 | -1>(1);
+  const pomoBtnRefs = useRef<Partial<Record<PomodoroMode, HTMLButtonElement | null>>>({});
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const activePomoKey = kind === "pomodoro" ? (mode as string) : null;
+  const pomoPillTarget = useMeasuredPillTarget(
+    activePomoKey,
+    (k) => pomoBtnRefs.current[k as PomodoroMode],
+    [lang],
+    kind === "pomodoro"
+  );
+  const pomoPillRef = useLiquidPillSpring({
+    target: pomoPillTarget,
+    style: liquidStyle,
+    enabled: kind === "pomodoro",
+  });
   const intlLocale = getIntlLocale(lang);
   const weekDays = [
     t("clock.wd.0"),
@@ -331,10 +351,20 @@ export function ClockPomodoroTab({
           transition: "border-color 200ms ease",
         }}
       >
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center" }}>
+        <div className="pomo-seg-track">
+          {pomoPillTarget.ready && kind === "pomodoro" && (
+            <span
+              ref={pomoPillRef}
+              className="pomo-seg-indicator liquid-pill-indicator"
+              aria-hidden="true"
+            />
+          )}
           {(Object.keys(POMODORO_PRESETS) as PomodoroMode[]).map((k) => (
             <button
               key={k}
+              ref={(el) => {
+                pomoBtnRefs.current[k] = el;
+              }}
               type="button"
               className={`pomo-pill ${kind === "pomodoro" && mode === k ? "active" : ""}`}
               onClick={() => onSelectMode(k)}
@@ -360,7 +390,13 @@ export function ClockPomodoroTab({
 
         {/* Progress Ring + Countdown / Finished Alert */}
         <div
-          className={isUrgent ? "timer-urgent-pulse" : undefined}
+          className={
+            isUrgent
+              ? "timer-urgent-pulse"
+              : running && !finished
+              ? "pomo-ring-breathing"
+              : undefined
+          }
           style={{
             position: "relative",
             width: 84,
@@ -370,6 +406,13 @@ export function ClockPomodoroTab({
             justifyContent: "center",
           }}
         >
+          {finished && (
+            <>
+              <span className="pomo-finish-wave" aria-hidden="true" />
+              <span className="pomo-finish-wave w2" aria-hidden="true" />
+              <span className="pomo-finish-wave w3" aria-hidden="true" />
+            </>
+          )}
           <div
             key={mode}
             className="pomo-mode-pop"

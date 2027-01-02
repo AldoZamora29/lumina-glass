@@ -179,6 +179,16 @@ export function NotchWeatherTab({
   const [hoveredHour, setHoveredHour] = useState<number | null>(null);
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
   const [showLocPermHint, setShowLocPermHint] = useState(false);
+  const [cityAnimSeq, setCityAnimSeq] = useState(0);
+  const prevCityRef = useRef<string>(weather.city || "");
+
+  useEffect(() => {
+    const nextCity = (weather.city || "").trim();
+    if (prevCityRef.current && nextCity && prevCityRef.current !== nextCity) {
+      setCityAnimSeq((n) => n + 1);
+    }
+    prevCityRef.current = nextCity;
+  }, [weather.city]);
 
   const mountedRef = useRef(true);
   const refreshDoneTimerRef = useRef<number | null>(null);
@@ -1150,7 +1160,8 @@ export function NotchWeatherTab({
       >
         {/* Hourly Forecast Strip */}
         <div
-          className="glass-tile"
+          key={`hourly-${cityAnimSeq}`}
+          className={`glass-tile weather-liquid-sheen${cityAnimSeq > 0 ? " weather-city-cascade" : ""}`}
           style={{
             height: 76,
             flexShrink: 0,
@@ -1220,7 +1231,8 @@ export function NotchWeatherTab({
 
         {/* 5-Day Forecast */}
         <div
-          className="glass-tile"
+          key={`daily-${cityAnimSeq}`}
+          className={`glass-tile weather-liquid-sheen${cityAnimSeq > 0 ? " weather-city-cascade" : ""}`}
           style={{
             flex: 1,
             minHeight: 0,
@@ -1228,6 +1240,7 @@ export function NotchWeatherTab({
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
+            animationDelay: cityAnimSeq > 0 ? "55ms" : undefined,
           }}
         >
           <span

@@ -1,16 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Bluetooth,
-  Camera,
-  ChevronRight,
-  Headphones,
-  Leaf,
-  Loader2,
   Lock,
   LogOut,
-  Mic,
-  MicOff,
   Moon,
   Music2,
   Pause,
@@ -19,10 +11,6 @@ import {
   RotateCcw,
   SkipBack,
   SkipForward,
-  Volume2,
-  VolumeX,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
@@ -38,7 +26,9 @@ import {
 } from "../../components/ConnectivitySubmenu";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { NotchLiquidUiStyle } from "../../shared/settings";
 import type { MediaState } from "./MusicTab";
+import { NotchControlQuickTiles } from "./NotchControlQuickTiles";
 
 export interface SystemStatusDto {
   keyboardLayout: string;
@@ -413,10 +403,12 @@ interface NotchControlTabProps {
   onScrubbingChange?: (scrubbing: boolean) => void;
   onMediaScrubbingChange?: (scrubbing: boolean) => void;
   onStatusChanged?: () => void;
+  liquidStyle?: NotchLiquidUiStyle;
 }
 
 export function NotchControlTab({
   lang = "es",
+  liquidStyle = "liquid",
   sysStatus,
   btState: btStateProp,
   onBtStateChange,
@@ -911,375 +903,39 @@ export function NotchControlTab({
           gap: 8,
         }}
       >
-        {/* Izquierda */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, minHeight: 0 }}>
-          {/* Arriba: Wi-Fi + Bluetooth */}
-          <div style={{ flex: 1, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7, minHeight: 0 }}>
-            <button
-              type="button"
-              className="cc-tile-btn"
-              onClick={() => setSubmenu("wifi")}
-              style={{
-                padding: "6px 8px",
-                gap: 3,
-                borderRadius: 14,
-                alignItems: "flex-start",
-                justifyContent: "center",
-                textAlign: "left",
-              }}
-              title={
-                sysStatus.wifiConnected
-                  ? t("control.wifiConnected", {
-                      ssid: sysStatus.wifiSsid || t("control.connected"),
-                      quality: sysStatus.wifiQualityLabel,
-                    })
-                  : t("control.wifiOpen")
-              }
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", gap: 4 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                  <span
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: "50%",
-                      background: sysStatus.wifiConnected
-                        ? "var(--accent)"
-                        : "rgba(255,255,255,0.14)",
-                      color: "#ffffff",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {sysStatus.wifiConnected ? <Wifi size={11.5} /> : <WifiOff size={11.5} />}
-                  </span>
-                  <span style={{ fontSize: 11, fontWeight: 650 }}>Wi-Fi</span>
-                </div>
-                <ChevronRight size={11} opacity={0.5} style={{ flexShrink: 0 }} />
-              </div>
-              <span
-                style={{
-                  fontSize: 9.5,
-                  color: "var(--text-secondary)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  width: "100%",
-                  paddingLeft: 1,
-                }}
-              >
-                {sysStatus.wifiConnected
-                  ? sysStatus.wifiSsid || t("control.connected")
-                  : t("control.noNetwork")}
-              </span>
-            </button>
-
-            <div
-              className="cc-tile-btn"
-              style={{
-                padding: "6px 8px",
-                gap: 3,
-                borderRadius: 14,
-                flexDirection: "column",
-                alignItems: "stretch",
-                justifyContent: "center",
-                minWidth: 0,
-                cursor: "default",
-              }}
-            >
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  width: "100%",
-                  gap: 5,
-                  minWidth: 0,
-                }}
-              >
-                <button
-                  type="button"
-                  disabled={btPending || !btRadioAvailable}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleQuickToggleBt();
-                  }}
-                  aria-label={btRadioOn ? t("control.btTurnOff") : t("control.btTurnOn")}
-                  aria-pressed={btRadioOn}
-                  title={
-                    !btRadioAvailable
-                      ? t("control.btUnavailableTooltip")
-                      : btRadioOn
-                      ? t("control.btTurnOff")
-                      : t("control.btTurnOn")
-                  }
-                  style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: "50%",
-                    border: "none",
-                    padding: 0,
-                    background: btRadioOn
-                      ? "rgba(96, 165, 250, 0.30)"
-                      : "rgba(255,255,255,0.14)",
-                    color: btRadioOn ? "#93c5fd" : "rgba(255,255,255,0.55)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    cursor: btPending || !btRadioAvailable ? "not-allowed" : "pointer",
-                    flexShrink: 0,
-                    transition: "background 140ms ease, color 140ms ease",
-                  }}
-                >
-                  {btPending ? (
-                    <Loader2 size={11} className="spin-anim" />
-                  ) : (
-                    <Bluetooth size={11.5} />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSubmenu("bluetooth")}
-                  title={
-                    btConnectedDevices.length > 0
-                      ? `Bluetooth: ${btConnectedDevices.map((d) => d.name).join(", ")}`
-                      : t("control.btOpen")
-                  }
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    border: "none",
-                    background: "transparent",
-                    color: "inherit",
-                    fontFamily: "inherit",
-                    padding: 0,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 2,
-                    textAlign: "left",
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: 10.6,
-                      fontWeight: 650,
-                      whiteSpace: "nowrap",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                    }}
-                  >
-                    Bluetooth
-                  </span>
-                  <ChevronRight size={11} opacity={0.5} style={{ flexShrink: 0 }} />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setSubmenu("bluetooth")}
-                title={
-                  btConnectedDevices.length > 0
-                    ? btConnectedDevices.map((d) => d.name).join(", ")
-                    : btSubtitle
-                }
-                style={{
-                  width: "100%",
-                  border: "none",
-                  background: "transparent",
-                  fontFamily: "inherit",
-                  padding: "0 0 0 1px",
-                  cursor: "pointer",
-                  textAlign: "left",
-                  fontSize: 9.5,
-                  color:
-                    btConnectedDevices.length > 0
-                      ? "#bfdbfe"
-                      : "var(--text-secondary)",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  display: "block",
-                }}
-              >
-                {btSubtitle}
-              </button>
-            </div>
-          </div>
-
-          {/* Abajo: 3×2 acciones rápidas (Captura, Silenciar, Ahorro, No Molestar, Micrófono, Audio) */}
-          <div
-            style={{
-              height: 62,
-              display: "grid",
-              gridTemplateColumns: "repeat(3, 1fr)",
-              gridTemplateRows: "repeat(2, 1fr)",
-              gap: 4,
-              flexShrink: 0,
-            }}
-          >
-            <button
-              type="button"
-              className="cc-tile-btn"
-              onClick={() => {
-                void handleScreenshot();
-              }}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9.2,
-                fontWeight: 620,
-                minWidth: 0,
-              }}
-              title={t("control.tile.screenshotTooltip")}
-            >
-              <Camera size={11.5} style={{ flexShrink: 0 }} />
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.screenshot")}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`cc-tile-btn ${audio.muted ? "active" : ""}`}
-              onClick={toggleMute}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9.2,
-                fontWeight: 620,
-                minWidth: 0,
-              }}
-              aria-pressed={audio.muted}
-              title={audio.muted ? t("control.tile.unmuteTooltip") : t("control.tile.muteTooltip")}
-            >
-              {audio.muted ? (
-                <VolumeX size={11.5} style={{ flexShrink: 0 }} />
-              ) : (
-                <Volume2 size={11.5} style={{ flexShrink: 0 }} />
-              )}
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.mute")}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`cc-tile-btn ${energySaverOn ? "active" : ""}`}
-              onClick={() => {
-                void toggleEnergySaver();
-              }}
-              disabled={energyBusy}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9.2,
-                fontWeight: 620,
-                minWidth: 0,
-                background: energySaverOn ? "rgba(52, 211, 153, 0.88)" : undefined,
-                borderColor: energySaverOn ? "rgba(110, 231, 183, 0.9)" : undefined,
-                color: energySaverOn ? "#062118" : undefined,
-              }}
-              aria-pressed={energySaverOn}
-              title={energySaverOn ? t("control.tile.saverOffTooltip") : t("control.tile.saverOnTooltip")}
-            >
-              <Leaf size={11.5} style={{ flexShrink: 0 }} />
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.saver")}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`cc-tile-btn ${dndEnabled ? "active" : ""}`}
-              onClick={handleToggleDndClick}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9,
-                fontWeight: 620,
-                minWidth: 0,
-                background: dndEnabled ? "rgba(139, 92, 246, 0.38)" : undefined,
-                borderColor: dndEnabled ? "rgba(167, 139, 250, 0.65)" : undefined,
-                color: dndEnabled ? "#ede9fe" : undefined,
-              }}
-              aria-pressed={dndEnabled}
-              title={dndEnabled ? t("control.tile.dndOffTooltip") : t("control.tile.dndOnTooltip")}
-            >
-              <Moon size={11} style={{ flexShrink: 0 }} />
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.dnd")}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className={`cc-tile-btn ${micMuted ? "active" : ""}`}
-              onClick={handleToggleMicClick}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9,
-                fontWeight: 620,
-                minWidth: 0,
-                background: micMuted ? "rgba(239, 68, 68, 0.32)" : undefined,
-                borderColor: micMuted ? "rgba(248, 113, 113, 0.55)" : undefined,
-                color: micMuted ? "#fecaca" : undefined,
-              }}
-              aria-pressed={micMuted}
-              title={micMuted ? t("control.tile.micOnTooltip") : t("control.tile.micOffTooltip")}
-            >
-              {micMuted ? (
-                <MicOff size={11} style={{ flexShrink: 0 }} />
-              ) : (
-                <Mic size={11} style={{ flexShrink: 0 }} />
-              )}
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.mic")}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              className="cc-tile-btn"
-              onClick={() => setSubmenu("audio")}
-              style={{
-                padding: "0 4px",
-                borderRadius: 10,
-                flexDirection: "row",
-                justifyContent: "center",
-                gap: 3.5,
-                fontSize: 9.2,
-                fontWeight: 620,
-                minWidth: 0,
-              }}
-              title={t("control.tile.audioTooltip")}
-            >
-              <Headphones size={11.5} style={{ flexShrink: 0 }} />
-              <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {t("control.tile.audio")}
-              </span>
-            </button>
-          </div>
-        </div>
+        {/* Izquierda: Tiles rápidos extraídos */}
+        <NotchControlQuickTiles
+          lang={lang}
+          liquidStyle={liquidStyle}
+          wifiConnected={sysStatus.wifiConnected}
+          wifiSsid={sysStatus.wifiSsid}
+          wifiQualityLabel={sysStatus.wifiQualityLabel}
+          btRadioAvailable={btRadioAvailable}
+          btRadioOn={btRadioOn}
+          btPending={btPending}
+          btConnectedNames={btConnectedDevices.map((d) => d.name)}
+          btSubtitle={btSubtitle}
+          audioMuted={audio.muted}
+          energySaverOn={energySaverOn}
+          energyBusy={energyBusy}
+          dndEnabled={dndEnabled}
+          micMuted={micMuted}
+          onOpenWifiSubmenu={() => setSubmenu("wifi")}
+          onOpenBluetoothSubmenu={() => setSubmenu("bluetooth")}
+          onQuickToggleBt={() => {
+            void handleQuickToggleBt();
+          }}
+          onScreenshot={() => {
+            void handleScreenshot();
+          }}
+          onToggleMute={toggleMute}
+          onToggleEnergySaver={() => {
+            void toggleEnergySaver();
+          }}
+          onToggleDnd={handleToggleDndClick}
+          onToggleMic={handleToggleMicClick}
+          onOpenAudioSubmenu={() => setSubmenu("audio")}
+        />
 
         {/* Derecha: Mini Reproductor igual al del Centro de Control del Dock */}
         <div

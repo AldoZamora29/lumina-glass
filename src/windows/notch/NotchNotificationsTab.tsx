@@ -294,12 +294,16 @@ export function NotchNotificationsTab({
             return (
             <div
               key={key}
+              className={`notif-card-collapse-wrap${exiting ? " is-exiting" : ""}`}
+            >
+            <div className="notif-card-collapse-inner">
+            <div
               role="button"
               tabIndex={0}
               title={t("notif.openAppTooltip", {
                 app: item.appName || t("notif.appFallback"),
               })}
-              className={`shelf-row notif-card-interactive ${exiting ? "notif-card-exiting" : enterClass}`.trim()}
+              className={`shelf-row notif-card-interactive ${exiting ? "notif-card-liquid-exit" : enterClass}`.trim()}
               onClick={() => {
                 if (!exiting) onOpenApp?.(item);
               }}
@@ -435,6 +439,8 @@ export function NotchNotificationsTab({
               >
                 <X size={11.5} />
               </button>
+            </div>
+            </div>
             </div>
             );
           })}

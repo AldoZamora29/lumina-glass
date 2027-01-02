@@ -155,6 +155,10 @@ fn default_notif_animation_style() -> String {
     "droplet".to_string()
 }
 
+fn default_notch_liquid_ui_style() -> String {
+    "liquid".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -193,6 +197,8 @@ pub struct AppSettings {
     pub notif_screen_effect_color: String,
     #[serde(default = "default_notif_animation_style")]
     pub notif_animation_style: String,
+    #[serde(default = "default_notch_liquid_ui_style")]
+    pub notch_liquid_ui_style: String,
     #[serde(default = "default_true")]
     pub notch_live_activities_enabled: bool,
     #[serde(default = "default_true")]
@@ -277,6 +283,7 @@ impl Default for AppSettings {
             notif_screen_effect_intensity: default_notif_screen_effect_intensity(),
             notif_screen_effect_color: default_notif_screen_effect_color(),
             notif_animation_style: default_notif_animation_style(),
+            notch_liquid_ui_style: default_notch_liquid_ui_style(),
             notch_live_activities_enabled: true,
             notch_show_agent_activity: true,
             media_art_bg_opacity: 0.25,
@@ -394,6 +401,11 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
     s.notif_animation_style = match anim_style.as_str() {
         "droplet" | "classic" => anim_style,
         _ => default_notif_animation_style(),
+    };
+    let liquid_ui = s.notch_liquid_ui_style.trim().to_ascii_lowercase();
+    s.notch_liquid_ui_style = match liquid_ui.as_str() {
+        "liquid" | "subtle" | "off" => liquid_ui,
+        _ => default_notch_liquid_ui_style(),
     };
     s.notch_smart_hide_delay_ms = s.notch_smart_hide_delay_ms.clamp(300, 15000);
     s.media_art_bg_opacity = clamp_finite(s.media_art_bg_opacity, 0.25, 0.0, 0.85);
@@ -1118,5 +1130,29 @@ mod tests {
         assert_eq!(valid.notif_screen_effect_intensity, "vivid");
         assert_eq!(valid.notif_screen_effect_color, "accent");
         assert_eq!(valid.notif_animation_style, "classic");
+    }
+
+    #[test]
+    fn notch_liquid_ui_style_defaults_and_sanitizes() {
+        let legacy: AppSettings = serde_json::from_str(r#"{ "notchEnabled": true }"#).unwrap();
+        assert_eq!(legacy.notch_liquid_ui_style, "liquid");
+
+        let subtle = sanitize_settings(AppSettings {
+            notch_liquid_ui_style: " SUBTLE ".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(subtle.notch_liquid_ui_style, "subtle");
+
+        let off = sanitize_settings(AppSettings {
+            notch_liquid_ui_style: "off".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(off.notch_liquid_ui_style, "off");
+
+        let invalid = sanitize_settings(AppSettings {
+            notch_liquid_ui_style: "bouncy".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(invalid.notch_liquid_ui_style, "liquid");
     }
 }

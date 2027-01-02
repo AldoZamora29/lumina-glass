@@ -9,11 +9,17 @@ import {
   SkipBack,
   SkipForward,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AmbientArtBackdrop } from "../../components/AmbientArtBackdrop";
 import { MediaScrubber } from "../../components/MediaScrubber";
+import {
+  useLiquidPillSpring,
+  useMeasuredPillTarget,
+} from "../../components/useLiquidPillSpring";
+import { useLiquidTapRipple } from "../../components/useLiquidTapRipple";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
+import type { NotchLiquidUiStyle } from "../../shared/settings";
 import { AppleLyricsPanel } from "./AppleLyricsPanel";
 import type { TranslatedLyricsDto } from "./types";
 import type { MediaSessionInfoDto } from "./useNotchLiveActivities";
@@ -79,6 +85,7 @@ export const EMPTY_MEDIA_STATE: MediaState = {
 
 interface MusicTabProps {
   lang?: ResolvedLanguage;
+  liquidStyle?: NotchLiquidUiStyle;
   media: MediaState;
   livePosition: number;
   seekHint?: string | null;
@@ -99,6 +106,7 @@ interface MusicTabProps {
 
 export function MusicTab({
   lang = "es",
+  liquidStyle = "liquid",
   media,
   livePosition,
   seekHint,
@@ -131,7 +139,24 @@ export function MusicTab({
   const lyricsRef = useRef<SyncedLyricsDto | null>(null);
   lyricsRef.current = lyrics;
   const translateReqIdRef = useRef(0);
+  const sessionBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const tapRipple = useLiquidTapRipple(liquidStyle);
+  const activeSessionKey =
+    sessions && sessions.length > 1
+      ? sessions.find((s) => s.isSelected)?.aumid ?? sessions[0]?.aumid ?? null
+      : null;
+  const sessionPillTarget = useMeasuredPillTarget(
+    activeSessionKey,
+    (k) => sessionBtnRefs.current[k],
+    [sessions?.length ?? 0, lang],
+    Boolean(sessions && sessions.length > 1)
+  );
+  const sessionPillRef = useLiquidPillSpring({
+    target: sessionPillTarget,
+    style: liquidStyle,
+    enabled: Boolean(sessions && sessions.length > 1),
+  });
   const defaultTargetLang = lang === "es" ? "es" : "en";
 
   const runTranslateLyrics = useCallback(
@@ -379,8 +404,9 @@ export function MusicTab({
       type="button"
       key={trackSwapSeq > 0 ? `art-${trackSwapSeq}` : "art"}
       className={`music-art-frame ${sizeClass} ${media.isPlaying ? "playing" : ""} ${
-        trackSwapSeq > 0 ? "pop" : ""
+        trackSwapSeq > 0 ? "liquid-art-bounce" : ""
       } ${media.hasSession ? "clickable" : ""}`}
+      style={{ ["--swap-dir" as string]: trackSwapDir } as CSSProperties}
       disabled={!media.hasSession}
       title={
         media.hasSession
@@ -472,21 +498,33 @@ export function MusicTab({
           style={{ position: "relative", zIndex: 2, flexShrink: 0 }}
         >
           <span className="music-source-label">{t("music.sourcesLabel")}</span>
-          {sessions.map((sess) => (
-            <button
-              key={sess.aumid}
-              type="button"
-              role="tab"
-              aria-selected={sess.isSelected}
-              aria-label={t("music.switchSourceAria", { source: sess.appName })}
-              title={sess.title ? `${sess.appName} — ${sess.title}` : sess.appName}
-              className={`music-source-chip ${sess.isSelected ? "active" : ""}`}
-              onClick={() => onSelectSession(sess.aumid)}
-            >
-              <span className={`music-source-dot ${sess.isPlaying ? "playing" : ""}`} />
-              <span>{sess.appName}</span>
-            </button>
-          ))}
+          <div className="music-source-pills">
+            {sessionPillTarget.ready && (
+              <span
+                ref={sessionPillRef}
+                className="music-source-indicator liquid-pill-indicator"
+                aria-hidden="true"
+              />
+            )}
+            {sessions.map((sess) => (
+              <button
+                key={sess.aumid}
+                ref={(el) => {
+                  sessionBtnRefs.current[sess.aumid] = el;
+                }}
+                type="button"
+                role="tab"
+                aria-selected={sess.isSelected}
+                aria-label={t("music.switchSourceAria", { source: sess.appName })}
+                title={sess.title ? `${sess.appName} — ${sess.title}` : sess.appName}
+                className={`music-source-chip ${sess.isSelected ? "active" : ""}`}
+                onClick={() => onSelectSession(sess.aumid)}
+              >
+                <span className={`music-source-dot ${sess.isPlaying ? "playing" : ""}`} />
+                <span>{sess.appName}</span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -598,8 +636,11 @@ export function MusicTab({
               </button>
               <button
                 type="button"
-                className="media-play-btn"
+                className={`media-play-btn liquid-tap-target liquid-play-morph ${
+                  media.isPlaying ? "is-playing" : "is-paused"
+                }`}
                 style={lyricsOpen ? { width: 35, height: 35 } : { width: 40, height: 40 }}
+                onPointerDown={tapRipple.onPointerDown}
                 onClick={onPlayPause}
                 title={media.isPlaying ? t("music.pause") : t("music.play")}
               >

@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
-import type { AppSettings } from "../../../shared/settings";
+import type { AppSettings, NotchLiquidUiStyle } from "../../../shared/settings";
 import {
   SectionHeader,
   SettingRow,
@@ -126,6 +126,29 @@ export function NotchSection({
               </div>
             )}
           </div>
+
+          <SettingRow
+            label={t("notch.liquidUiLabel")}
+            desc={t("notch.liquidUiDesc")}
+            disabled={!settings.notchEnabled}
+          >
+            <SettingSegmented<NotchLiquidUiStyle>
+              ariaLabel={t("notch.liquidUiLabel")}
+              disabled={!settings.notchEnabled}
+              value={
+                settings.notchLiquidUiStyle === "subtle" ||
+                settings.notchLiquidUiStyle === "off"
+                  ? settings.notchLiquidUiStyle
+                  : "liquid"
+              }
+              onChange={(val) => setField("notchLiquidUiStyle", val)}
+              options={[
+                { value: "liquid", label: t("notch.liquidUiLiquid") },
+                { value: "subtle", label: t("notch.liquidUiSubtle") },
+                { value: "off", label: t("notch.liquidUiOff") },
+              ]}
+            />
+          </SettingRow>
         </div>
       </SettingsGroup>
 

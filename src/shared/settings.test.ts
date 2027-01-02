@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { applyAccentColor, DEFAULT_APP_SETTINGS, resolvePerformanceMode } from "./settings";
+import {
+  applyAccentColor,
+  DEFAULT_APP_SETTINGS,
+  resolveLiquidUiIntensity,
+  resolvePerformanceMode,
+} from "./settings";
 
 const originalDocument = globalThis.document;
 
@@ -26,6 +31,7 @@ describe("AppSettings defaults & accent color", () => {
     expect(DEFAULT_APP_SETTINGS.notifScreenEffectIntensity).toBe("medium");
     expect(DEFAULT_APP_SETTINGS.notifScreenEffectColor).toBe("app");
     expect(DEFAULT_APP_SETTINGS.notifAnimationStyle).toBe("droplet");
+    expect(DEFAULT_APP_SETTINGS.notchLiquidUiStyle).toBe("liquid");
     expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.dockDisplayMode);
     expect(["floating", "notch", "full-width"]).toContain(DEFAULT_APP_SETTINGS.dockVisualStyle);
     expect("captureMode" in DEFAULT_APP_SETTINGS).toBe(false);
@@ -69,5 +75,32 @@ describe("AppSettings defaults & accent color", () => {
         powerSaverMode: false,
       })
     ).toBe("full");
+  });
+
+  it("resolves notchLiquidUiStyle intensity and respects reduced motion", () => {
+    expect(resolveLiquidUiIntensity("liquid", false)).toEqual({
+      style: "liquid",
+      intensity: 1,
+    });
+    expect(resolveLiquidUiIntensity("subtle", false)).toEqual({
+      style: "subtle",
+      intensity: 0.45,
+    });
+    expect(resolveLiquidUiIntensity("off", false)).toEqual({
+      style: "off",
+      intensity: 0,
+    });
+    expect(resolveLiquidUiIntensity("liquid", true)).toEqual({
+      style: "off",
+      intensity: 0,
+    });
+    expect(resolveLiquidUiIntensity("subtle", true)).toEqual({
+      style: "off",
+      intensity: 0,
+    });
+    expect(resolveLiquidUiIntensity("invalid", false)).toEqual({
+      style: "liquid",
+      intensity: 1,
+    });
   });
 });
