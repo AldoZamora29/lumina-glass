@@ -1,0 +1,443 @@
+.screen-fx-root {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  user-select: none;
+}
+
+.screen-fx-scene {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  --fx-r: 56;
+  --fx-g: 189;
+  --fx-b: 248;
+  --fx-opacity: 0.72;
+  --fx-glow-opacity: 0.34;
+  --fx-stroke: 5;
+  --fx-scale: 1;
+}
+
+.screen-fx-scene.intensity-subtle {
+  --fx-opacity: 0.46;
+  --fx-glow-opacity: 0.2;
+  --fx-stroke: 3.5;
+  --fx-scale: 0.88;
+}
+
+.screen-fx-scene.intensity-medium {
+  --fx-opacity: 0.76;
+  --fx-glow-opacity: 0.36;
+  --fx-stroke: 5.5;
+  --fx-scale: 1;
+}
+
+.screen-fx-scene.intensity-vivid {
+  --fx-opacity: 0.96;
+  --fx-glow-opacity: 0.56;
+  --fx-stroke: 8;
+  --fx-scale: 1.18;
+}
+
+/* 1. Edge Glow — Dual liquid beams running from top Notch down left/right edges to bottom */
+.screen-fx-edge-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.screen-fx-edge-aura,
+.screen-fx-edge-beam,
+.screen-fx-edge-core {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 290 1200;
+  stroke-dashoffset: 310;
+  opacity: 0;
+  will-change: stroke-dashoffset, opacity;
+}
+
+.screen-fx-edge-aura {
+  stroke: rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.58));
+  stroke-width: calc(var(--fx-stroke) * 4.4);
+  animation: screenFxEdgeTravel 1.65s cubic-bezier(0.22, 0.72, 0.26, 1) forwards;
+}
+
+.screen-fx-edge-beam {
+  stroke: rgba(var(--fx-r), var(--fx-g), var(--fx-b), var(--fx-opacity));
+  stroke-width: calc(var(--fx-stroke) * 1.45);
+  animation: screenFxEdgeTravel 1.65s cubic-bezier(0.22, 0.72, 0.26, 1) forwards;
+}
+
+.screen-fx-edge-core {
+  stroke: rgba(255, 255, 255, calc(var(--fx-opacity) * 0.92));
+  stroke-width: calc(var(--fx-stroke) * 0.45);
+  stroke-dasharray: 185 1200;
+  stroke-dashoffset: 210;
+  animation: screenFxEdgeCoreTravel 1.65s cubic-bezier(0.22, 0.72, 0.26, 1) forwards;
+}
+
+.screen-fx-origin-bloom {
+  position: absolute;
+  top: -54px;
+  width: 440px;
+  height: 120px;
+  transform: translate3d(-50%, 0, 0) scale(0.75);
+  transform-origin: center top;
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center top,
+    rgba(255, 255, 255, calc(var(--fx-opacity) * 0.55)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 1.1)) 42%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 76%
+  );
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxOriginBloom 1.1s cubic-bezier(0.18, 0.85, 0.28, 1) forwards;
+}
+
+.screen-fx-bottom-meet {
+  position: absolute;
+  bottom: -42px;
+  left: 50%;
+  width: 520px;
+  height: 92px;
+  transform: translate3d(-50%, 0, 0) scaleX(0.45);
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center bottom,
+    rgba(255, 255, 255, calc(var(--fx-opacity) * 0.42)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.95)) 48%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 78%
+  );
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxBottomMeet 0.72s ease-out 0.92s forwards;
+}
+
+@keyframes screenFxEdgeTravel {
+  0% {
+    stroke-dashoffset: 310;
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 0.92;
+  }
+  100% {
+    stroke-dashoffset: -1040;
+    opacity: 0;
+  }
+}
+
+@keyframes screenFxEdgeCoreTravel {
+  0% {
+    stroke-dashoffset: 210;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  72% {
+    opacity: 0.85;
+  }
+  100% {
+    stroke-dashoffset: -1040;
+    opacity: 0;
+  }
+}
+
+@keyframes screenFxOriginBloom {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scale(0.55);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(calc(1.05 * var(--fx-scale)));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scale(calc(1.5 * var(--fx-scale)));
+  }
+}
+
+@keyframes screenFxBottomMeet {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scaleX(0.35);
+  }
+  32% {
+    opacity: 0.95;
+    transform: translate3d(-50%, 0, 0) scaleX(calc(1.05 * var(--fx-scale)));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scaleX(calc(1.42 * var(--fx-scale)));
+  }
+}
+
+/* 2. Top Ripple — Translucent droplet wave radiating downward from Notch */
+.screen-fx-ripple-band {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 150px;
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.88)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.25)) 48%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 100%
+  );
+  transform-origin: center top;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxRippleBand 1.25s cubic-bezier(0.2, 0.82, 0.28, 1) forwards;
+}
+
+.screen-fx-ripple-ring {
+  position: absolute;
+  top: 0;
+  width: 340px;
+  height: 170px;
+  border-radius: 0 0 999px 999px;
+  border: calc(var(--fx-stroke) * 0.52 * 1px) solid
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), var(--fx-opacity));
+  border-top: none;
+  box-shadow:
+    inset 0 -8px 24px rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.7)),
+    0 4px 26px rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.65));
+  transform-origin: center top;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxRippleWave 1.32s cubic-bezier(0.16, 0.82, 0.28, 1) forwards;
+}
+
+.screen-fx-ripple-ring.is-inner {
+  border-color: rgba(255, 255, 255, calc(var(--fx-opacity) * 0.82));
+  border-width: calc(var(--fx-stroke) * 0.28 * 1px);
+  animation-delay: 0.14s;
+  animation-duration: 1.22s;
+}
+
+.screen-fx-ripple-specular {
+  position: absolute;
+  top: 0;
+  width: 420px;
+  height: 6px;
+  border-radius: 0 0 999px 999px;
+  background: linear-gradient(
+    to right,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), var(--fx-opacity)) 24%,
+    rgba(255, 255, 255, calc(var(--fx-opacity) * 0.95)) 50%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), var(--fx-opacity)) 76%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 100%
+  );
+  transform-origin: center top;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxSpecularSweep 0.95s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+@keyframes screenFxRippleBand {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.25);
+  }
+  20% {
+    opacity: 1;
+    transform: scaleY(calc(1 * var(--fx-scale)));
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(calc(1.38 * var(--fx-scale)));
+  }
+}
+
+@keyframes screenFxRippleWave {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scale(0.42, 0.26);
+  }
+  14% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0)
+      scale(calc(3.6 * var(--fx-scale)), calc(2.15 * var(--fx-scale)));
+  }
+}
+
+@keyframes screenFxSpecularSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scaleX(0.35);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scaleX(calc(1.4 * var(--fx-scale)));
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 0, 0) scaleX(calc(2.9 * var(--fx-scale)));
+  }
+}
+
+/* 3. Corner Halo — Soft breathing glow along top edge and 4 corners */
+.screen-fx-halo-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 112px;
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.95)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.22)) 48%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 100%
+  );
+  transform-origin: center top;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxHaloBreath 1.55s ease-in-out forwards;
+}
+
+.screen-fx-corner {
+  position: absolute;
+  width: 34vw;
+  height: 34vh;
+  max-width: 520px;
+  max-height: 360px;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: screenFxCornerBreath 1.55s ease-in-out forwards;
+}
+
+.screen-fx-corner.tl {
+  top: 0;
+  left: 0;
+  transform-origin: top left;
+  background: radial-gradient(
+    ellipse at top left,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-opacity) * 0.56)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.36)) 40%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 74%
+  );
+}
+
+.screen-fx-corner.tr {
+  top: 0;
+  right: 0;
+  transform-origin: top right;
+  background: radial-gradient(
+    ellipse at top right,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-opacity) * 0.56)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.36)) 40%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 74%
+  );
+}
+
+.screen-fx-corner.bl {
+  bottom: 0;
+  left: 0;
+  transform-origin: bottom left;
+  background: radial-gradient(
+    ellipse at bottom left,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-opacity) * 0.42)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.28)) 40%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 74%
+  );
+}
+
+.screen-fx-corner.br {
+  bottom: 0;
+  right: 0;
+  transform-origin: bottom right;
+  background: radial-gradient(
+    ellipse at bottom right,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-opacity) * 0.42)) 0%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), calc(var(--fx-glow-opacity) * 0.28)) 40%,
+    rgba(var(--fx-r), var(--fx-g), var(--fx-b), 0) 74%
+  );
+}
+
+@keyframes screenFxHaloBreath {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.75);
+  }
+  26% {
+    opacity: 1;
+    transform: scaleY(calc(1.06 * var(--fx-scale)));
+  }
+  60% {
+    opacity: 0.72;
+    transform: scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleY(0.84);
+  }
+}
+
+@keyframes screenFxCornerBreath {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(calc(1.08 * var(--fx-scale)));
+  }
+  62% {
+    opacity: 0.68;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.88);
+  }
+}
+
+/* Reduced motion fallback */
+@media (prefers-reduced-motion: reduce) {
+  .screen-fx-edge-aura,
+  .screen-fx-edge-beam,
+  .screen-fx-edge-core,
+  .screen-fx-origin-bloom,
+  .screen-fx-bottom-meet,
+  .screen-fx-ripple-band,
+  .screen-fx-ripple-ring,
+  .screen-fx-ripple-specular,
+  .screen-fx-halo-top,
+  .screen-fx-corner {
+    animation: screenFxReducedFade 0.65s ease-out forwards !important;
+    stroke-dasharray: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+}
+
+@keyframes screenFxReducedFade {
+  0% {
+    opacity: 0;
+  }
+  25% {
+    opacity: var(--fx-opacity);
+  }
+  100% {
+    opacity: 0;
+  }
+}

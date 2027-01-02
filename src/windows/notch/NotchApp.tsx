@@ -19,12 +19,20 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
-import { useResolvedLanguage } from "../../shared/i18n";
+import { Bell } from "lucide-react";
+import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
+import { NOTCH_I18N } from "../../shared/i18n/notch";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
+  resolvePerformanceMode,
   type AppSettings,
 } from "../../shared/settings";
+import {
+  playLiveActivitySound,
+  playNotifSound,
+  type LiveActivitySoundKind,
+} from "../../shared/soundEngine";
 import {
   ClockPomodoroTab,
   DEFAULT_TIMER_STATE,
@@ -52,6 +60,14 @@ import { NotchNotificationsTab } from "./NotchNotificationsTab";
 import { NotchToastBanner } from "./NotchToastBanner";
 import { NotchLiveActivityBanner } from "./NotchLiveActivityBanner";
 import { computeInlineLiveCapsule } from "./btVisuals";
+import {
+  INLINE_DROPLET_MERGE_MS,
+  NOTIF_PULSE_DURATION_MS,
+  computeInlineDropletMergeFrame,
+  computeNotifPulseFrame,
+  resolveNotificationColorRgb01,
+  computeToastDropletFrame,
+} from "./notifDroplet";
 import {
   useNotchLiveActivities,
   type LiveActivityItem,
@@ -156,6 +172,102 @@ export function NotchApp() {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const lang = useResolvedLanguage(settings.language);
+  const langRef = useRef(lang);
+  langRef.current = lang;
+
+  const [notifAccentHex, setNotifAccentHex] = useState<string>(DEFAULT_APP_SETTINGS.accentColor);
+  const [inlineBeadMeta, setInlineBeadMeta] = useState<{
+    iconDataUrl: string | null;
+    colorHex: string;
+  } | null>(null);
+  const notifPulseRef = useRef<[number, number, number, number, number]>([0, 0, 0, 0, 0]);
+  const notifPulseStateRef = useRef<{
+    active: boolean;
+    startedAt: number;
+    r: number;
+    g: number;
+    b: number;
+  }>({ active: false, startedAt: 0, r: 0.22, g: 0.74, b: 0.97 });
+  const inlineBeadStateRef = useRef<{
+    active: boolean;
+    startedAt: number;
+  }>({ active: false, startedAt: 0 });
+  const inlineBeadElRef = useRef<HTMLDivElement | null>(null);
+
+  const handleLiveSound = useCallback((kind: LiveActivitySoundKind) => {
+    const s = settingsRef.current;
+    playLiveActivitySound(kind, {
+      enabled: s.notifSoundLiveActivities !== false,
+      volume: s.notifSoundVolume ?? 0.65,
+      dndEnabled: s.dndEnabled,
+    });
+  }, []);
+
+  const handleNewNotificationFx = useCallback(
+    (item: { iconDataUrl?: string | null }, meta: { forcePreview: boolean }) => {
+      const s = settingsRef.current;
+      const forcePreview = meta.forcePreview;
+
+      // 1. Glass Foley Web Audio
+      playNotifSound(s.notifSoundPreset ?? "liquid-drop", {
+        volume: s.notifSoundVolume ?? 0.65,
+        dndEnabled: s.dndEnabled,
+        forcePreview,
+      });
+
+      const triggerVisuals = (hex: string, rgb01: [number, number, number]) => {
+        setNotifAccentHex(hex);
+        notifPulseStateRef.current = {
+          active: true,
+          startedAt: performance.now(),
+          r: rgb01[0],
+          g: rgb01[1],
+          b: rgb01[2],
+        };
+        const style = s.notchNotificationStyle ?? "inline";
+        const anim = s.notifAnimationStyle ?? "droplet";
+        if (style === "inline" && anim === "droplet" && !expandedRef.current) {
+          inlineBeadStateRef.current = {
+            active: true,
+            startedAt: performance.now(),
+          };
+          setInlineBeadMeta({
+            iconDataUrl: item.iconDataUrl ?? null,
+            colorHex: hex,
+          });
+        }
+        wakeSpringRef.current?.();
+
+        if (s.notifScreenEffect && s.notifScreenEffect !== "off") {
+          void invoke("trigger_notif_screen_fx", {
+            effect: s.notifScreenEffect,
+            colorHex: hex,
+            intensity: s.notifScreenEffectIntensity ?? "medium",
+            forcePreview,
+          }).catch(() => {});
+        }
+      };
+
+      const initial = resolveNotificationColorRgb01({
+        mode: s.notifScreenEffectColor ?? "app",
+        accentHex: s.accentColor,
+        extractedRgb: null,
+      });
+      if ((s.notifScreenEffectColor ?? "app") === "app" && item.iconDataUrl) {
+        void extractDominantColor(item.iconDataUrl).then((rgb) => {
+          const resolved = resolveNotificationColorRgb01({
+            mode: settingsRef.current.notifScreenEffectColor ?? "app",
+            accentHex: settingsRef.current.accentColor,
+            extractedRgb: rgb,
+          });
+          triggerVisuals(resolved.hex, resolved.rgb01);
+        });
+      } else {
+        triggerVisuals(initial.hex, initial.rgb01);
+      }
+    },
+    []
+  );
 
   // Ephemeral Live Activities (Bluetooth, USB removable drives, AI agents, Virtual Desktops)
   const {
@@ -166,12 +278,14 @@ export function NotchApp() {
     dismissNotificationById: dismissInlineNotificationById,
     clearInlineNotifications,
     updateVirtualDesktop: updateLiveVirtualDesktop,
+    bannerHovered: liveBannerHovered,
     setBannerHovered: setLiveBannerHovered,
   } = useNotchLiveActivities({
     enabled: settings.notchLiveActivitiesEnabled !== false,
     expanded,
     dndEnabled: settings.dndEnabled,
     agentActivityEnabled: settings.notchShowAgentActivity !== false,
+    onLiveSound: handleLiveSound,
   });
   const handleFocusAgent = useCallback((hwnd: number) => {
     if (!hwnd) return;
@@ -208,6 +322,10 @@ export function NotchApp() {
     setRenderedToast,
     toastIconBroken,
     setToastIconBroken,
+    toastDurationMs,
+    toastSeq,
+    toastHovered,
+    setToastHovered,
     notifPulseSeq,
     notifRinging,
     notifToastRef,
@@ -219,6 +337,7 @@ export function NotchApp() {
     clearAllNotifications,
     handleOpenToast,
     clearToastBanner,
+    triggerSimulatedNotification,
   } = useNotchNotifications({
     settingsRef,
     notchNotificationStyle: settings.notchNotificationStyle,
@@ -227,10 +346,13 @@ export function NotchApp() {
     onWakeSmart: wakeSmartNow,
     onWakeSpring: triggerWakeSpring,
     onOpenNotifications: openNotificationsPanel,
+    onNewNotification: handleNewNotificationFx,
     pushInlineNotification,
     dismissInlineNotificationById,
     clearInlineNotifications,
   });
+  const triggerSimulatedNotifRef = useRef(triggerSimulatedNotification);
+  triggerSimulatedNotifRef.current = triggerSimulatedNotification;
 
   // Media SMTC hook (playback state, multi-session selector, timeline extrapolation, crossfade)
   const {
@@ -358,8 +480,9 @@ export function NotchApp() {
       topFillet: compactDims.f,
     },
   ]);
+  const baseOpticsRef = useRef<GlassOptics>(optics);
+  baseOpticsRef.current = optics;
   const opticsRef = useRef<GlassOptics>(optics);
-  opticsRef.current = optics;
   const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const musicBandsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const adaptiveTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
@@ -744,6 +867,7 @@ export function NotchApp() {
       applyAccentColor(ev.payload.accentColor);
       if (ev.payload.glassOptics) {
         const resolvedOptics = applyOpticsFromSettings(ev.payload.glassOptics);
+        baseOpticsRef.current = resolvedOptics;
         opticsRef.current = resolvedOptics;
         setOptics(resolvedOptics);
       }
@@ -775,9 +899,30 @@ export function NotchApp() {
       setClipboard(ev.payload)
     );
     const unlistenOptics = listen<GlassOptics>("glass:optics", (ev) => {
+      baseOpticsRef.current = ev.payload;
       opticsRef.current = ev.payload;
       setOptics(ev.payload);
       requestRenderRef.current?.();
+    });
+    const unlistenTestNotif = listen("notch:test-notification", () => {
+      if (cancelled) return;
+      if (expandedRef.current) {
+        collapseImmediately();
+      }
+      const tr = createTranslator(NOTCH_I18N, langRef.current);
+      const id = `test-${Date.now()}`;
+      triggerSimulatedNotifRef.current(
+        {
+          id,
+          appName: "Lumina Glass",
+          title: tr("notifTest.title"),
+          body: tr("notifTest.body"),
+          timestampMs: Date.now(),
+          aumid: "",
+          iconDataUrl: null,
+        },
+        { forcePreview: true }
+      );
     });
     const unlistenAudioReactive = listen<AudioReactivePayload>("audio:reactive", (ev) => {
       if (cancelled || !ev.payload) return;
@@ -938,6 +1083,7 @@ export function NotchApp() {
           setSettings(s);
           applyAccentColor(s.accentColor);
           const resolvedOptics = applyOpticsFromSettings(s.glassOptics);
+          baseOpticsRef.current = resolvedOptics;
           opticsRef.current = resolvedOptics;
           setOptics(resolvedOptics);
           if (isNotchTab(s.notchDefaultTab)) {
@@ -1043,6 +1189,7 @@ export function NotchApp() {
       unlistenMetrics,
       unlistenClip,
       unlistenOptics,
+      unlistenTestNotif,
       unlistenAudioReactive,
       unlistenPrivacy,
       unlistenDownloads,
@@ -1514,13 +1661,30 @@ export function NotchApp() {
         }
       }
 
+      const ps = notifPulseStateRef.current;
+      let pulseSettled = true;
+      if (ps.active) {
+        const pf = computeNotifPulseFrame(nowMs - ps.startedAt, NOTIF_PULSE_DURATION_MS);
+        if (pf.active) {
+          notifPulseRef.current = [ps.r, ps.g, ps.b, pf.strength, pf.phase];
+          pulseSettled = false;
+        } else {
+          ps.active = false;
+          notifPulseRef.current = [0, 0, 0, 0, 0];
+        }
+      } else {
+        notifPulseRef.current = [0, 0, 0, 0, 0];
+      }
+
       const settled =
         compactSettled &&
         expandSettled &&
         liveSettled &&
         toastSettled &&
         musicSettled &&
-        tintSettled;
+        tintSettled &&
+        pulseSettled &&
+        !inlineBeadStateRef.current.active;
       const tp = tm.p;
       const lp = Math.max(0, Math.min(1, lm.p));
 
@@ -1647,6 +1811,9 @@ export function NotchApp() {
         toastHeightRef.current = measuredToastH;
       }
       const toastH = toastHeightRef.current || 58;
+      const baseSmoothK = baseOpticsRef.current.smoothK;
+      let dynSmoothK = baseSmoothK;
+      const animStyle = settingsRef.current.notifAnimationStyle ?? "droplet";
 
       const showingBanner =
         renderedLiveRef.current === null && renderedToastRef.current !== null;
@@ -1657,22 +1824,80 @@ export function NotchApp() {
         !isExpandedTarget &&
         em.phase === "closed"
       ) {
-        const TOAST_W = 336;
-        const TOAST_GAP = 8;
-        const sx = 0.86 + 0.14 * tp;
-        const sy = 0.84 + 0.16 * tp;
-        const tw = TOAST_W * sx;
-        const th = toastH * sy;
-        const tx = (WIN_W - tw) / 2;
-        const ty = cur.y + cur.h + TOAST_GAP - (1 - tp) * 14;
-        nextCapsules.push({ x: tx, y: ty, w: tw, h: th, radius: 16 });
-        if (toastCardRef.current) {
-          toastCardRef.current.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-          toastCardRef.current.style.transformOrigin = "top left";
-          toastCardRef.current.style.opacity = Math.min(1, Math.max(0, tp * 1.15)).toFixed(3);
+        const frame = computeToastDropletFrame({
+          p: tp,
+          velocity: tm.v,
+          style: animStyle,
+          notchRect: { x: capX, y: capY, w: capW, h: capH, r: capR },
+          toastW: 336,
+          toastH,
+          winW: WIN_W,
+          baseSmoothK,
+          toastGap: 8,
+        });
+        if (frame.visible) {
+          dynSmoothK = Math.max(dynSmoothK, frame.smoothK);
+          nextCapsules.push({
+            x: frame.x,
+            y: frame.y,
+            w: frame.w,
+            h: frame.h,
+            radius: frame.radius,
+          });
+          if (toastCardRef.current) {
+            toastCardRef.current.style.transform = `translate3d(${frame.x.toFixed(1)}px, ${frame.y.toFixed(1)}px, 0) scale(${frame.scaleX.toFixed(4)}, ${frame.scaleY.toFixed(4)})`;
+            toastCardRef.current.style.transformOrigin = "top left";
+            toastCardRef.current.style.opacity = frame.opacity.toFixed(3);
+          }
+        } else if (toastCardRef.current) {
+          toastCardRef.current.style.opacity = "0";
         }
       } else if (toastCardRef.current) {
         toastCardRef.current.style.opacity = "0";
+      }
+
+      // Satellite droplet bead for inline droplet-merge notifications
+      const ib = inlineBeadStateRef.current;
+      if (ib.active && !fsHidden && !isExpandedTarget && em.phase === "closed") {
+        const progress = (nowMs - ib.startedAt) / INLINE_DROPLET_MERGE_MS;
+        const bead = computeInlineDropletMergeFrame({
+          progress,
+          notchRect: { x: capX, y: capY, w: capW, h: capH, r: capR },
+          baseSmoothK,
+          beadSize: 34,
+        });
+        if (bead.visible) {
+          dynSmoothK = Math.max(dynSmoothK, bead.smoothK);
+          if (nextCapsules.length < 4) {
+            nextCapsules.push({
+              x: bead.x,
+              y: bead.y,
+              w: bead.size,
+              h: bead.size,
+              radius: bead.radius,
+            });
+          }
+          if (inlineBeadElRef.current) {
+            const cx = bead.x + bead.size * 0.5 - 17;
+            const cy = bead.y + bead.size * 0.5 - 17;
+            inlineBeadElRef.current.style.transform = `translate3d(${cx.toFixed(1)}px, ${cy.toFixed(1)}px, 0) scale(${bead.scale.toFixed(3)})`;
+            inlineBeadElRef.current.style.opacity = bead.opacity.toFixed(3);
+          }
+        } else {
+          ib.active = false;
+          if (inlineBeadElRef.current) {
+            inlineBeadElRef.current.style.opacity = "0";
+          }
+        }
+      } else {
+        if (ib.active) ib.active = false;
+        if (inlineBeadElRef.current) {
+          inlineBeadElRef.current.style.opacity = "0";
+        }
+      }
+
+      if (Math.abs(opticsRef.current.smoothK - dynSmoothK) > 0.05) {
+        opticsRef.current = { ...baseOpticsRef.current, smoothK: dynSmoothK };
       }
 
       capsulesRef.current = notchExiting ? [] : nextCapsules;
@@ -1747,6 +1972,7 @@ export function NotchApp() {
           const tDims = liveActive && activeLiveRef.current
             ? computeInlineLiveCapsule(activeLiveRef.current, isMacNotchRef.current, COMPACT_Y)
             : compactDimsRef.current;
+          const beadPad = inlineBeadStateRef.current.active ? 56 : 0;
           const maxW = Math.max(cur.w, tDims.w, toastActive ? 336 : 0);
           const filPad = isMacNotchRef.current ? Math.ceil(Math.max(cur.f, tDims.f)) : 0;
           const tx = (WIN_W - maxW) / 2;
@@ -1757,7 +1983,7 @@ export function NotchApp() {
           sendBackdropRoi([
             Math.round(Math.max(0, tx - 28 - filPad)),
             0,
-            Math.round(Math.min(WIN_W, maxW + 56 + filPad * 2)),
+            Math.round(Math.min(WIN_W, maxW + 56 + filPad * 2 + beadPad)),
             Math.round(Math.min(WIN_H, roiBottom)),
           ]);
         }
@@ -1976,6 +2202,7 @@ export function NotchApp() {
           musicReactiveRef={musicReactiveRef}
           musicBandsRef={musicBandsRef}
           adaptiveTintRef={adaptiveTintRef}
+          notifPulseRef={notifPulseRef}
           opticsRef={opticsRef}
           onTelemetry={setTelemetry}
           performanceMode={settings.performanceMode}
@@ -2019,10 +2246,35 @@ export function NotchApp() {
                 openExpanded({ notifications: true });
               }}
               onDismissNotification={dismissNotification}
+              progressPaused={liveBannerHovered}
+              notifAccentHex={notifAccentHex}
             />
           ) : null
         }
       />
+
+      {/* Satellite droplet bead for inline droplet-merge notifications */}
+      <div
+        ref={inlineBeadElRef}
+        className={`notch-droplet-bead${resolvePerformanceMode(settings) === "solid" ? " is-solid" : ""}`}
+        aria-hidden="true"
+        style={
+          {
+            ["--bead-color" as string]: inlineBeadMeta?.colorHex ?? notifAccentHex,
+          } as CSSProperties
+        }
+      >
+        {inlineBeadMeta?.iconDataUrl ? (
+          <img
+            src={inlineBeadMeta.iconDataUrl}
+            alt=""
+            draggable={false}
+            style={{ width: 18, height: 18, objectFit: "contain" }}
+          />
+        ) : (
+          <Bell size={14} color={inlineBeadMeta?.colorHex ?? notifAccentHex} />
+        )}
+      </div>
 
       {/* Fixed-layout GPU-composited Expanded Notch Shell (484×310, zero layout thrashing) */}
       {renderedExpanded && (
@@ -2303,6 +2555,19 @@ export function NotchApp() {
           onIconError={() => setToastIconBroken(true)}
           onOpen={handleOpenToast}
           onDismiss={dismissNotification}
+          durationMs={toastDurationMs}
+          progressKey={toastSeq}
+          paused={toastHovered}
+          accentHex={notifAccentHex}
+          onMouseEnter={() => {
+            smartHiddenRef.current = false;
+            setSmartHidden(false);
+            clearCollapseTimer();
+            setToastHovered(true);
+          }}
+          onMouseLeave={() => {
+            setToastHovered(false);
+          }}
         />
       )}
     </div>

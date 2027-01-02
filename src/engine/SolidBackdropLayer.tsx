@@ -7,6 +7,7 @@ export interface SolidBackdropLayerProps {
   windowId: string;
   active: boolean;
   capsulesRef: MutableRefObject<GlassCapsule[]>;
+  notifPulseRef?: MutableRefObject<[number, number, number, number, number]>;
   animatingRef?: MutableRefObject<boolean>;
   requestRenderRef?: MutableRefObject<(() => void) | null>;
 }
@@ -22,12 +23,15 @@ export function SolidBackdropLayer({
   windowId,
   active,
   capsulesRef,
+  notifPulseRef,
   animatingRef,
   requestRenderRef,
 }: SolidBackdropLayerProps) {
   const capElsRef = useRef<Array<HTMLDivElement | null>>([null, null, null, null]);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const notifPulsePropRef = useRef(notifPulseRef);
+  notifPulsePropRef.current = notifPulseRef;
   const animatingPropRef = useRef(animatingRef);
   animatingPropRef.current = animatingRef;
   const wakeRef = useRef<(() => void) | null>(null);
@@ -87,6 +91,21 @@ export function SolidBackdropLayer({
         el.style.transform = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0)`;
         el.style.opacity = "1";
         el.style.visibility = "visible";
+
+        if (i === 0) {
+          const np = notifPulsePropRef.current?.current;
+          if (np && np[3] > 0.002) {
+            const rr = Math.round(np[0] * 255);
+            const gg = Math.round(np[1] * 255);
+            const bb = Math.round(np[2] * 255);
+            const s = np[3];
+            el.style.borderColor = `rgba(${rr}, ${gg}, ${bb}, ${(0.3 + 0.65 * s).toFixed(3)})`;
+            el.style.boxShadow = `0 0 ${Math.round(14 + 14 * s)}px rgba(${rr}, ${gg}, ${bb}, ${(0.45 * s).toFixed(3)}), inset 0 0 ${Math.round(8 + 8 * s)}px rgba(${rr}, ${gg}, ${bb}, ${(0.22 * s).toFixed(3)})`;
+          } else {
+            el.style.borderColor = "";
+            el.style.boxShadow = "";
+          }
+        }
       }
     };
 

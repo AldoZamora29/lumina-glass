@@ -34,6 +34,7 @@ export function BackdropSurface({
         windowId={props.windowId}
         active={props.active}
         capsulesRef={props.capsulesRef}
+        notifPulseRef={props.notifPulseRef}
         animatingRef={props.animatingRef}
         requestRenderRef={props.requestRenderRef}
       />

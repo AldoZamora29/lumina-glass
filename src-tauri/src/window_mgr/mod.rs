@@ -5,6 +5,7 @@ pub mod ephemeral;
 pub mod fullscreen;
 pub mod onboarding;
 pub mod overlay;
+pub mod screen_fx;
 pub mod side_hud;
 pub mod spotlight;
 pub mod widgets;

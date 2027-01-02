@@ -162,6 +162,8 @@ export interface NotchLiveActivityBannerProps {
   onOpenNotification?: (item: NotificationItemDto) => void;
   onDismissNotification?: (id: string | number) => void;
   onFocusAgent?: (hwnd: number) => void;
+  progressPaused?: boolean;
+  notifAccentHex?: string;
 }
 
 export function NotchLiveActivityBanner({
@@ -175,6 +177,8 @@ export function NotchLiveActivityBanner({
   onOpenNotification,
   onDismissNotification,
   onFocusAgent,
+  progressPaused = false,
+  notifAccentHex,
 }: NotchLiveActivityBannerProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
   const [ejectState, setEjectState] = useState<"idle" | "busy" | "done" | "error">("idle");
@@ -400,6 +404,10 @@ export function NotchLiveActivityBanner({
 
       {activity.kind === "notification" && (() => {
         const item = activity.payload;
+        const barColor =
+          notifAccentHex && /^#[0-9a-fA-F]{6}$/.test(notifAccentHex)
+            ? notifAccentHex
+            : "var(--accent)";
         return (
           <div
             role="button"
@@ -427,11 +435,11 @@ export function NotchLiveActivityBanner({
                   style={{ width: "100%", height: "100%", objectFit: "contain", padding: 3 }}
                 />
               ) : (
-                <Bell size={15} />
+                <Bell size={15} color={barColor} />
               )}
             </div>
             <div className="notch-live-meta">
-              <div className="notch-live-kicker">
+              <div className="notch-live-kicker" style={{ color: barColor }}>
                 {item.appName || t("toast.defaultApp")}
               </div>
               <div className="notch-live-title" title={item.title || item.body}>
@@ -459,6 +467,18 @@ export function NotchLiveActivityBanner({
             >
               <X size={12} />
             </button>
+            <div className="notch-notif-progress-track is-inline" aria-hidden="true">
+              <div
+                key={activity.key}
+                className={`notch-notif-progress-fill${progressPaused ? " is-paused" : ""}`}
+                style={
+                  {
+                    ["--notif-dur" as string]: `${Math.max(400, activity.durationMs)}ms`,
+                    ["--notif-color" as string]: barColor,
+                  } as CSSProperties
+                }
+              />
+            </div>
           </div>
         );
       })()}

@@ -35,6 +35,8 @@ const es = {
     // Floating toast banner
     "toast.defaultApp": "Notificación",
     "toast.dismissAria": "Descartar notificación",
+    "notifTest.title": "Notificación de prueba",
+    "notifTest.body": "Glass Foley, efecto de pantalla y gota líquida activos.",
 
     // Media seek hints (shared between NotchApp, Control, Music)
     "media.seekRejected": "{source} rechazó el cambio de posición",
@@ -359,6 +361,8 @@ const en: Record<NotchI18nKey, string> = {
     // Floating toast banner
     "toast.defaultApp": "Notification",
     "toast.dismissAria": "Dismiss notification",
+    "notifTest.title": "Test notification",
+    "notifTest.body": "Glass Foley, screen effect, and liquid droplet are live.",
 
     // Media seek hints (shared between NotchApp, Control, Music)
     "media.seekRejected": "{source} rejected the seek request",

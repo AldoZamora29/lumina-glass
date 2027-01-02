@@ -398,7 +398,7 @@ pub(crate) fn apply_capture_excluded_to_all_windows(
     widgets: &WidgetManager,
     excluded: bool,
 ) {
-    for label in ["notch", "side-hud", "dock", "settings", "spotlight", "onboarding"] {
+    for label in ["notch", "side-hud", "dock", "settings", "spotlight", "onboarding", "screen-fx"] {
         if let Some(win) = app.get_webview_window(label) {
             set_window_capture_excluded(&win, excluded);
         }
@@ -558,6 +558,13 @@ mod tests {
         assert!(bundle.settings.notch_live_activities_enabled);
         assert!(bundle.settings.notch_show_agent_activity);
         assert_eq!(bundle.settings.notch_notification_style, "inline");
+        assert_eq!(bundle.settings.notif_sound_preset, "liquid-drop");
+        assert!((bundle.settings.notif_sound_volume - 0.65).abs() < 1e-6);
+        assert!(bundle.settings.notif_sound_live_activities);
+        assert_eq!(bundle.settings.notif_screen_effect, "edge-glow");
+        assert_eq!(bundle.settings.notif_screen_effect_intensity, "medium");
+        assert_eq!(bundle.settings.notif_screen_effect_color, "app");
+        assert_eq!(bundle.settings.notif_animation_style, "droplet");
         assert!(bundle.settings.dock_stacks.is_empty());
     }
 
@@ -603,6 +610,26 @@ mod tests {
 
     #[test]
     fn profile_import_v23_solid_and_current_roundtrip() {
+        let v264_json = r##"{
+            "schemaVersion": 1,
+            "settings": {
+                "performanceMode": "eco",
+                "notchNotificationStyle": "toast",
+                "notchShowAgentActivity": true,
+                "accentColor": "#0ea5e9"
+            }
+        }"##;
+        let v264 = parse_profile_bundle_json(v264_json).expect("v2.6.4 fixture should parse");
+        assert_eq!(v264.settings.performance_mode, "eco");
+        assert_eq!(v264.settings.notch_notification_style, "toast");
+        assert_eq!(v264.settings.notif_sound_preset, "liquid-drop");
+        assert!((v264.settings.notif_sound_volume - 0.65).abs() < 1e-6);
+        assert!(v264.settings.notif_sound_live_activities);
+        assert_eq!(v264.settings.notif_screen_effect, "edge-glow");
+        assert_eq!(v264.settings.notif_screen_effect_intensity, "medium");
+        assert_eq!(v264.settings.notif_screen_effect_color, "app");
+        assert_eq!(v264.settings.notif_animation_style, "droplet");
+
         let v23_json = r#"{
             "schemaVersion": 1,
             "settings": {
@@ -623,6 +650,13 @@ mod tests {
                 onboarding_completed: true,
                 notch_notification_style: "toast".to_string(),
                 notch_show_agent_activity: false,
+                notif_sound_preset: "glass-tap".to_string(),
+                notif_sound_volume: 0.4,
+                notif_sound_live_activities: false,
+                notif_screen_effect: "corner-halo".to_string(),
+                notif_screen_effect_intensity: "vivid".to_string(),
+                notif_screen_effect_color: "accent".to_string(),
+                notif_animation_style: "classic".to_string(),
                 ..Default::default()
             },
             pinned_apps: vec![PinnedApp {
@@ -651,6 +685,13 @@ mod tests {
         assert!(parsed.settings.onboarding_completed);
         assert_eq!(parsed.settings.notch_notification_style, "toast");
         assert!(!parsed.settings.notch_show_agent_activity);
+        assert_eq!(parsed.settings.notif_sound_preset, "glass-tap");
+        assert!((parsed.settings.notif_sound_volume - 0.4).abs() < 1e-6);
+        assert!(!parsed.settings.notif_sound_live_activities);
+        assert_eq!(parsed.settings.notif_screen_effect, "corner-halo");
+        assert_eq!(parsed.settings.notif_screen_effect_intensity, "vivid");
+        assert_eq!(parsed.settings.notif_screen_effect_color, "accent");
+        assert_eq!(parsed.settings.notif_animation_style, "classic");
         assert_eq!(parsed.pinned_apps, current.pinned_apps);
         assert_eq!(parsed.widgets.len(), 1);
         assert_eq!(parsed.widgets[0].note_text, "hello");

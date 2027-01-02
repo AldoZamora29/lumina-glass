@@ -717,6 +717,82 @@
   }
 }
 
+/* Liquid meniscus progress bar (pure GPU transform: scaleX, pausable on hover) */
+.notch-notif-progress-track {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.notch-notif-progress-track.is-inline {
+  left: 20px;
+  right: 20px;
+  bottom: 3px;
+}
+
+.notch-notif-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    var(--notif-color, var(--accent)) 45%,
+    var(--notif-color, var(--accent)) 100%
+  );
+  box-shadow: 0 0 8px var(--notif-color, var(--accent));
+  transform-origin: left center;
+  will-change: transform;
+  animation: notchNotifMeniscus var(--notif-dur, 5000ms) linear forwards;
+}
+
+.notch-notif-progress-fill.is-paused {
+  animation-play-state: paused;
+}
+
+@keyframes notchNotifMeniscus {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* Satellite droplet bead for inline droplet-merge notifications */
+.notch-droplet-bead {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4;
+  transform-origin: center center;
+  opacity: 0;
+  will-change: transform, opacity;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.notch-droplet-bead.is-solid {
+  background: rgba(16, 19, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.42),
+    0 0 14px var(--bead-color, var(--accent));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .notch-live-inline,
   .notch-live-bt-png,
@@ -731,7 +807,8 @@
   .notch-agent-orb-ring,
   .notch-agent-orb-check,
   .notch-agent-pill-core,
-  .notch-agent-pill-orbit {
+  .notch-agent-pill-orbit,
+  .notch-notif-progress-fill {
     animation: none !important;
     transition: none !important;
   }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LiveActivitySoundKind } from "../../shared/soundEngine";
 import type { NotificationItemDto } from "./NotchNotificationsTab";
 
 export interface AiAgentActivityDto {
@@ -312,6 +313,7 @@ export interface UseNotchLiveActivitiesOptions {
   expanded: boolean;
   dndEnabled: boolean;
   agentActivityEnabled?: boolean;
+  onLiveSound?: (kind: LiveActivitySoundKind) => void;
 }
 
 export function useNotchLiveActivities({
@@ -319,20 +321,27 @@ export function useNotchLiveActivities({
   expanded,
   dndEnabled,
   agentActivityEnabled = true,
+  onLiveSound,
 }: UseNotchLiveActivitiesOptions) {
   const [state, setState] = useState<LiveActivityQueueState>({ active: null, queue: [] });
   const [activeAgent, setActiveAgent] = useState<AiAgentActivityDto | null>(null);
   const [hovered, setHovered] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const activeKeyRef = useRef<string | null>(null);
+  const remainingMsRef = useRef(0);
+  const startedAtRef = useRef(0);
   const agentDoneTimerRef = useRef<number | null>(null);
+  const prevAgentSoundStatusRef = useRef<string>("idle");
   const enabledRef = useRef(enabled);
   const expandedRef = useRef(expanded);
   const dndRef = useRef(dndEnabled);
   const agentEnabledRef = useRef(agentActivityEnabled);
+  const onLiveSoundRef = useRef(onLiveSound);
   enabledRef.current = enabled;
   expandedRef.current = expanded;
   dndRef.current = dndEnabled;
   agentEnabledRef.current = agentActivityEnabled;
+  onLiveSoundRef.current = onLiveSound;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -357,8 +366,19 @@ export function useNotchLiveActivities({
   }, []);
 
   const applyAiAgentEvent = useCallback(
-    (dto: AiAgentActivityDto | null | undefined) => {
+    (dto: AiAgentActivityDto | null | undefined, options?: { isHydration?: boolean }) => {
       clearAgentDoneTimer();
+      const nextStatus = dto && dto.active ? dto.status : "idle";
+      const prevStatus = prevAgentSoundStatusRef.current;
+      prevAgentSoundStatusRef.current = nextStatus;
+      if (
+        !options?.isHydration &&
+        agentEnabledRef.current &&
+        nextStatus === "done" &&
+        prevStatus !== "done"
+      ) {
+        onLiveSoundRef.current?.("agent-done");
+      }
       let scheduleDone = false;
       let clearedActive = false;
 
@@ -400,14 +420,19 @@ export function useNotchLiveActivities({
   );
 
   const pushNotification = useCallback(
-    (notif: NotificationItemDto) => {
-      push({
+    (notif: NotificationItemDto, options?: { forcePreview?: boolean }) => {
+      const item: LiveActivityItem = {
         key: `notif-${String(notif.id)}-${Date.now()}`,
         kind: "notification",
         createdAt: Date.now(),
         durationMs: 5000,
         payload: notif,
-      });
+      };
+      if (options?.forcePreview) {
+        setState((prev) => enqueueLiveActivity(prev, item));
+      } else {
+        push(item);
+      }
     },
     [push]
   );
@@ -508,7 +533,7 @@ export function useNotchLiveActivities({
         .then((initial) => {
           if (cancelled) return;
           if (initial && isAiAgentActive(initial)) {
-            applyAiAgentEvent(initial);
+            applyAiAgentEvent(initial, { isHydration: true });
           }
         })
         .catch(() => {});
@@ -522,18 +547,43 @@ export function useNotchLiveActivities({
 
   useEffect(() => {
     clearTimer();
-    if (!state.active || hovered) return;
+    if (!state.active) {
+      activeKeyRef.current = null;
+      remainingMsRef.current = 0;
+      return;
+    }
     if (state.active.durationMs <= 0 || !Number.isFinite(state.active.durationMs)) return;
+    if (activeKeyRef.current !== state.active.key) {
+      activeKeyRef.current = state.active.key;
+      remainingMsRef.current = state.active.durationMs;
+      startedAtRef.current = performance.now();
+    }
+    if (hovered) {
+      if (startedAtRef.current > 0) {
+        const elapsed = performance.now() - startedAtRef.current;
+        remainingMsRef.current = Math.max(150, remainingMsRef.current - elapsed);
+        startedAtRef.current = 0;
+      }
+      return;
+    }
+    const waitMs = Math.max(120, remainingMsRef.current || state.active.durationMs);
+    startedAtRef.current = performance.now();
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
+      activeKeyRef.current = null;
+      remainingMsRef.current = 0;
+      startedAtRef.current = 0;
       setState((prev) => dequeueNextLiveActivity(prev));
-    }, state.active.durationMs);
+    }, waitMs);
     return clearTimer;
   }, [state.active, hovered, clearTimer]);
 
   useEffect(() => {
     const unBt = listen<BluetoothLiveEventDto>("live:bluetooth-device", (ev) => {
       if (!ev.payload) return;
+      if (enabledRef.current) {
+        onLiveSoundRef.current?.(ev.payload.connected ? "bt-connect" : "bt-disconnect");
+      }
       push({
         key: `bt-${ev.payload.id}-${ev.payload.connected ? "on" : "off"}-${Date.now()}`,
         kind: "bluetooth",
@@ -545,6 +595,9 @@ export function useNotchLiveActivities({
     const unUsb = listen<UsbLiveEventDto>("live:usb-device", (ev) => {
       if (!ev.payload?.drive) return;
       const connected = ev.payload.action === "connected";
+      if (enabledRef.current) {
+        onLiveSoundRef.current?.(connected ? "usb-connect" : "usb-disconnect");
+      }
       push({
         key: `usb-${ev.payload.drive.letter}-${ev.payload.action}-${Date.now()}`,
         kind: "usb",
@@ -586,6 +639,7 @@ export function useNotchLiveActivities({
     dismissNotificationById,
     clearInlineNotifications,
     updateVirtualDesktop,
+    bannerHovered: hovered,
     setBannerHovered: setHovered,
   };
 }

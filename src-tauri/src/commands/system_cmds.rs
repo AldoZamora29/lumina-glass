@@ -131,6 +131,11 @@ pub async fn mark_overlay_ready(
                 let _ = win.set_focus();
             }
         }
+        "screen-fx" => {
+            if let Some(win) = app.get_webview_window("screen-fx") {
+                crate::window_mgr::screen_fx::on_screen_fx_ready(&app, &win);
+            }
+        }
         "onboarding" => {
             if let Some(win) = app.get_webview_window("onboarding") {
                 set_window_cloaked(&win, false);
@@ -1202,4 +1207,50 @@ pub fn export_diagnostic_report(state: State<'_, AppState>) -> Result<String, St
     log_info("diag", &format!("Exported diagnostic report to {path_str}"));
     let _ = reveal_in_explorer_impl(&path_str);
     Ok(path_str)
+}
+
+#[tauri::command]
+pub fn trigger_notif_screen_fx(
+    effect: String,
+    color_hex: String,
+    intensity: String,
+    force_preview: Option<bool>,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    crate::window_mgr::screen_fx::trigger_screen_fx_window(
+        &app,
+        &state,
+        &effect,
+        &color_hex,
+        &intensity,
+        force_preview.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn trigger_test_notification(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let cur = state.settings.get();
+    if cur.notch_enabled && app.get_webview_window("notch").is_some() {
+        let _ = app.emit_to(
+            "notch",
+            "notch:test-notification",
+            serde_json::json!({ "forcePreview": true }),
+        );
+        return Ok(());
+    }
+    if cur.notif_screen_effect != "off" {
+        let _ = crate::window_mgr::screen_fx::trigger_screen_fx_window(
+            &app,
+            &state,
+            &cur.notif_screen_effect,
+            &cur.accent_color,
+            &cur.notif_screen_effect_intensity,
+            true,
+        );
+    }
+    Ok(())
 }

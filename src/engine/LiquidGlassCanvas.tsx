@@ -218,6 +218,7 @@ export interface LiquidGlassCanvasProps {
   musicReactiveRef?: MutableRefObject<[number, number, number, number]>;
   musicBandsRef?: MutableRefObject<[number, number, number, number]>;
   adaptiveTintRef?: MutableRefObject<[number, number, number, number]>;
+  notifPulseRef?: MutableRefObject<[number, number, number, number, number]>;
   onTelemetry?: (t: FrameTelemetry) => void;
   powerSaver?: boolean;
   performanceMode?: PerformanceMode;
@@ -319,7 +320,8 @@ function computeCapsuleFingerprint(
   bulge?: [number, number, number, number],
   music?: [number, number, number, number],
   musicBands?: [number, number, number, number],
-  adaptiveTint?: [number, number, number, number]
+  adaptiveTint?: [number, number, number, number],
+  notifPulse?: [number, number, number, number, number]
 ): string {
   let fp = count === 0 ? "0" : String(count);
   for (let i = 0; i < count; i++) {
@@ -349,6 +351,9 @@ function computeCapsuleFingerprint(
   }
   if (adaptiveTint && Math.abs(adaptiveTint[3]) > 0.001) {
     fp += `|AT:${Math.round(adaptiveTint[0] * 100)},${Math.round(adaptiveTint[1] * 100)},${Math.round(adaptiveTint[2] * 100)},${Math.round(adaptiveTint[3] * 100)}`;
+  }
+  if (notifPulse && notifPulse[3] > 0.002) {
+    fp += `|NP:${Math.round(notifPulse[0] * 100)},${Math.round(notifPulse[1] * 100)},${Math.round(notifPulse[2] * 100)},${Math.round(notifPulse[3] * 100)},${Math.round(notifPulse[4] * 100)}`;
   }
   return fp;
 }
@@ -395,6 +400,7 @@ export function LiquidGlassCanvas({
   musicReactiveRef,
   musicBandsRef,
   adaptiveTintRef,
+  notifPulseRef,
   onTelemetry,
   powerSaver = false,
   performanceMode = "full",
@@ -420,6 +426,10 @@ export function LiquidGlassCanvas({
     adaptiveTintRef
   );
   adaptiveTintPropRef.current = adaptiveTintRef;
+  const notifPulsePropRef = useRef<
+    MutableRefObject<[number, number, number, number, number]> | undefined
+  >(notifPulseRef);
+  notifPulsePropRef.current = notifPulseRef;
   const telemetryRef = useRef(onTelemetry);
   telemetryRef.current = onTelemetry;
   const powerSaverRef = useRef(Boolean(powerSaver) || performanceMode === "eco");
@@ -489,6 +499,8 @@ export function LiquidGlassCanvas({
       gMusicReactive: WebGLUniformLocation | null;
       gMusicBands: WebGLUniformLocation | null;
       gAdaptiveTint: WebGLUniformLocation | null;
+      gNotifPulse: WebGLUniformLocation | null;
+      gNotifPhase: WebGLUniformLocation | null;
       gRectCount: WebGLUniformLocation | null;
       gSmoothK: WebGLUniformLocation | null;
       gBlur: WebGLUniformLocation | null;
@@ -567,6 +579,8 @@ export function LiquidGlassCanvas({
           gMusicReactive: gl.getUniformLocation(glassProg, "uMusicReactive"),
           gMusicBands: gl.getUniformLocation(glassProg, "uMusicBands"),
           gAdaptiveTint: gl.getUniformLocation(glassProg, "uAdaptiveTint"),
+          gNotifPulse: gl.getUniformLocation(glassProg, "uNotifPulse"),
+          gNotifPhase: gl.getUniformLocation(glassProg, "uNotifPhase"),
           gRectCount: gl.getUniformLocation(glassProg, "uRectCount"),
           gSmoothK: gl.getUniformLocation(glassProg, "uSmoothK"),
           gBlur: gl.getUniformLocation(glassProg, "uBlur"),
@@ -953,13 +967,15 @@ export function LiquidGlassCanvas({
       const music = musicReactivePropRef.current?.current;
       const musicBands = musicBandsPropRef.current?.current;
       const adaptiveTint = adaptiveTintPropRef.current?.current;
+      const notifPulse = notifPulsePropRef.current?.current;
       const capsFp = computeCapsuleFingerprint(
         caps,
         count,
         bulge,
         music,
         musicBands,
-        adaptiveTint
+        adaptiveTint,
+        notifPulse
       );
       const opticsFp = computeOpticsFingerprint(optics);
 
@@ -1067,6 +1083,15 @@ export function LiquidGlassCanvas({
             at ? at[2] : 0,
             at ? at[3] : 0
           );
+          const np = notifPulsePropRef.current?.current;
+          gl.uniform4f(
+            res.gNotifPulse,
+            np ? np[0] : 0,
+            np ? np[1] : 0,
+            np ? np[2] : 0,
+            np ? np[3] : 0
+          );
+          gl.uniform1f(res.gNotifPhase, np ? np[4] : 0);
           gl.uniform1i(res.gRectCount, count);
           gl.uniform1f(res.gSmoothK, optics.smoothK);
           gl.uniform1f(res.gBlur, optics.blur);

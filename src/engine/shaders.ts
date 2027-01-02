@@ -70,6 +70,8 @@ uniform vec4 uDockBulge; // (cx, radius, height, smoothK) in CSS px
 uniform vec4 uMusicReactive; // (level 0..1, beat 0..1, phase radians, strength 0..1)
 uniform vec4 uMusicBands;    // (bass, mid, treble, beat) 0..1
 uniform vec4 uAdaptiveTint;  // (r, g, b, modeStrength): >0 album art, <0 live wallpaper blur
+uniform vec4 uNotifPulse;    // (r, g, b, strength 0..1)
+uniform float uNotifPhase;   // 0..1 sweep progress
 
 // Liquid Glass optical parameters
 uniform float uBlur;          // 0.1..2.8 (default 1.35)
@@ -267,6 +269,14 @@ void main() {
     float edgeFade = smoothstep(26.0 * uDpr, 0.0, d);
     float shadowAlpha = clamp(shadow * edgeFade, 0.0, 1.0);
     vec3 shadowCol = vec3(0.0);
+    if (uNotifPulse.w > 0.002 && uRectCount > 0) {
+      float pulseHalo = exp(-max(d, 0.0) / (9.0 * uDpr)) * smoothstep(24.0 * uDpr, 0.0, d);
+      float haloAlpha = clamp(pulseHalo * uNotifPulse.w * 0.42, 0.0, 0.65);
+      vec3 outCol = uNotifPulse.rgb * haloAlpha;
+      float outA = clamp(shadowAlpha + haloAlpha, 0.0, 1.0);
+      fragColor = vec4(outCol, outA);
+      return;
+    }
     fragColor = vec4(shadowCol * shadowAlpha, shadowAlpha);
     return;
   }
@@ -381,6 +391,24 @@ void main() {
 
   // Cool white specular highlight (adaptively tinted when active) + prismatic dispersion
   color += (rimColor * rimCombined + prismTint * prismEdge) * rimMask;
+
+  // Chromatic glass pulse when a notification arrives (0 cost when uNotifPulse.w <= 0.002)
+  if (uNotifPulse.w > 0.002 && uRectCount > 0) {
+    vec4 r0 = uRects[0] * uDpr;
+    vec2 c0 = r0.xy + r0.zw * 0.5;
+    vec2 rel = (pxPos - c0) / max(r0.zw * 0.5, vec2(1.0));
+    float ang = atan(rel.y, rel.x);
+    float wave = 0.55 + 0.45 * cos(ang - uNotifPhase * 6.2831853);
+    float pulseRim = exp(-abs(d) / (3.2 * uDpr));
+    float pulseInner = smoothstep(26.0 * uDpr, 0.0, -d) * 0.22;
+    float pAmp = uNotifPulse.w * wave * rimMask;
+    vec3 prismShift = mix(
+      uNotifPulse.rgb,
+      vec3(1.0, 0.98, 1.0),
+      clamp(pulseRim * 0.42, 0.0, 0.42)
+    );
+    color += prismShift * (pulseRim * 0.92 + pulseInner) * pAmp;
+  }
 
   // Micro-dither to eliminate 8-bit gradient banding on dark glass
   float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;

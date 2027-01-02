@@ -1397,6 +1397,8 @@ pub fn run() {
             commands::system_cmds::log_frontend_error,
             commands::system_cmds::open_logs_folder,
             commands::system_cmds::export_diagnostic_report,
+            commands::system_cmds::trigger_notif_screen_fx,
+            commands::system_cmds::trigger_test_notification,
             commands::live_cmds::get_usb_drives,
             commands::live_cmds::open_usb_drive,
             commands::live_cmds::eject_usb_drive,

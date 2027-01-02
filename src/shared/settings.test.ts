@@ -19,6 +19,13 @@ describe("AppSettings defaults & accent color", () => {
     expect(["island", "notch"]).toContain(DEFAULT_APP_SETTINGS.notchVisualStyle);
     expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.notchDisplayMode);
     expect(DEFAULT_APP_SETTINGS.notchNotificationStyle).toBe("inline");
+    expect(DEFAULT_APP_SETTINGS.notifSoundPreset).toBe("liquid-drop");
+    expect(DEFAULT_APP_SETTINGS.notifSoundVolume).toBe(0.65);
+    expect(DEFAULT_APP_SETTINGS.notifSoundLiveActivities).toBe(true);
+    expect(DEFAULT_APP_SETTINGS.notifScreenEffect).toBe("edge-glow");
+    expect(DEFAULT_APP_SETTINGS.notifScreenEffectIntensity).toBe("medium");
+    expect(DEFAULT_APP_SETTINGS.notifScreenEffectColor).toBe("app");
+    expect(DEFAULT_APP_SETTINGS.notifAnimationStyle).toBe("droplet");
     expect(["fixed", "smart"]).toContain(DEFAULT_APP_SETTINGS.dockDisplayMode);
     expect(["floating", "notch", "full-width"]).toContain(DEFAULT_APP_SETTINGS.dockVisualStyle);
     expect("captureMode" in DEFAULT_APP_SETTINGS).toBe(false);

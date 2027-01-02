@@ -131,6 +131,30 @@ fn default_notch_notification_style() -> String {
     "inline".to_string()
 }
 
+fn default_notif_sound_preset() -> String {
+    "liquid-drop".to_string()
+}
+
+fn default_notif_sound_volume() -> f64 {
+    0.65
+}
+
+fn default_notif_screen_effect() -> String {
+    "edge-glow".to_string()
+}
+
+fn default_notif_screen_effect_intensity() -> String {
+    "medium".to_string()
+}
+
+fn default_notif_screen_effect_color() -> String {
+    "app".to_string()
+}
+
+fn default_notif_animation_style() -> String {
+    "droplet".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -155,6 +179,20 @@ pub struct AppSettings {
     pub notch_suppress_windows_toasts: bool,
     #[serde(default = "default_notch_notification_style")]
     pub notch_notification_style: String,
+    #[serde(default = "default_notif_sound_preset")]
+    pub notif_sound_preset: String,
+    #[serde(default = "default_notif_sound_volume")]
+    pub notif_sound_volume: f64,
+    #[serde(default = "default_true")]
+    pub notif_sound_live_activities: bool,
+    #[serde(default = "default_notif_screen_effect")]
+    pub notif_screen_effect: String,
+    #[serde(default = "default_notif_screen_effect_intensity")]
+    pub notif_screen_effect_intensity: String,
+    #[serde(default = "default_notif_screen_effect_color")]
+    pub notif_screen_effect_color: String,
+    #[serde(default = "default_notif_animation_style")]
+    pub notif_animation_style: String,
     #[serde(default = "default_true")]
     pub notch_live_activities_enabled: bool,
     #[serde(default = "default_true")]
@@ -232,6 +270,13 @@ impl Default for AppSettings {
             notch_handle_notifications: true,
             notch_suppress_windows_toasts: false,
             notch_notification_style: default_notch_notification_style(),
+            notif_sound_preset: default_notif_sound_preset(),
+            notif_sound_volume: default_notif_sound_volume(),
+            notif_sound_live_activities: true,
+            notif_screen_effect: default_notif_screen_effect(),
+            notif_screen_effect_intensity: default_notif_screen_effect_intensity(),
+            notif_screen_effect_color: default_notif_screen_effect_color(),
+            notif_animation_style: default_notif_animation_style(),
             notch_live_activities_enabled: true,
             notch_show_agent_activity: true,
             media_art_bg_opacity: 0.25,
@@ -324,6 +369,32 @@ pub fn sanitize_settings(mut s: AppSettings) -> AppSettings {
     if !matches!(s.notch_notification_style.as_str(), "inline" | "toast") {
         s.notch_notification_style = "inline".to_string();
     }
+    let sound_preset = s.notif_sound_preset.trim().to_ascii_lowercase();
+    s.notif_sound_preset = match sound_preset.as_str() {
+        "off" | "liquid-drop" | "crystal-chime" | "soft-bubble" | "glass-tap" => sound_preset,
+        _ => default_notif_sound_preset(),
+    };
+    s.notif_sound_volume = clamp_finite(s.notif_sound_volume, default_notif_sound_volume(), 0.0, 1.0);
+    let screen_effect = s.notif_screen_effect.trim().to_ascii_lowercase();
+    s.notif_screen_effect = match screen_effect.as_str() {
+        "off" | "edge-glow" | "top-ripple" | "corner-halo" => screen_effect,
+        _ => default_notif_screen_effect(),
+    };
+    let screen_intensity = s.notif_screen_effect_intensity.trim().to_ascii_lowercase();
+    s.notif_screen_effect_intensity = match screen_intensity.as_str() {
+        "subtle" | "medium" | "vivid" => screen_intensity,
+        _ => default_notif_screen_effect_intensity(),
+    };
+    let screen_color = s.notif_screen_effect_color.trim().to_ascii_lowercase();
+    s.notif_screen_effect_color = match screen_color.as_str() {
+        "app" | "accent" => screen_color,
+        _ => default_notif_screen_effect_color(),
+    };
+    let anim_style = s.notif_animation_style.trim().to_ascii_lowercase();
+    s.notif_animation_style = match anim_style.as_str() {
+        "droplet" | "classic" => anim_style,
+        _ => default_notif_animation_style(),
+    };
     s.notch_smart_hide_delay_ms = s.notch_smart_hide_delay_ms.clamp(300, 15000);
     s.media_art_bg_opacity = clamp_finite(s.media_art_bg_opacity, 0.25, 0.0, 0.85);
 
@@ -989,5 +1060,63 @@ mod tests {
             serde_json::from_str(r#"{ "notchShowAgentActivity": false }"#).unwrap();
         assert!(!disabled.notch_show_agent_activity);
         assert!(!sanitize_settings(disabled).notch_show_agent_activity);
+    }
+
+    #[test]
+    fn notif_package_a_settings_default_and_sanitize() {
+        let legacy: AppSettings = serde_json::from_str(r#"{ "notchEnabled": true }"#).unwrap();
+        assert_eq!(legacy.notif_sound_preset, "liquid-drop");
+        assert!((legacy.notif_sound_volume - 0.65).abs() < 1e-6);
+        assert!(legacy.notif_sound_live_activities);
+        assert_eq!(legacy.notif_screen_effect, "edge-glow");
+        assert_eq!(legacy.notif_screen_effect_intensity, "medium");
+        assert_eq!(legacy.notif_screen_effect_color, "app");
+        assert_eq!(legacy.notif_animation_style, "droplet");
+
+        let invalid = sanitize_settings(AppSettings {
+            notif_sound_preset: "airhorn".to_string(),
+            notif_sound_volume: 2.5,
+            notif_screen_effect: "laser".to_string(),
+            notif_screen_effect_intensity: "extreme".to_string(),
+            notif_screen_effect_color: "rainbow".to_string(),
+            notif_animation_style: "bounce".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(invalid.notif_sound_preset, "liquid-drop");
+        assert!((invalid.notif_sound_volume - 1.0).abs() < 1e-6);
+        assert_eq!(invalid.notif_screen_effect, "edge-glow");
+        assert_eq!(invalid.notif_screen_effect_intensity, "medium");
+        assert_eq!(invalid.notif_screen_effect_color, "app");
+        assert_eq!(invalid.notif_animation_style, "droplet");
+
+        let low = sanitize_settings(AppSettings {
+            notif_sound_volume: -0.5,
+            ..Default::default()
+        });
+        assert!((low.notif_sound_volume - 0.0).abs() < 1e-6);
+
+        let nan = sanitize_settings(AppSettings {
+            notif_sound_volume: f64::NAN,
+            ..Default::default()
+        });
+        assert!((nan.notif_sound_volume - 0.65).abs() < 1e-6);
+
+        let valid = sanitize_settings(AppSettings {
+            notif_sound_preset: " Crystal-Chime ".to_string(),
+            notif_sound_volume: 0.42,
+            notif_sound_live_activities: false,
+            notif_screen_effect: " TOP-RIPPLE ".to_string(),
+            notif_screen_effect_intensity: "VIVID".to_string(),
+            notif_screen_effect_color: "Accent".to_string(),
+            notif_animation_style: "Classic".to_string(),
+            ..Default::default()
+        });
+        assert_eq!(valid.notif_sound_preset, "crystal-chime");
+        assert!((valid.notif_sound_volume - 0.42).abs() < 1e-6);
+        assert!(!valid.notif_sound_live_activities);
+        assert_eq!(valid.notif_screen_effect, "top-ripple");
+        assert_eq!(valid.notif_screen_effect_intensity, "vivid");
+        assert_eq!(valid.notif_screen_effect_color, "accent");
+        assert_eq!(valid.notif_animation_style, "classic");
     }
 }

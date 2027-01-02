@@ -2,6 +2,16 @@ import type { GlassOptics } from "../engine/LiquidGlassCanvas";
 
 export type AppLanguage = "auto" | "es" | "en";
 export type PerformanceMode = "full" | "eco" | "solid";
+export type NotifSoundPreset =
+  | "off"
+  | "liquid-drop"
+  | "crystal-chime"
+  | "soft-bubble"
+  | "glass-tap";
+export type NotifScreenEffect = "off" | "edge-glow" | "top-ripple" | "corner-halo";
+export type NotifScreenEffectIntensity = "subtle" | "medium" | "vivid";
+export type NotifScreenEffectColor = "app" | "accent";
+export type NotifAnimationStyle = "droplet" | "classic";
 
 export interface DockStackConfig {
   id: string;
@@ -33,6 +43,13 @@ export interface AppSettings {
   notchHandleNotifications: boolean;
   notchSuppressWindowsToasts: boolean;
   notchNotificationStyle: "inline" | "toast";
+  notifSoundPreset: NotifSoundPreset;
+  notifSoundVolume: number;
+  notifSoundLiveActivities: boolean;
+  notifScreenEffect: NotifScreenEffect;
+  notifScreenEffectIntensity: NotifScreenEffectIntensity;
+  notifScreenEffectColor: NotifScreenEffectColor;
+  notifAnimationStyle: NotifAnimationStyle;
   notchLiveActivitiesEnabled: boolean;
   notchShowAgentActivity: boolean;
   launchAtStartup: boolean;
@@ -104,6 +121,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notchHandleNotifications: true,
   notchSuppressWindowsToasts: false,
   notchNotificationStyle: "inline",
+  notifSoundPreset: "liquid-drop",
+  notifSoundVolume: 0.65,
+  notifSoundLiveActivities: true,
+  notifScreenEffect: "edge-glow",
+  notifScreenEffectIntensity: "medium",
+  notifScreenEffectColor: "app",
+  notifAnimationStyle: "droplet",
   notchLiveActivitiesEnabled: true,
   notchShowAgentActivity: true,
   launchAtStartup: false,

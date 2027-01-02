@@ -10,6 +10,7 @@ import { DesktopWidgetApp } from "./windows/desktop-widget/DesktopWidgetApp";
 import { DockApp } from "./windows/dock/DockApp";
 import { NotchApp } from "./windows/notch/NotchApp";
 import { OnboardingApp } from "./windows/onboarding/OnboardingApp";
+import { ScreenFxApp } from "./windows/screen-fx/ScreenFxApp";
 import { SettingsApp } from "./windows/settings/SettingsApp";
 import { parseInitialSourceCapsule } from "./windows/settings/types";
 import { SideHudApp } from "./windows/side-hud/SideHudApp";
@@ -116,6 +117,8 @@ createRoot(document.getElementById("root")!).render(
         <SpotlightApp />
       ) : windowType === "onboarding" ? (
         <OnboardingApp />
+      ) : windowType === "screen-fx" ? (
+        <ScreenFxApp />
       ) : windowType === "settings" ? (
         <SettingsApp
           initialTab={settingsTab}

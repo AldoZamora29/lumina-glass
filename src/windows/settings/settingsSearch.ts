@@ -141,7 +141,8 @@ export function buildSettingsSearchCatalog(lang: ResolvedLanguage): SettingsSear
       groupId: "notch-notifications",
       title: t("notch.notificationsCard"),
       subtitle: t("nav.notch"),
-      keywords: "notificaciones notifications toasts banner inline no molestar dnd pomodoro",
+      keywords:
+        "notificaciones notifications toasts banner inline no molestar dnd pomodoro sonido sound volumen volume gota droplet cristal crystal burbuja bubble toque tap borde edge glow onda ripple halo probar test efecto effect",
     },
     {
       id: "notch-geometry",

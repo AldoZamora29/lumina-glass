@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.8.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.8.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.1-x64-setup.exe)
+[![Descargar v2.9.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.9.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.9.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,19 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.8.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.8.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.1-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.9.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.9.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.9.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.9.0
+
+- **Paquete A — Notificaciones "Wow" configurables desde Ajustes → Notch → Notificaciones:**
+  - **Motor sintético *Glass Foley* (`src/shared/soundEngine.ts`):** Web Audio API pura (0 dependencias, 0 archivos externos) con **4 perfiles** (`liquid-drop`, `crystal-chime`, `soft-bubble`, `glass-tap`), volumen ajustable (`0%–100%`), micro-tonos sutiles en **Live Activities** (conexión/desconexión Bluetooth y USB, y acorde discreto al terminar un agente IA), respeto estricto de **No Molestar**, cooldown anti-ráfaga (`400 ms`) y vista previa instantánea al cambiar.
+  - **Efectos efímeros en toda la pantalla 100% click-through (`screen_fx.rs`, `ScreenFxApp.tsx`):** overlay bajo demanda (`?window=screen-fx`) sobre el monitor del Notch con `WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`, guards anti-flash/Windhawk y descarga automática por `EphemeralWindowReaper` (**0% CPU/GPU y 0 RAM en reposo**). Renderizado GPU puro CSS/SVG (sin WebGL2 ni `backdrop-filter`, compatible con `full`/`eco`/`solid` y `prefers-reduced-motion`) con **3 efectos** (`edge-glow`, `top-ripple`, `corner-halo`), intensidad (`subtle` / `medium` / `vivid`) y color de la app (`extractDominantColor`) o de acento.
+  - **Física de gota líquida y pulso cromático en el Notch (`notifDroplet.ts`, `shaders.ts`, `SolidBackdropLayer.tsx`):** modo **Toast** con *Droplet Detach* (puente metaball `sminPoly` real con *squash & stretch* y reabsorción al cerrarse), modo **Inline** con *Droplet Merge* (gota satélite circular), pulso prismático `uNotifPulse`/`uNotifPhase` de `540 ms` (borde/glow CSS en modo `solid`) y barra de progreso líquida **pausable al hover** (`scaleX`, 0 re-renders por frame).
+  - **Panel dedicado y prueba en vivo (`NotchNotificationsCard.tsx`):** todos los ajustes integrados con i18n completo ES/EN, retrocompatibilidad de perfiles `.json` (`v2.0`–`v2.6.4`) y botón **"Probar notificación"** que dispara sonido, efecto de pantalla y gota líquida al instante.
 
 ---
 

@@ -11,6 +11,7 @@ import {
   SettingsGroup,
 } from "../components";
 import type { MonitorInfoDto } from "../types";
+import { NotchNotificationsCard } from "./NotchNotificationsCard";
 
 export interface NotchSectionProps {
   lang: ResolvedLanguage;
@@ -180,57 +181,12 @@ export function NotchSection({
       </SettingsGroup>
 
       {/* Notifications & Focus */}
-      <SettingsGroup
-        id="notch-notifications"
-        title={t("notch.notificationsCard")}
-        index={2}
+      <NotchNotificationsCard
+        lang={lang}
+        settings={settings}
         highlighted={highlightedGroupId === "notch-notifications"}
-      >
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="settings-toggle-grid-2">
-            <SettingToggle
-              compact
-              label={t("notch.notificationsLabel")}
-              desc={t("notch.notificationsDesc")}
-              checked={settings.notchHandleNotifications}
-              disabled={!settings.notchEnabled}
-              onChange={(v) => setField("notchHandleNotifications", v)}
-            />
-            <SettingToggle
-              compact
-              label={t("notch.dndLabel")}
-              desc={t("notch.dndDesc")}
-              checked={Boolean(settings.dndEnabled)}
-              disabled={!settings.notchEnabled}
-              onChange={(v) => setField("dndEnabled", v)}
-            />
-            <SettingToggle
-              compact
-              label={t("notch.dndPomodoroLabel")}
-              desc={t("notch.dndPomodoroDesc")}
-              checked={Boolean(settings.dndLinkPomodoro)}
-              disabled={!settings.notchEnabled}
-              onChange={(v) => setField("dndLinkPomodoro", v)}
-            />
-          </div>
-
-          <SettingRow
-            label={t("notch.notifStyleLabel")}
-            disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
-          >
-            <SettingSegmented<"inline" | "toast">
-              ariaLabel={t("notch.notifStyleLabel")}
-              disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
-              value={settings.notchNotificationStyle === "toast" ? "toast" : "inline"}
-              onChange={(val) => setField("notchNotificationStyle", val)}
-              options={[
-                { value: "inline", label: t("notch.notifStyleInlineTitle") },
-                { value: "toast", label: t("notch.notifStyleToastTitle") },
-              ]}
-            />
-          </SettingRow>
-        </div>
-      </SettingsGroup>
+        setField={setField}
+      />
 
       {/* Geometry, Monitor & Default Tab */}
       <SettingsGroup

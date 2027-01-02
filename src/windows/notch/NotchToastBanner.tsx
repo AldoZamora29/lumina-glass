@@ -1,5 +1,5 @@
 import { Bell, X } from "lucide-react";
-import { useMemo, type RefObject } from "react";
+import { useMemo, type CSSProperties, type RefObject } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../shared/i18n";
 import { NOTCH_I18N } from "../../shared/i18n/notch";
 import type { NotificationItemDto } from "./NotchNotificationsTab";
@@ -12,6 +12,12 @@ export interface NotchToastBannerProps {
   onIconError: () => void;
   onOpen: () => void;
   onDismiss: (id: string | number) => void;
+  durationMs?: number;
+  progressKey?: string | number;
+  paused?: boolean;
+  accentHex?: string;
+  onMouseEnter?: () => void;
+  onMouseLeave?: () => void;
 }
 
 export function NotchToastBanner({
@@ -22,8 +28,16 @@ export function NotchToastBanner({
   onIconError,
   onOpen,
   onDismiss,
+  durationMs = 5000,
+  progressKey,
+  paused = false,
+  accentHex,
+  onMouseEnter,
+  onMouseLeave,
 }: NotchToastBannerProps) {
   const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
+  const barColor =
+    accentHex && /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : "var(--accent)";
 
   return (
     <div
@@ -31,6 +45,8 @@ export function NotchToastBanner({
       role="button"
       tabIndex={0}
       onClick={onOpen}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -42,11 +58,12 @@ export function NotchToastBanner({
         top: 0,
         left: 0,
         width: 336,
-        padding: "8px 10px",
+        padding: "8px 10px 10px",
         borderRadius: 16,
         background: "transparent",
         border: "none",
         boxShadow: "none",
+        overflow: "hidden",
         display: "flex",
         alignItems: "center",
         gap: 9,
@@ -81,7 +98,7 @@ export function NotchToastBanner({
             style={{ width: "100%", height: "100%", objectFit: "contain" }}
           />
         ) : (
-          <Bell size={13} color="var(--accent)" />
+          <Bell size={13} color={barColor} />
         )}
       </div>
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -89,7 +106,7 @@ export function NotchToastBanner({
           style={{
             fontSize: 9.5,
             fontWeight: 700,
-            color: "var(--accent)",
+            color: barColor,
             textTransform: "uppercase",
             letterSpacing: "0.04em",
           }}
@@ -136,6 +153,18 @@ export function NotchToastBanner({
       >
         <X size={12} />
       </button>
+      <div className="notch-notif-progress-track" aria-hidden="true">
+        <div
+          key={progressKey ?? String(toast.id)}
+          className={`notch-notif-progress-fill${paused ? " is-paused" : ""}`}
+          style={
+            {
+              ["--notif-dur" as string]: `${Math.max(400, durationMs)}ms`,
+              ["--notif-color" as string]: barColor,
+            } as CSSProperties
+          }
+        />
+      </div>
     </div>
   );
 }
