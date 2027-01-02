@@ -535,6 +535,7 @@ export function ConnectivitySubmenu({
   return (
     <div
       className="submenu-slide-in"
+      data-vertical-scroll-lock="true"
       style={{
         flex: 1,
         minHeight: 0,

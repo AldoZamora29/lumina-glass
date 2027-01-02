@@ -2943,57 +2943,173 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
 }
 
 /* ===========================
-   Dock Window Previews Popover
+   Audio Devices Submenu Selection Motion
    =========================== */
-@keyframes popoverRise {
+@keyframes audioRowSelectGlow {
   0% {
-    opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.95);
+    transform: scale(0.988);
+    box-shadow: 0 0 0 0 var(--accent-soft);
+  }
+  42% {
+    transform: scale(1.008);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
   }
 }
 
+.audio-device-row {
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transition: background 240ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color 240ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    box-shadow 260ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform 160ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.audio-device-row:active:not(.is-active) {
+  transform: scale(0.985);
+}
+
+.audio-device-row.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.audio-device-row.is-active:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.audio-device-row.is-active.is-muted {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(248, 113, 113, 0.4);
+}
+
+.audio-device-row.just-selected {
+  animation: audioRowSelectGlow 420ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
+}
+
+.audio-device-badge {
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.85);
+  transition: background 240ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    color 200ms ease,
+    transform 260ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.audio-device-row.is-active .audio-device-badge {
+  background: var(--accent);
+  color: #ffffff;
+  transform: scale(1.04);
+}
+
+.audio-device-row.is-active.is-muted .audio-device-badge {
+  background: rgba(239, 68, 68, 0.78);
+  color: #ffffff;
+}
+
+.audio-device-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent);
+  opacity: 0;
+  transform: scale(0.55) rotate(-14deg);
+  transition: opacity 210ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform 280ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1)),
+    color 200ms ease;
+}
+
+.audio-device-row.is-active .audio-device-check {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.audio-device-row.is-active.is-muted .audio-device-check {
+  color: #fca5a5;
+}
+
+.audio-mic-toggle {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  transition: background 220ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color 220ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    color 200ms ease,
+    transform 150ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
+}
+
+.audio-mic-toggle.is-muted {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+
+/* ===========================
+   Dock Window Previews Popover (WebGL2 Liquid Glass surface)
+   =========================== */
 .dock-preview-popover {
+  border-radius: 18px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  animation: none;
+  overflow: hidden;
+  transform-origin: 0 0;
+  contain: layout style paint;
+}
+
+.dock-preview-strip {
   display: flex;
   align-items: stretch;
+  width: 100%;
+  height: 100%;
   gap: 8px;
-  padding: 8px;
-  border-radius: 16px;
-  background: rgba(14, 17, 24, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(22px) saturate(1.35);
-  animation: popoverRise 200ms var(--ease-spring) both;
-  will-change: transform, opacity;
+  padding: 10px;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.dock-preview-strip::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .dock-preview-card {
   position: relative;
-  width: 156px;
-  padding: 7px;
+  flex-shrink: 0;
+  height: 100%;
+  padding: 6px;
   border-radius: 11px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, transform 160ms var(--ease-spring);
+  transition: background 180ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    border-color 180ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    box-shadow 200ms var(--ease-fluid, cubic-bezier(0.16, 1, 0.3, 1)),
+    transform 190ms var(--ease-spring, cubic-bezier(0.34, 1.56, 0.64, 1));
 }
 
 .dock-preview-card:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.13);
   border-color: rgba(255, 255, 255, 0.24);
-  transform: translateY(-2px);
+  transform: translate3d(0, -1px, 0);
 }
 
 .dock-preview-card.active {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.09);
   border-color: var(--accent-border);
-  box-shadow: 0 0 0 1px var(--accent-soft);
+  box-shadow: 0 0 14px var(--accent-glow);
 }
 
 .dock-preview-thumb {
@@ -3001,8 +3117,8 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
   height: 86px;
   border-radius: 7px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.36);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 14, 24, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   object-fit: cover;
   display: block;
 }
@@ -3011,20 +3127,20 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
   position: absolute;
   top: 5px;
   right: 5px;
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   padding: 0;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  background: rgba(16, 20, 28, 0.88);
-  color: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   opacity: 0;
-  transform: scale(0.85);
-  transition: opacity 140ms ease, transform 140ms var(--ease-spring), background 120ms ease;
+  transform: scale(0.84);
+  transition: opacity 150ms ease, transform 170ms var(--ease-spring), background 130ms ease;
 }
 
 .dock-preview-card:hover .dock-preview-close {
@@ -3033,7 +3149,7 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
 }
 
 .dock-preview-close:hover {
-  background: rgba(239, 68, 68, 0.92);
+  background: rgba(239, 68, 68, 0.88);
   border-color: rgba(252, 165, 165, 0.72);
   color: #ffffff;
 }
@@ -3365,6 +3481,7 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
   .download-done-chip,
   .dock-preview-popover,
   .dock-stack-popover,
+  .audio-device-row.just-selected,
   .spotlight-shell,
   .lan-drop-overlay {
     animation: none !important;
@@ -3373,7 +3490,12 @@ input[type="range"].cc-app-slider-overlay::-webkit-slider-thumb:active {
   .fft-bar,
   .lyrics-line,
   .widget-todo-check,
+  .audio-device-row,
+  .audio-device-badge,
+  .audio-device-check,
+  .audio-mic-toggle,
   .dock-preview-card,
+  .dock-preview-close,
   .dock-stack-item,
   .shelf-action-chip {
     transition: none !important;

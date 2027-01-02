@@ -48,6 +48,12 @@ import type { MediaState } from "../notch/MusicTab";
 import type { ShelfFileInfo } from "../notch/ShelfTab";
 import { ControlCenterContent } from "./ControlCenterContent";
 import { LaunchpadContent } from "./LaunchpadContent";
+import {
+  beginPreviewClose,
+  beginPreviewMorphTransition,
+  createInitialPreviewMorph,
+  stepPreviewMorph,
+} from "./previewMorph";
 
 export interface DockItemDto {
   id: string;
@@ -187,7 +193,8 @@ const FULL_WIDTH_PAD_X = 16;
 const PREVIEW_CARD_W = 196;
 const PREVIEW_CARD_GAP = 8;
 const PREVIEW_POPOVER_PAD = 10;
-const PREVIEW_POPOVER_H = 148;
+const PREVIEW_POPOVER_H = 152;
+const PREVIEW_POPOVER_RADIUS = 18;
 const STACK_MENU_W = 190;
 const STACK_MENU_H = 118;
 
@@ -261,6 +268,9 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastExiting, setToastExiting] = useState(false);
   const [previewPopover, setPreviewPopover] = useState<PreviewPopoverState | null>(null);
+  const [renderedPreview, setRenderedPreview] = useState<PreviewPopoverState | null>(null);
+  const [exitingPreview, setExitingPreview] = useState<PreviewPopoverState | null>(null);
+  const [previewSeq, setPreviewSeq] = useState(0);
   const [hoveredPreviewHwnd, setHoveredPreviewHwnd] = useState<number | null>(null);
   const [activeStack, setActiveStack] = useState<ActiveStackState | null>(null);
   const [stackFiles, setStackFiles] = useState<ShelfFileInfo[]>([]);
@@ -320,6 +330,9 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const launchpadShellRef = useRef<HTMLDivElement | null>(null);
   const ccShellRef = useRef<HTMLDivElement | null>(null);
   const trayOverflowShellRef = useRef<HTMLDivElement | null>(null);
+  const previewShellRef = useRef<HTMLDivElement | null>(null);
+  const exitingPreviewShellRef = useRef<HTMLDivElement | null>(null);
+  const previewMorphRef = useRef(createInitialPreviewMorph());
   const lastReportedPillWRef = useRef(0);
   const lastMagSyncMsRef = useRef(0);
 
@@ -349,6 +362,12 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   contextMenuRef.current = contextMenu;
   const previewPopoverRef = useRef(previewPopover);
   previewPopoverRef.current = previewPopover;
+  const renderedPreviewRef = useRef(renderedPreview);
+  renderedPreviewRef.current = renderedPreview;
+  const exitingPreviewRef = useRef(exitingPreview);
+  exitingPreviewRef.current = exitingPreview;
+  const previewSeqRef = useRef(previewSeq);
+  previewSeqRef.current = previewSeq;
   const activeStackRef = useRef(activeStack);
   activeStackRef.current = activeStack;
   const stackFilesCountRef = useRef(stackFiles.length);
@@ -452,8 +471,15 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const hidePreviewImmediately = useCallback(() => {
     clearPreviewTimers();
     previewHoveredItemIdRef.current = null;
+    previewPopoverRef.current = null;
+    renderedPreviewRef.current = null;
+    exitingPreviewRef.current = null;
+    previewMorphRef.current = createInitialPreviewMorph();
     setHoveredPreviewHwnd(null);
     setPreviewPopover(null);
+    setRenderedPreview(null);
+    setExitingPreview(null);
+    wakeDockLoopRef.current();
   }, [clearPreviewTimers]);
 
   const schedulePreviewClose = useCallback(() => {
@@ -467,8 +493,10 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     previewCloseTimerRef.current = window.setTimeout(() => {
       previewCloseTimerRef.current = null;
       previewHoveredItemIdRef.current = null;
+      previewPopoverRef.current = null;
       setHoveredPreviewHwnd(null);
       setPreviewPopover(null);
+      wakeDockLoopRef.current();
     }, 140);
   }, []);
 
@@ -1409,6 +1437,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         activeStackRef.current === null &&
         stackCtxMenuRef.current === null &&
         previewPopoverRef.current === null &&
+        renderedPreviewRef.current === null &&
         !isFullscreenRef.current
       ) {
         setMouseX(null);
@@ -2369,8 +2398,6 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         hideShell(trayOverflowShellRef.current);
       }
 
-      opticsRef.current.smoothK = dynamicSmoothK;
-
       const cm = contextMenuRef.current;
       if (cm) {
         const mh = computeMenuHeight(cm.item);
@@ -2397,6 +2424,18 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         });
       }
       const stPop = activeStackRef.current;
+      const previewSettledK = Math.min(baseOpticsRef.current.smoothK, 14);
+      const pShell = previewShellRef.current;
+      const pExitShell = exitingPreviewShellRef.current;
+      const hidePreviewDom = (el: HTMLDivElement | null) => {
+        if (!el) return;
+        el.style.visibility = "hidden";
+        el.style.opacity = "0";
+        el.style.pointerEvents = "none";
+        el.style.willChange = "auto";
+      };
+      let previewMorphSettled = true;
+
       if (stPop && !renPanel) {
         const gStack = computeStackPopoverGeom(stPop, stackFilesCountRef.current, winSize.w);
         caps.push({
@@ -2406,19 +2445,70 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           h: gStack.h,
           radius: 18,
         });
+        hidePreviewDom(pShell);
+        hidePreviewDom(pExitShell);
       } else {
-        const pv = previewPopoverRef.current;
-        if (pv && !renPanel && !cm && !stCtx) {
-          const gPrev = computePreviewPopoverGeom(pv, winSize.w);
-          caps.push({
-            x: gPrev.x,
-            y: gPrev.y,
-            w: gPrev.w,
-            h: gPrev.h,
-            radius: 16,
-          });
+        const renPreview = renderedPreviewRef.current;
+        const curPreview = previewPopoverRef.current;
+        const exitPreview = exitingPreviewRef.current;
+        const pm = previewMorphRef.current;
+
+        if (!renPanel && !cm && !stCtx && renPreview) {
+          const gPrev = computePreviewPopoverGeom(renPreview, winSize.w);
+          const gExit = exitPreview ? computePreviewPopoverGeom(exitPreview, winSize.w) : null;
+
+          if (!curPreview && pm.phase !== "closing" && pm.phase !== "closed") {
+            beginPreviewClose(pm, gPrev);
+          }
+
+          const res = stepPreviewMorph(pm, gPrev, gExit, dt, speed, previewSettledK);
+          if (res.capsule) {
+            caps.push(res.capsule);
+          }
+          if (res.smoothKBoost > 0) {
+            dynamicSmoothK = Math.max(dynamicSmoothK, previewSettledK + res.smoothKBoost);
+          }
+          previewMorphSettled = res.settled;
+
+          if (pShell) {
+            pShell.style.visibility = res.closedComplete ? "hidden" : "visible";
+            pShell.style.opacity = res.activeOpacity.toFixed(3);
+            pShell.style.pointerEvents = res.closedComplete ? "none" : res.activePointerEvents;
+            pShell.style.willChange = res.settled || res.closedComplete ? "auto" : "transform, opacity";
+            pShell.style.transform = res.activeTransform;
+          }
+
+          if (pExitShell) {
+            if (exitPreview && !res.clearExiting && res.exitOpacity > 0.01) {
+              pExitShell.style.visibility = "visible";
+              pExitShell.style.opacity = res.exitOpacity.toFixed(3);
+              pExitShell.style.pointerEvents = "none";
+              pExitShell.style.willChange = "transform, opacity";
+              pExitShell.style.transform = res.exitTransform;
+            } else {
+              hidePreviewDom(pExitShell);
+            }
+          }
+
+          if (res.clearExiting && exitingPreviewRef.current !== null) {
+            exitingPreviewRef.current = null;
+            setExitingPreview(null);
+          }
+          if (res.closedComplete) {
+            previewMorphRef.current = createInitialPreviewMorph();
+            renderedPreviewRef.current = null;
+            exitingPreviewRef.current = null;
+            setRenderedPreview(null);
+            setExitingPreview(null);
+            previewMorphSettled = true;
+          }
+        } else {
+          hidePreviewDom(pShell);
+          hidePreviewDom(pExitShell);
         }
       }
+
+      opticsRef.current.smoothK = dynamicSmoothK;
       if (isSmartHidden && capSettled && morphSettled) {
         capsulesRef.current = [];
         if (!dockFullyHiddenRef.current) {
@@ -2496,6 +2586,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         bulgeSettled &&
         capSettled &&
         morphSettled &&
+        previewMorphSettled &&
         musicSettled;
       if (fullySettled) {
         if (
@@ -2514,7 +2605,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           contextMenuRef.current === null &&
           activeStackRef.current === null &&
           stackCtxMenuRef.current === null &&
-          previewPopoverRef.current === null
+          previewPopoverRef.current === null &&
+          renderedPreviewRef.current === null
         ) {
           sendNormalDockRoi();
         }
@@ -2542,7 +2634,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           contextMenuRef.current === null &&
           activeStackRef.current === null &&
           stackCtxMenuRef.current === null &&
-          previewPopoverRef.current === null
+          previewPopoverRef.current === null &&
+          renderedPreviewRef.current === null
         ) {
           sendNormalDockRoi();
         }
@@ -2616,6 +2709,9 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     stackFiles.length,
     stackCtxMenu,
     previewPopover,
+    renderedPreview,
+    exitingPreview,
+    previewSeq,
     items,
     settings,
     winSize,
@@ -2692,6 +2788,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     if (previewOpenTimerRef.current !== null) {
       window.clearTimeout(previewOpenTimerRef.current);
     }
+    const openDelay = renderedPreviewRef.current !== null ? 60 : 220;
     previewOpenTimerRef.current = window.setTimeout(() => {
       previewOpenTimerRef.current = null;
       if (
@@ -2720,16 +2817,43 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             return;
           }
           if (!Array.isArray(previews) || previews.length === 0) return;
-          sendBackdropRoi(null);
-          setPreviewPopover({
+          const nextPreview: PreviewPopoverState = {
             item,
             centerX,
             anchorY: pillY,
             previews,
-          });
+          };
+          const prevRendered = renderedPreviewRef.current;
+          const nextSeq = previewSeqRef.current + 1;
+          const pm = previewMorphRef.current;
+          const targetGeom = computePreviewPopoverGeom(nextPreview, winSize.w);
+          const shouldMorph =
+            prevRendered !== null &&
+            prevRendered.item.id !== item.id &&
+            (pm.phase === "opening" ||
+              pm.phase === "morphing" ||
+              (pm.phase === "closing" && pm.w > 24 && pm.h > 24));
+
+          if (shouldMorph && prevRendered) {
+            exitingPreviewRef.current = prevRendered;
+            setExitingPreview(prevRendered);
+          } else {
+            exitingPreviewRef.current = null;
+            setExitingPreview(null);
+          }
+
+          beginPreviewMorphTransition(pm, targetGeom, centerX, pillY, item.id, nextSeq);
+          previewSeqRef.current = nextSeq;
+          setPreviewSeq(nextSeq);
+          previewPopoverRef.current = nextPreview;
+          renderedPreviewRef.current = nextPreview;
+          sendBackdropRoi(null);
+          setPreviewPopover(nextPreview);
+          setRenderedPreview(nextPreview);
+          wakeDockLoopRef.current();
         })
         .catch(() => {});
-    }, 260);
+    }, openDelay);
   };
 
   const handleToggleStack = (stack: DockStackConfig, el: HTMLButtonElement) => {
@@ -3264,216 +3388,272 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         </div>
       )}
 
-      {/* Live Window Previews Popover on Hover */}
-      {previewPopover && !renderedPanel && !activeStack && !contextMenu && !stackCtxMenu && (() => {
-        const pg = computePreviewPopoverGeom(previewPopover, winSize.w);
-        return (
-          <div
-            className="dock-preview-popover"
-            onMouseEnter={cancelPreviewClose}
-            onMouseLeave={schedulePreviewClose}
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: "absolute",
-              left: pg.x,
-              top: pg.y,
-              width: pg.w,
-              height: pg.h,
-              padding: PREVIEW_POPOVER_PAD,
-              borderRadius: 16,
-              display: "flex",
-              alignItems: "stretch",
-              gap: PREVIEW_CARD_GAP,
-              overflowX: "auto",
-              overflowY: "hidden",
-              zIndex: 6,
-            }}
-          >
-            {previewPopover.previews.map((prev) => {
-              const isHoveredCard = hoveredPreviewHwnd === prev.hwnd;
-              return (
-                <div
-                  key={prev.hwnd}
-                  role="button"
-                  tabIndex={0}
-                  onMouseEnter={() => setHoveredPreviewHwnd(prev.hwnd)}
-                  onMouseLeave={() =>
-                    setHoveredPreviewHwnd((cur) => (cur === prev.hwnd ? null : cur))
-                  }
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    hidePreviewImmediately();
-                    void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      hidePreviewImmediately();
-                      void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
+      {/* Live Window Previews Popover on Hover (true WebGL2 Liquid Glass + spring morphing) */}
+      {(() => {
+        const canShowPreviews = !renderedPanel && !activeStack && !contextMenu && !stackCtxMenu;
+        if (!canShowPreviews || (!renderedPreview && !exitingPreview)) return null;
+
+        const renderPreviewCards = (pv: PreviewPopoverState, interactive: boolean) => {
+          const pg = computePreviewPopoverGeom(pv, winSize.w);
+          const contentW =
+            PREVIEW_POPOVER_PAD * 2 +
+            pv.previews.length * PREVIEW_CARD_W +
+            Math.max(0, pv.previews.length - 1) * PREVIEW_CARD_GAP;
+          const overflows = contentW > pg.w + 1;
+          return (
+            <div
+              className="dock-preview-strip"
+              onWheel={
+                interactive && overflows
+                  ? (e) => {
+                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                        e.currentTarget.scrollLeft += e.deltaY;
+                      }
                     }
-                  }}
-                  title={prev.title || previewPopover.item.name}
-                  style={{
-                    position: "relative",
-                    width: PREVIEW_CARD_W,
-                    flexShrink: 0,
-                    height: "100%",
-                    borderRadius: 11,
-                    padding: 6,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 5,
-                    cursor: "pointer",
-                    background: isHoveredCard
-                      ? "rgba(255, 255, 255, 0.14)"
-                      : "rgba(255, 255, 255, 0.06)",
-                    border: prev.active
-                      ? "1.5px solid var(--accent-border)"
-                      : "1px solid rgba(255, 255, 255, 0.12)",
-                    boxShadow: prev.active ? "0 0 12px var(--accent-glow)" : "none",
-                    transition:
-                      "background 140ms ease, border-color 140ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1)",
-                    transform: isHoveredCard ? "translateY(-1px)" : "none",
-                  }}
-                >
+                  : undefined
+              }
+              style={{
+                overflowX: overflows ? "auto" : "hidden",
+              }}
+            >
+              {pv.previews.map((prev) => {
+                const isHoveredCard = interactive && hoveredPreviewHwnd === prev.hwnd;
+                return (
                   <div
+                    key={prev.hwnd}
+                    role={interactive ? "button" : undefined}
+                    tabIndex={interactive ? 0 : -1}
+                    className={`dock-preview-card${prev.active ? " active" : ""}`}
+                    onMouseEnter={interactive ? () => setHoveredPreviewHwnd(prev.hwnd) : undefined}
+                    onMouseLeave={
+                      interactive
+                        ? () => setHoveredPreviewHwnd((cur) => (cur === prev.hwnd ? null : cur))
+                        : undefined
+                    }
+                    onClick={
+                      interactive
+                        ? (e) => {
+                            e.stopPropagation();
+                            hidePreviewImmediately();
+                            void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
+                          }
+                        : undefined
+                    }
+                    onKeyDown={
+                      interactive
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              hidePreviewImmediately();
+                              void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
+                            }
+                          }
+                        : undefined
+                    }
+                    title={interactive ? prev.title || pv.item.name : undefined}
                     style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                      minWidth: 0,
-                      paddingRight: 18,
+                      width: PREVIEW_CARD_W,
                     }}
                   >
-                    {previewPopover.item.iconDataUrl ? (
-                      <img
-                        src={previewPopover.item.iconDataUrl}
-                        alt=""
-                        draggable={false}
-                        style={{ width: 13, height: 13, objectFit: "contain", flexShrink: 0 }}
-                      />
-                    ) : (
-                      <AppWindow size={12} color="rgba(255,255,255,0.78)" />
-                    )}
-                    <span
+                    <div
                       style={{
-                        fontSize: 10.5,
-                        fontWeight: prev.active ? 680 : 580,
-                        color: "rgba(255,255,255,0.92)",
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 5,
+                        minWidth: 0,
+                        paddingRight: 18,
                       }}
                     >
-                      {prev.title || previewPopover.item.name}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    aria-label={t("dock.closeWindowAria", { name: prev.title || previewPopover.item.name })}
-                    title={t("dock.closeWindow")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const targetAppId = previewPopover.item.id;
-                      void invoke("close_window_hwnd", { hwnd: prev.hwnd })
-                        .then(() =>
-                          invoke<AppWindowPreviewDto[]>("get_app_window_previews", {
-                            appId: targetAppId,
-                          })
-                        )
-                        .then((nextPreviews) => {
-                          if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
-                            hidePreviewImmediately();
-                          } else {
-                            setPreviewPopover((cur) =>
-                              cur && cur.item.id === targetAppId
-                                ? { ...cur, previews: nextPreviews }
-                                : cur
-                            );
-                          }
-                        })
-                        .catch(showToast);
-                    }}
-                    style={{
-                      position: "absolute",
-                      top: 5,
-                      right: 5,
-                      width: 17,
-                      height: 17,
-                      borderRadius: "50%",
-                      border: "1px solid rgba(255,255,255,0.18)",
-                      background: isHoveredCard
-                        ? "rgba(239, 68, 68, 0.85)"
-                        : "rgba(255, 255, 255, 0.12)",
-                      color: "#ffffff",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      padding: 0,
-                      cursor: "pointer",
-                      opacity: isHoveredCard ? 1 : 0,
-                      transition: "opacity 130ms ease, background 130ms ease",
-                    }}
-                  >
-                    <X size={10} strokeWidth={2.4} />
-                  </button>
-
-                  <div
-                    style={{
-                      flex: 1,
-                      minHeight: 0,
-                      borderRadius: 7,
-                      overflow: "hidden",
-                      background: "rgba(8, 12, 20, 0.56)",
-                      border: "1px solid rgba(255,255,255,0.08)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    {prev.thumbnailDataUrl && !prev.minimized ? (
-                      <img
-                        src={prev.thumbnailDataUrl}
-                        alt=""
-                        draggable={false}
+                      {pv.item.iconDataUrl ? (
+                        <img
+                          src={pv.item.iconDataUrl}
+                          alt=""
+                          draggable={false}
+                          style={{ width: 13, height: 13, objectFit: "contain", flexShrink: 0 }}
+                        />
+                      ) : (
+                        <AppWindow size={12} color="rgba(255,255,255,0.78)" />
+                      )}
+                      <span
                         style={{
-                          width: "100%",
-                          height: "100%",
-                          objectFit: "cover",
-                          display: "block",
-                        }}
-                      />
-                    ) : (
-                      <div
-                        style={{
-                          display: "flex",
-                          flexDirection: "column",
-                          alignItems: "center",
-                          gap: 4,
-                          color: "rgba(255,255,255,0.58)",
+                          fontSize: 10.5,
+                          fontWeight: prev.active ? 680 : 580,
+                          color: "rgba(255,255,255,0.92)",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
                         }}
                       >
-                        {previewPopover.item.iconDataUrl ? (
-                          <img
-                            src={previewPopover.item.iconDataUrl}
-                            alt=""
-                            draggable={false}
-                            style={{ width: 28, height: 28, objectFit: "contain", opacity: 0.72 }}
-                          />
-                        ) : (
-                          <AppWindow size={24} />
-                        )}
-                        <span style={{ fontSize: 9.5, fontWeight: 550 }}>
-                          {prev.minimized ? t("dock.minimized") : t("dock.noPreview")}
-                        </span>
-                      </div>
+                        {prev.title || pv.item.name}
+                      </span>
+                    </div>
+
+                    {interactive && (
+                      <button
+                        type="button"
+                        className="dock-preview-close"
+                        aria-label={t("dock.closeWindowAria", { name: prev.title || pv.item.name })}
+                        title={t("dock.closeWindow")}
+                        style={{
+                          opacity: isHoveredCard ? 1 : 0,
+                          transform: isHoveredCard ? "scale(1)" : "scale(0.84)",
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const targetAppId = pv.item.id;
+                          void invoke("close_window_hwnd", { hwnd: prev.hwnd })
+                            .then(() =>
+                              invoke<AppWindowPreviewDto[]>("get_app_window_previews", {
+                                appId: targetAppId,
+                              })
+                            )
+                            .then((nextPreviews) => {
+                              if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
+                                hidePreviewImmediately();
+                              } else {
+                                setPreviewPopover((cur) => {
+                                  if (!cur || cur.item.id !== targetAppId) return cur;
+                                  const nextState: PreviewPopoverState = {
+                                    ...cur,
+                                    previews: nextPreviews,
+                                  };
+                                  const nextGeom = computePreviewPopoverGeom(nextState, winSize.w);
+                                  const nextSeq = previewSeqRef.current + 1;
+                                  beginPreviewMorphTransition(
+                                    previewMorphRef.current,
+                                    nextGeom,
+                                    cur.centerX,
+                                    cur.anchorY,
+                                    targetAppId,
+                                    nextSeq
+                                  );
+                                  previewSeqRef.current = nextSeq;
+                                  setPreviewSeq(nextSeq);
+                                  renderedPreviewRef.current = nextState;
+                                  setRenderedPreview(nextState);
+                                  wakeDockLoopRef.current();
+                                  return nextState;
+                                });
+                              }
+                            })
+                            .catch(showToast);
+                        }}
+                      >
+                        <X size={10} strokeWidth={2.4} />
+                      </button>
                     )}
+
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: 0,
+                        borderRadius: 7,
+                        overflow: "hidden",
+                        background: "rgba(10, 14, 24, 0.28)",
+                        border: "1px solid rgba(255,255,255,0.09)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      {prev.thumbnailDataUrl && !prev.minimized ? (
+                        <img
+                          src={prev.thumbnailDataUrl}
+                          alt=""
+                          draggable={false}
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "cover",
+                            display: "block",
+                          }}
+                        />
+                      ) : (
+                        <div
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            alignItems: "center",
+                            gap: 4,
+                            color: "rgba(255,255,255,0.68)",
+                          }}
+                        >
+                          {pv.item.iconDataUrl ? (
+                            <img
+                              src={pv.item.iconDataUrl}
+                              alt=""
+                              draggable={false}
+                              style={{ width: 28, height: 28, objectFit: "contain", opacity: 0.85 }}
+                            />
+                          ) : (
+                            <AppWindow size={24} />
+                          )}
+                          <span style={{ fontSize: 9.5, fontWeight: 560 }}>
+                            {prev.minimized ? t("dock.minimized") : t("dock.noPreview")}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          );
+        };
+
+        return (
+          <>
+            {exitingPreview && (() => {
+              const eg = computePreviewPopoverGeom(exitingPreview, winSize.w);
+              return (
+                <div
+                  ref={exitingPreviewShellRef}
+                  className="dock-preview-popover"
+                  aria-hidden="true"
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    width: eg.w,
+                    height: eg.h,
+                    borderRadius: PREVIEW_POPOVER_RADIUS,
+                    opacity: 0,
+                    pointerEvents: "none",
+                    visibility: "hidden",
+                    zIndex: 6,
+                  }}
+                >
+                  {renderPreviewCards(exitingPreview, false)}
                 </div>
               );
-            })}
-          </div>
+            })()}
+            {renderedPreview && (() => {
+              const pg = computePreviewPopoverGeom(renderedPreview, winSize.w);
+              return (
+                <div
+                  ref={previewShellRef}
+                  className="dock-preview-popover"
+                  onMouseEnter={cancelPreviewClose}
+                  onMouseLeave={schedulePreviewClose}
+                  onClick={(e) => e.stopPropagation()}
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    top: 0,
+                    width: pg.w,
+                    height: pg.h,
+                    borderRadius: PREVIEW_POPOVER_RADIUS,
+                    opacity: 0,
+                    pointerEvents: "none",
+                    visibility: "hidden",
+                    zIndex: 6,
+                  }}
+                >
+                  {renderPreviewCards(renderedPreview, true)}
+                </div>
+              );
+            })()}
+          </>
         );
       })()}
 
@@ -3915,7 +4095,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         !renderedPanel &&
         !activeStack &&
         !stackCtxMenu &&
-        !previewPopover && (
+        !previewPopover &&
+        !renderedPreview && (
         <div
           key={hoveredItemId}
           className="dock-tooltip-pop"
@@ -3949,7 +4130,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         !renderedPanel &&
         !activeStack &&
         !stackCtxMenu &&
-        !previewPopover && (
+        !previewPopover &&
+        !renderedPreview && (
         <div
           key="__status-cluster"
           className="dock-tooltip-pop"
@@ -4094,7 +4276,8 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
               !renderedPanel &&
               !activeStack &&
               !stackCtxMenu &&
-              !previewPopover;
+              !previewPopover &&
+              !renderedPreview;
 
             return (
               <div key={itemKey} style={{ display: "flex", alignItems: "center", gap }}>

@@ -1430,14 +1430,12 @@ export function NotchApp() {
       if (Math.abs(delta) < 6) return;
 
       if (!useX) {
-        const scroller = target?.closest(".glass-scroll") as HTMLElement | null;
-        if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) {
-          const canScrollDown =
-            scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 2;
-          const canScrollUp = scroller.scrollTop > 2;
-          if ((delta > 0 && canScrollDown) || (delta < 0 && canScrollUp)) {
-            return;
-          }
+        if (target?.closest('[data-vertical-scroll-lock="true"]')) {
+          return;
+        }
+        const scroller = target?.closest(".glass-scroll, .glass-scroll-hidden") as HTMLElement | null;
+        if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
+          return;
         }
       }
 

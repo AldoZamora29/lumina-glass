@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.6.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.2-x64-setup.exe)
+[![Descargar v2.6.3](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.3%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.3-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,20 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.6.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.2-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.6.3)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.3-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.3-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.6.3
+
+- **Menú de Audio del Notch fluido y scroll vertical corregido:**
+  - Las filas de salida y entrada mantienen un orden estable al cambiar de dispositivo predeterminado (`mergeAudioDeviceList`) sin saltos bruscos, con actualización optimista, rollback ante error, spinner diferido (`140 ms`), brillo sutil al seleccionar (`.just-selected`), insignia circular animada y marca de verificación siempre montada que entra/sale con escala y opacidad elástica.
+  - Se bloquea el cambio accidental de pestañas del Notch con la rueda vertical dentro de los submenús de **Audio** y **Conectividad** (`data-vertical-scroll-lock="true"`) y en cualquier lista desplazable (`.glass-scroll`, `.glass-scroll-hidden`), conservando el cambio con scroll horizontal.
+- **Previsualizaciones del Dock en Liquid Glass real y morphing elástico:**
+  - El contenedor `.dock-preview-popover` ahora es completamente transparente para que la cápsula WebGL2 Liquid Glass renderice refracción, dispersión cromática y sombra reales, eliminando el fondo oscuro sólido y la barra horizontal nativa de Windows.
+  - Nuevo motor `previewMorph.ts` con la misma física de resorte acoplada y fusión `sminPoly` de los menús del Dock: apertura/cierre desde el icono, deslizamiento rápido (`60 ms`) y *morphing* con *crossfade* suave al pasar entre previsualizaciones de distintas apps (y reajuste fluido al cerrar una ventana).
 
 ---
 

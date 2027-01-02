@@ -124,6 +124,32 @@ function renderOutputIcon(name: string, formFactor?: string, size = 14) {
   return <Speaker size={size} />;
 }
 
+export function mergeAudioDeviceList(
+  prev: AudioDeviceItem[],
+  incoming: AudioDeviceItem[]
+): AudioDeviceItem[] {
+  if (prev.length === 0) return incoming;
+  const incomingMap = new Map<string, AudioDeviceItem>();
+  for (const item of incoming) {
+    incomingMap.set(item.id, item);
+  }
+  const merged: AudioDeviceItem[] = [];
+  const seen = new Set<string>();
+  for (const oldItem of prev) {
+    const updated = incomingMap.get(oldItem.id);
+    if (updated) {
+      merged.push(updated);
+      seen.add(oldItem.id);
+    }
+  }
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 export function AudioDevicesSubmenu({
   compact = false,
   lang,
@@ -136,22 +162,35 @@ export function AudioDevicesSubmenu({
   tRef.current = t;
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIndicatorId, setBusyIndicatorId] = useState<string | null>(null);
+  const [justSelectedId, setJustSelectedId] = useState<string | null>(null);
   const [micBusy, setMicBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [outputs, setOutputs] = useState<AudioDeviceItem[]>([]);
   const [inputs, setInputs] = useState<AudioDeviceItem[]>([]);
   const [micMuted, setMicMuted] = useState(false);
   const mountedRef = useRef(true);
+  const busyTimerRef = useRef<number | null>(null);
+  const selectGlowTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (busyTimerRef.current !== null) {
+        window.clearTimeout(busyTimerRef.current);
+        busyTimerRef.current = null;
+      }
+      if (selectGlowTimerRef.current !== null) {
+        window.clearTimeout(selectGlowTimerRef.current);
+        selectGlowTimerRef.current = null;
+      }
     };
   }, []);
 
-  const loadDevices = useCallback(async () => {
-    if (mountedRef.current) {
+  const loadDevices = useCallback(async (opts?: { silent?: boolean }) => {
+    const silent = Boolean(opts?.silent);
+    if (!silent && mountedRef.current) {
       setLoading(true);
       setErrorMsg(null);
     }
@@ -159,16 +198,16 @@ export function AudioDevicesSubmenu({
       const raw = await invoke<unknown>("list_audio_devices");
       const parsed = normalizeAudioDevicesPayload(raw);
       if (mountedRef.current) {
-        setOutputs(parsed.outputs);
-        setInputs(parsed.inputs);
+        setOutputs((prev) => mergeAudioDeviceList(prev, parsed.outputs));
+        setInputs((prev) => mergeAudioDeviceList(prev, parsed.inputs));
         setMicMuted(parsed.micMuted);
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || silent) return;
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
       setErrorMsg(msg || tRef.current("audio.loadError"));
     } finally {
-      if (mountedRef.current) {
+      if (!silent && mountedRef.current) {
         setLoading(false);
       }
     }
@@ -179,7 +218,7 @@ export function AudioDevicesSubmenu({
     let cancelled = false;
     const unlistenPromise = listen<unknown>("audio:changed", () => {
       if (cancelled) return;
-      void loadDevices();
+      void loadDevices({ silent: true });
     });
     return () => {
       cancelled = true;
@@ -189,24 +228,61 @@ export function AudioDevicesSubmenu({
 
   const handleSelectDevice = async (dev: AudioDeviceItem) => {
     if (dev.isDefault || busyId !== null) return;
+    const prevOutputs = outputs;
+    const prevInputs = inputs;
     setBusyId(dev.id);
     setErrorMsg(null);
+
+    // Optimistic transition so the active highlight, icon badge, and check glide immediately.
+    if (dev.kind === "output") {
+      setOutputs((prev) => prev.map((d) => ({ ...d, isDefault: d.id === dev.id })));
+    } else {
+      setInputs((prev) => prev.map((d) => ({ ...d, isDefault: d.id === dev.id })));
+    }
+    setJustSelectedId(dev.id);
+    if (selectGlowTimerRef.current !== null) {
+      window.clearTimeout(selectGlowTimerRef.current);
+    }
+    selectGlowTimerRef.current = window.setTimeout(() => {
+      selectGlowTimerRef.current = null;
+      if (mountedRef.current) {
+        setJustSelectedId((cur) => (cur === dev.id ? null : cur));
+      }
+    }, 420);
+
+    // Delay spinner so instant switches never blink the icon into a loader.
+    if (busyTimerRef.current !== null) {
+      window.clearTimeout(busyTimerRef.current);
+    }
+    busyTimerRef.current = window.setTimeout(() => {
+      busyTimerRef.current = null;
+      if (mountedRef.current) {
+        setBusyIndicatorId(dev.id);
+      }
+    }, 140);
+
     try {
       await invoke("set_default_audio_device", { deviceId: dev.id });
-      if (dev.kind === "output") {
-        setOutputs((prev) => prev.map((d) => ({ ...d, isDefault: d.id === dev.id })));
-      } else {
-        setInputs((prev) => prev.map((d) => ({ ...d, isDefault: d.id === dev.id })));
-      }
       onStatusChanged?.();
-      void loadDevices();
+      void loadDevices({ silent: true });
     } catch (err) {
       if (!mountedRef.current) return;
+      if (dev.kind === "output") {
+        setOutputs(prevOutputs);
+      } else {
+        setInputs(prevInputs);
+      }
+      setJustSelectedId(null);
       const msg = typeof err === "string" ? err : err instanceof Error ? err.message : null;
       setErrorMsg(msg || t("audio.switchError", { name: dev.name }));
     } finally {
+      if (busyTimerRef.current !== null) {
+        window.clearTimeout(busyTimerRef.current);
+        busyTimerRef.current = null;
+      }
       if (mountedRef.current) {
         setBusyId(null);
+        setBusyIndicatorId(null);
       }
     }
   };
@@ -237,6 +313,7 @@ export function AudioDevicesSubmenu({
   return (
     <div
       className="submenu-slide-in"
+      data-vertical-scroll-lock="true"
       style={{
         flex: 1,
         minHeight: 0,
@@ -383,12 +460,22 @@ export function AudioDevicesSubmenu({
                 </div>
               ) : (
                 outputs.map((dev, idx) => {
-                  const isBusy = busyId === dev.id;
+                  const showSpinner = busyIndicatorId === dev.id;
+                  const rowClass = [
+                    "shelf-row",
+                    "audio-device-row",
+                    "stagger-item",
+                    dev.isDefault ? "is-active" : "",
+                    justSelectedId === dev.id ? "just-selected" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
                   return (
                     <button
                       key={`out-${dev.id}`}
                       type="button"
-                      className="shelf-row stagger-item"
+                      className={rowClass}
+                      aria-pressed={dev.isDefault}
                       onClick={() => void handleSelectDevice(dev)}
                       style={{
                         ["--stagger-i" as string]: Math.min(idx, 10),
@@ -398,12 +485,6 @@ export function AudioDevicesSubmenu({
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 8,
-                        background: dev.isDefault
-                          ? "var(--accent-soft)"
-                          : "rgba(255, 255, 255, 0.055)",
-                        borderColor: dev.isDefault
-                          ? "var(--accent-border)"
-                          : "rgba(255, 255, 255, 0.09)",
                         cursor: dev.isDefault ? "default" : "pointer",
                         textAlign: "left",
                         color: "#ffffff",
@@ -411,19 +492,18 @@ export function AudioDevicesSubmenu({
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                         <span
+                          className="audio-device-badge"
                           style={{
                             width: compact ? 24 : 28,
                             height: compact ? 24 : 28,
                             borderRadius: "50%",
-                            background: dev.isDefault ? "var(--accent)" : "rgba(255,255,255,0.1)",
-                            color: dev.isDefault ? "#ffffff" : "rgba(255,255,255,0.85)",
                             display: "inline-flex",
                             alignItems: "center",
                             justifyContent: "center",
                             flexShrink: 0,
                           }}
                         >
-                          {isBusy ? (
+                          {showSpinner ? (
                             <Loader2 size={12} className="spin-anim" />
                           ) : (
                             renderOutputIcon(dev.name, dev.formFactor, compact ? 12 : 14)
@@ -442,9 +522,9 @@ export function AudioDevicesSubmenu({
                           {dev.name}
                         </span>
                       </div>
-                      {dev.isDefault && (
-                        <Check size={compact ? 13 : 14} color="var(--accent)" style={{ flexShrink: 0 }} />
-                      )}
+                      <span className="audio-device-check" aria-hidden={!dev.isDefault}>
+                        <Check size={compact ? 13 : 14} />
+                      </span>
                     </button>
                   );
                 })
@@ -477,20 +557,13 @@ export function AudioDevicesSubmenu({
                   type="button"
                   disabled={micBusy}
                   onClick={() => void handleToggleMicMute()}
-                  className="shelf-seg-btn"
+                  className={`shelf-seg-btn audio-mic-toggle${micMuted ? " is-muted" : ""}`}
                   style={{
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 4,
                     fontSize: compact ? 9.5 : 10.5,
                     padding: compact ? "2.5px 7px" : "3px 8px",
-                    background: micMuted
-                      ? "rgba(239, 68, 68, 0.22)"
-                      : "rgba(255, 255, 255, 0.08)",
-                    borderColor: micMuted
-                      ? "rgba(248, 113, 113, 0.45)"
-                      : "rgba(255, 255, 255, 0.14)",
-                    color: micMuted ? "#fecaca" : "#ffffff",
                   }}
                   title={micMuted ? t("audio.micUnmute") : t("audio.micMute")}
                 >
@@ -519,12 +592,23 @@ export function AudioDevicesSubmenu({
                 </div>
               ) : (
                 inputs.map((dev, idx) => {
-                  const isBusy = busyId === dev.id;
+                  const showSpinner = busyIndicatorId === dev.id;
+                  const rowClass = [
+                    "shelf-row",
+                    "audio-device-row",
+                    "stagger-item",
+                    dev.isDefault ? "is-active" : "",
+                    dev.isDefault && micMuted ? "is-muted" : "",
+                    justSelectedId === dev.id ? "just-selected" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
                   return (
                     <button
                       key={`in-${dev.id}`}
                       type="button"
-                      className="shelf-row stagger-item"
+                      className={rowClass}
+                      aria-pressed={dev.isDefault}
                       onClick={() => void handleSelectDevice(dev)}
                       style={{
                         ["--stagger-i" as string]: Math.min(idx, 10),
@@ -534,16 +618,6 @@ export function AudioDevicesSubmenu({
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 8,
-                        background: dev.isDefault
-                          ? micMuted
-                            ? "rgba(239, 68, 68, 0.14)"
-                            : "var(--accent-soft)"
-                          : "rgba(255, 255, 255, 0.055)",
-                        borderColor: dev.isDefault
-                          ? micMuted
-                            ? "rgba(248, 113, 113, 0.4)"
-                            : "var(--accent-border)"
-                          : "rgba(255, 255, 255, 0.09)",
                         cursor: dev.isDefault ? "default" : "pointer",
                         textAlign: "left",
                         color: "#ffffff",
@@ -551,23 +625,18 @@ export function AudioDevicesSubmenu({
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                         <span
+                          className="audio-device-badge"
                           style={{
                             width: compact ? 24 : 28,
                             height: compact ? 24 : 28,
                             borderRadius: "50%",
-                            background: dev.isDefault
-                              ? micMuted
-                                ? "rgba(239, 68, 68, 0.72)"
-                                : "var(--accent)"
-                              : "rgba(255,255,255,0.1)",
-                            color: "#ffffff",
                             display: "inline-flex",
                             alignItems: "center",
                             justifyContent: "center",
                             flexShrink: 0,
                           }}
                         >
-                          {isBusy ? (
+                          {showSpinner ? (
                             <Loader2 size={12} className="spin-anim" />
                           ) : dev.isDefault && micMuted ? (
                             <MicOff size={compact ? 12 : 14} />
@@ -588,13 +657,9 @@ export function AudioDevicesSubmenu({
                           {dev.name}
                         </span>
                       </div>
-                      {dev.isDefault && (
-                        <Check
-                          size={compact ? 13 : 14}
-                          color={micMuted ? "#fca5a5" : "var(--accent)"}
-                          style={{ flexShrink: 0 }}
-                        />
-                      )}
+                      <span className="audio-device-check" aria-hidden={!dev.isDefault}>
+                        <Check size={compact ? 13 : 14} />
+                      </span>
                     </button>
                   );
                 })
