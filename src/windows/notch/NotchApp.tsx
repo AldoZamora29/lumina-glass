@@ -40,10 +40,9 @@ import {
 } from "./MetricsTab";
 import { MusicTab } from "./MusicTab";
 import {
-  SETTINGS_HANDOFF_FADE_MS,
   SETTINGS_HANDOFF_TIMEOUT_MS,
-  computeHandoffFadeAlpha,
   requestSettingsWindowWithMorph,
+  stepOutgoingMorphFade,
   type SettingsMorphHandoffEvent,
 } from "../settings/settingsMorphClient";
 import { NotchCompactView, useNotchCompactHeader } from "./NotchCompactView";
@@ -416,7 +415,14 @@ export function NotchApp() {
   const expandedShellRef = useRef<HTMLDivElement | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
   const smartHideTimerRef = useRef<number | null>(null);
-  const settingsHandoffRef = useRef<{ startMs: number; timerId: number | null } | null>(null);
+  const settingsHandoffRef = useRef<{
+    phase: "waiting" | "exiting";
+    exitAlpha: number;
+    deltaCenterX: number;
+    deltaCenterY: number;
+    animSpeed: number;
+    timerId: number | null;
+  } | null>(null);
 
   const clearSettingsHandoff = useCallback(() => {
     const cur = settingsHandoffRef.current;
@@ -529,7 +535,11 @@ export function NotchApp() {
       }
     }, SETTINGS_HANDOFF_TIMEOUT_MS);
     settingsHandoffRef.current = {
-      startMs: performance.now(),
+      phase: "waiting",
+      exitAlpha: 1,
+      deltaCenterX: 0,
+      deltaCenterY: 0,
+      animSpeed: settingsRef.current.animationSpeed || 1,
       timerId,
     };
     wakeSpringRef.current?.();
@@ -869,9 +879,19 @@ export function NotchApp() {
         if (cancelled) return;
         const target = ev.payload?.sourceWindow;
         if (target && target !== "notch") return;
-        if (!settingsHandoffRef.current) return;
+        const cur = settingsHandoffRef.current;
+        if (!cur) return;
         if (ev.payload?.instant) {
-          completeInstantSettingsHandoff();
+          if (cur.timerId !== null) {
+            window.clearTimeout(cur.timerId);
+            cur.timerId = null;
+          }
+          cur.phase = "exiting";
+          cur.exitAlpha = 1;
+          cur.deltaCenterX = ev.payload.deltaCenterX ?? 0;
+          cur.deltaCenterY = ev.payload.deltaCenterY ?? 0;
+          cur.animSpeed = ev.payload.animSpeed ?? settingsRef.current.animationSpeed ?? 1;
+          wakeSpringRef.current?.();
         } else {
           collapseImmediately();
         }
@@ -1572,20 +1592,35 @@ export function NotchApp() {
 
       // Expanded shell DOM: fixed 484×310 layout, pure GPU transform+scale+opacity during morph
       const notchHandoff = settingsHandoffRef.current;
+      const notchExiting = Boolean(notchHandoff && notchHandoff.phase === "exiting");
       let handoffFading = false;
       if (expandedShellRef.current) {
         if (notchHandoff && em.phase !== "closed") {
-          const elapsedMs = nowMs - notchHandoff.startMs;
-          const fadeAlpha = computeHandoffFadeAlpha(elapsedMs);
-          handoffFading = elapsedMs < SETTINGS_HANDOFF_FADE_MS;
-          const subtleScale = 0.985 + 0.015 * fadeAlpha;
-          const drawX = capX + capW * (1 - subtleScale) * 0.5;
-          const drawY = capY + capH * (1 - subtleScale) * 0.5;
-          expandedShellRef.current.style.visibility = "visible";
-          expandedShellRef.current.style.willChange = "transform, opacity";
-          expandedShellRef.current.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) scale(${((capW / expBase.w) * subtleScale).toFixed(4)}, ${((capH / expBase.h) * subtleScale).toFixed(4)})`;
-          expandedShellRef.current.style.opacity = fadeAlpha.toFixed(3);
-          expandedShellRef.current.style.pointerEvents = "none";
+          if (notchHandoff.phase === "waiting") {
+            expandedShellRef.current.style.visibility = "visible";
+            expandedShellRef.current.style.opacity = "1";
+            expandedShellRef.current.style.pointerEvents = "none";
+          } else {
+            const fadeRes = stepOutgoingMorphFade(
+              notchHandoff.exitAlpha,
+              dt,
+              notchHandoff.animSpeed,
+              notchHandoff.deltaCenterX,
+              notchHandoff.deltaCenterY
+            );
+            notchHandoff.exitAlpha = fadeRes.exitAlpha;
+            handoffFading = !fadeRes.done;
+            const drawX = capX + capW * (1 - fadeRes.scale) * 0.5 + fadeRes.dx;
+            const drawY = capY + capH * (1 - fadeRes.scale) * 0.5 + fadeRes.dy;
+            expandedShellRef.current.style.visibility = "visible";
+            expandedShellRef.current.style.willChange = "transform, opacity";
+            expandedShellRef.current.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) scale(${((capW / expBase.w) * fadeRes.scale).toFixed(4)}, ${((capH / expBase.h) * fadeRes.scale).toFixed(4)})`;
+            expandedShellRef.current.style.opacity = fadeRes.exitAlpha.toFixed(3);
+            expandedShellRef.current.style.pointerEvents = "none";
+            if (fadeRes.done) {
+              completeInstantSettingsHandoff();
+            }
+          }
         } else if (em.phase === "closed") {
           expandedShellRef.current.style.visibility = "hidden";
           expandedShellRef.current.style.opacity = "0";
@@ -1640,7 +1675,7 @@ export function NotchApp() {
         toastCardRef.current.style.opacity = "0";
       }
 
-      capsulesRef.current = nextCapsules;
+      capsulesRef.current = notchExiting ? [] : nextCapsules;
 
       if (settled && !handoffFading) {
         animatingRef.current = false;

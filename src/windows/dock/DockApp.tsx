@@ -32,10 +32,9 @@ import {
 import type { MediaState } from "../notch/MusicTab";
 import type { ShelfFileInfo } from "../notch/ShelfTab";
 import {
-  SETTINGS_HANDOFF_FADE_MS,
   SETTINGS_HANDOFF_TIMEOUT_MS,
-  computeHandoffFadeAlpha,
   requestSettingsWindowWithMorph,
+  stepOutgoingMorphFade,
   type SettingsMorphHandoffEvent,
 } from "../settings/settingsMorphClient";
 import { ControlCenterContent } from "./ControlCenterContent";
@@ -158,7 +157,11 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const extraTimersRef = useRef<Set<number>>(new Set());
   const settingsHandoffRef = useRef<{
     panel: "launchpad" | "control-center";
-    startMs: number;
+    phase: "waiting" | "exiting";
+    exitAlpha: number;
+    deltaCenterX: number;
+    deltaCenterY: number;
+    animSpeed: number;
     timerId: number | null;
   } | null>(null);
 
@@ -787,9 +790,23 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         if (cancelled) return;
         const target = ev.payload?.sourceWindow;
         if (target && target !== dockWindowId) return;
-        if (!settingsHandoffRef.current) return;
+        const cur = settingsHandoffRef.current;
+        if (!cur) return;
         if (ev.payload?.instant) {
-          completeInstantSettingsHandoff();
+          if (cur.timerId !== null) {
+            window.clearTimeout(cur.timerId);
+            cur.timerId = null;
+          }
+          cur.phase = "exiting";
+          cur.exitAlpha = 1;
+          cur.deltaCenterX = ev.payload.deltaCenterX ?? 0;
+          cur.deltaCenterY = ev.payload.deltaCenterY ?? 0;
+          cur.animSpeed = ev.payload.animSpeed ?? settingsRef.current.animationSpeed ?? 1;
+          if (!isSecondary) {
+            void invoke("set_dock_panel_active", { active: false }).catch(() => {});
+          }
+          void invoke("set_dock_panel_hit_rect", { rect: null }).catch(() => {});
+          wakeDockLoopRef.current();
         } else {
           closePanel();
         }
@@ -2000,8 +2017,6 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         const handoff = settingsHandoffRef.current;
 
         if (handoff && renPanel === handoff.panel) {
-          const elapsedMs = nowMs - handoff.startMs;
-          const fadeAlpha = computeHandoffFadeAlpha(elapsedMs);
           if (mp.w <= 1 || mp.h <= 1) {
             mp.x = g.tx;
             mp.y = g.ty;
@@ -2009,45 +2024,52 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             mp.h = g.th;
             mp.r = 26;
           }
-          if (isLP && mp.lpSplit > 0.01) {
-            mp.lpSplit = Math.max(0, mp.lpSplit - dt / 0.085);
-            const lpBarH = Math.min(LP_PROFILE_BAR_H, mp.h * 0.25);
-            const barH = Math.max(16, lpBarH * Math.max(0.45, mp.lpSplit));
-            const lpGap = LP_PROFILE_GAP * mp.lpSplit;
-            const mainH = Math.max(24, mp.h - (barH + lpGap) * mp.lpSplit);
-            const barR = Math.min(barH * 0.5, mp.r + (barH * 0.5 - mp.r) * mp.lpSplit);
-            caps.push({ x: mp.x, y: mp.y, w: mp.w, h: mainH, radius: mp.r });
-            caps.push({
-              x: mp.x,
-              y: mp.y + mp.h - barH,
-              w: mp.w,
-              h: barH,
-              radius: barR,
-            });
-          } else {
-            mp.lpSplit = 0;
-            caps.push({ x: mp.x, y: mp.y, w: mp.w, h: mp.h, radius: mp.r });
-          }
-          dynamicSmoothK = settledFloatingK;
-          (Object.keys(shells) as Array<Exclude<PanelMode, null>>).forEach((k) => {
-            if (k !== renPanel) {
-              hideShell(shells[k]);
+          if (handoff.phase === "waiting") {
+            // Hold source glass & content crisp until Settings reveals underneath
+            if (isLP && mp.lpSplit > 0.01) {
+              const fullMainH = Math.max(120, mp.h - LP_PROFILE_BAR_H - LP_PROFILE_GAP);
+              caps.push({ x: mp.x, y: mp.y, w: mp.w, h: fullMainH, radius: mp.r });
+              caps.push({
+                x: mp.x,
+                y: mp.y + fullMainH + LP_PROFILE_GAP,
+                w: mp.w,
+                h: LP_PROFILE_BAR_H,
+                radius: LP_PROFILE_BAR_H * 0.5,
+              });
+            } else {
+              caps.push({ x: mp.x, y: mp.y, w: mp.w, h: mp.h, radius: mp.r });
             }
-          });
-          const activeShell = shells[renPanel];
-          if (activeShell) {
-            const subtleScale = 0.985 + 0.015 * fadeAlpha;
-            const cx = mp.x + mp.w * 0.5;
-            const cy = mp.y + mp.h * 0.5;
-            const left = cx - g.tw * subtleScale * 0.5;
-            const top = cy - g.th * subtleScale * 0.5;
-            activeShell.style.visibility = "visible";
-            activeShell.style.willChange = "transform, opacity";
-            activeShell.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0) scale(${subtleScale.toFixed(4)})`;
-            activeShell.style.opacity = fadeAlpha.toFixed(3);
-            activeShell.style.pointerEvents = "none";
+            dynamicSmoothK = settledFloatingK;
+            morphSettled = true;
+          } else {
+            // Exiting crossfade: Settings owns the liquid glass capsule underneath now (no double glass!)
+            const fadeRes = stepOutgoingMorphFade(
+              handoff.exitAlpha,
+              dt,
+              handoff.animSpeed,
+              handoff.deltaCenterX,
+              handoff.deltaCenterY
+            );
+            handoff.exitAlpha = fadeRes.exitAlpha;
+            const activeShell = shells[renPanel];
+            if (activeShell) {
+              const cx = mp.x + mp.w * 0.5;
+              const cy = mp.y + mp.h * 0.5;
+              const left = cx - g.tw * fadeRes.scale * 0.5 + fadeRes.dx;
+              const top = cy - g.th * fadeRes.scale * 0.5 + fadeRes.dy;
+              activeShell.style.visibility = "visible";
+              activeShell.style.willChange = "transform, opacity";
+              activeShell.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0) scale(${fadeRes.scale.toFixed(4)})`;
+              activeShell.style.opacity = fadeRes.exitAlpha.toFixed(3);
+              activeShell.style.pointerEvents = "none";
+            }
+            if (fadeRes.done) {
+              completeInstantSettingsHandoff();
+              morphSettled = true;
+            } else {
+              morphSettled = false;
+            }
           }
-          morphSettled = elapsedMs >= SETTINGS_HANDOFF_FADE_MS && mp.lpSplit <= 0.01;
         } else if (mp.phase === "morphing" && targetPanel) {
           const targetR = isTray ? 20 : 26;
           const targetLpSplit = isLP ? 1 : 0;
@@ -2944,6 +2966,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         h: validLive ? mp.h : fallback.th,
         radius: validLive ? mp.r : 26,
         topFillet: 0,
+        sourceSplit: panel === "launchpad" ? (validLive ? Math.max(0, Math.min(1, mp.lpSplit)) : 1) : 0,
       };
       const timerId = window.setTimeout(() => {
         if (settingsHandoffRef.current?.timerId === timerId) {
@@ -2952,7 +2975,11 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       }, SETTINGS_HANDOFF_TIMEOUT_MS);
       settingsHandoffRef.current = {
         panel,
-        startMs: performance.now(),
+        phase: "waiting",
+        exitAlpha: 1,
+        deltaCenterX: 0,
+        deltaCenterY: 0,
+        animSpeed: settingsRef.current.animationSpeed || 1,
         timerId,
       };
       wakeDockLoopRef.current();

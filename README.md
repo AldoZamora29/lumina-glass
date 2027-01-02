@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.8.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.8.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.0-x64-setup.exe)
+[![Descargar v2.8.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.8.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.1-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,22 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.8.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.8.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.8.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.8.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.1-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.8.1
+
+- **Transición hacia Ajustes idéntica al morphing entre menús del Dock (`settingsMotion.ts`, `settings_win.rs`, `SettingsApp.tsx`):**
+  - Se reemplazó el deslizamiento por la física exacta de **4 ejes** del cambio `Control Center ↔ Launchpad` / `Tray Overflow` (`stiffness = 420 × speed`, `damping = 30 × √speed`, subpasos de `4 ms`, fusión de las 2 cápsulas de Launchpad con `lpSplit: 1 → 0`).
+  - *Crossfade* direccional superpuesto sin congelamiento previo: el panel de origen permanece nítido mientras Ajustes prepara su fotograma 0, y luego se desvanece en `110 ms` (`scale 1.00 → 0.96`, desplazamiento `12%`) mientras Ajustes entra en `180 ms` (`scale 0.96 → 1.00`, desplazamiento `10%`, compuerta `45 ms` / `25%`), sin doble cápsula de cristal.
+  - Reutilización en caliente de la ventana de Ajustes (`CloseRequested` oculta con `prevent_close()` y `notify_settings_morph_ready` coordina el relevo tras 2 `rAF`, liberando VRAM tras `3 s` y respetando `EphemeralWindowReaper`).
+- **Corrección real del modo No Molestar sincronizado con Windows 11 (`notifications.rs`, `app_state.rs`, `system_cmds.rs`, `NotchSection.tsx`):**
+  - Se eliminó el secuestro de `QuietHours` (`AlarmsOnly`) ligado a `notch_suppress_windows_toasts`, que dejaba el modo No Molestar de Windows 11 activado permanentemente y creaba `notif_dnd.lock`.
+  - Al iniciar se recupera automáticamente cualquier `notif_dnd.lock` heredado (`<= v2.8.0`) restaurando el perfil previo y el interruptor **No Molestar** ahora alterna nativamente entre `Microsoft.QuietHoursProfile.PriorityOnly` y `Microsoft.QuietHoursProfile.Unrestricted` en Windows 11 (con sincronización bidireccional cada `2 s` y soporte desde Ajustes, Centro de Control del Dock, Notch, Spotlight y Pomodoro).
+  - `notchSuppressWindowsToasts` pasa a `false` por defecto (preservando retrocompatibilidad de perfiles `.json`) y se quitó el interruptor engañoso en Ajustes del Notch.
 
 ---
 

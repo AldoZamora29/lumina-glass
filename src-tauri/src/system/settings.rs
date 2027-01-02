@@ -230,7 +230,7 @@ impl Default for AppSettings {
             notch_display_mode: "fixed".to_string(),
             notch_smart_hide_delay_ms: 1500,
             notch_handle_notifications: true,
-            notch_suppress_windows_toasts: true,
+            notch_suppress_windows_toasts: false,
             notch_notification_style: default_notch_notification_style(),
             notch_live_activities_enabled: true,
             notch_show_agent_activity: true,
@@ -674,7 +674,7 @@ mod tests {
         assert_eq!(defaults.dock_visual_style, "floating");
         assert!(defaults.dock_liquid_deform);
         assert!(defaults.notch_handle_notifications);
-        assert!(defaults.notch_suppress_windows_toasts);
+        assert!(!defaults.notch_suppress_windows_toasts);
         assert_eq!(defaults.dock_smart_hide_delay_ms, 1500);
         assert_eq!(defaults.dock_schema_version, 3);
 

@@ -4,6 +4,7 @@ use crate::dock::windows_enum::{
     score_mrt_logo_variant, try_appx_manifest_logo, InstalledAppEntry,
 };
 use crate::system::media_smtc::{detect_image_mime, encode_base64};
+use crate::system::settings::SettingsStore;
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,10 @@ const LOGO_MAX_NEGATIVE_ATTEMPTS: u8 = 3;
 const POLL_FALLBACK_MS: u32 = 4000;
 const DEBOUNCE_MS: u64 = 80;
 const DND_LOCKFILE_NAME: &str = "notif_dnd.lock";
-const QUIET_HOURS_ALARMS_ONLY: &str = "Microsoft.QuietHoursProfile.AlarmsOnly";
+const QUIET_HOURS_UNRESTRICTED: &str = "Microsoft.QuietHoursProfile.Unrestricted";
+const QUIET_HOURS_PRIORITY_ONLY: &str = "Microsoft.QuietHoursProfile.PriorityOnly";
+const DND_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const DND_WRITE_GRACE: Duration = Duration::from_millis(1200);
 const HR_ERROR_IO_PENDING: i32 = (0x8007_0000u32 | 997u32) as i32;
 
 // {F53321FA-34F8-4B7F-B9A3-361877CB94CF}
@@ -164,6 +168,44 @@ fn release_quiet_hours_settings(ptr: IQuietHoursSettingsRaw) {
     }
 }
 
+pub(crate) fn parse_windows_dnd_profile(profile: &str) -> bool {
+    let trimmed = profile.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    !trimmed.eq_ignore_ascii_case(QUIET_HOURS_UNRESTRICTED)
+}
+
+pub(crate) fn windows_dnd_profile_for_enabled(enabled: bool) -> &'static str {
+    if enabled {
+        QUIET_HOURS_PRIORITY_ONLY
+    } else {
+        QUIET_HOURS_UNRESTRICTED
+    }
+}
+
+pub fn get_windows_dnd_state() -> Option<bool> {
+    let _com = ComMtaGuard::enter();
+    let qh = create_quiet_hours_settings()?;
+    let res = unsafe { qh.get_user_selected_profile() };
+    release_quiet_hours_settings(qh);
+    res.ok().map(|p| parse_windows_dnd_profile(&p))
+}
+
+pub fn set_windows_dnd_state(enabled: bool) -> Result<bool, String> {
+    let _com = ComMtaGuard::enter();
+    let Some(qh) = create_quiet_hours_settings() else {
+        return Err("IQuietHoursSettings COM interface unavailable".to_string());
+    };
+    let target = windows_dnd_profile_for_enabled(enabled);
+    let res = unsafe { qh.put_user_selected_profile(target) };
+    release_quiet_hours_settings(qh);
+    match res {
+        Ok(()) => Ok(enabled),
+        Err(hr) => Err(format!("Failed to set Windows DND profile '{target}': {hr:?}")),
+    }
+}
+
 fn restore_quiet_hours_from_lockfile(lock_path: &Path) -> bool {
     let Ok(saved_profile) = std::fs::read_to_string(lock_path) else {
         return false;
@@ -180,47 +222,6 @@ fn restore_quiet_hours_from_lockfile(lock_path: &Path) -> bool {
     let ok = unsafe { qh.put_user_selected_profile(profile) }.is_ok();
     release_quiet_hours_settings(qh);
     if ok {
-        let _ = std::fs::remove_file(lock_path);
-    }
-    ok
-}
-
-fn activate_quiet_hours_suppression(lock_path: &Path) -> bool {
-    let _com = ComMtaGuard::enter();
-    let Some(qh) = create_quiet_hours_settings() else {
-        return false;
-    };
-
-    let current = match unsafe { qh.get_user_selected_profile() } {
-        Ok(p) => p,
-        Err(_) => {
-            release_quiet_hours_settings(qh);
-            return false;
-        }
-    };
-
-    if current.eq_ignore_ascii_case(QUIET_HOURS_ALARMS_ONLY) {
-        // Already AlarmsOnly; only mark active if we own the lockfile.
-        release_quiet_hours_settings(qh);
-        return lock_path.exists();
-    }
-
-    if let Some(parent) = lock_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let prev_to_save = if current.is_empty() {
-        "Microsoft.QuietHoursProfile.Unrestricted".to_string()
-    } else {
-        current
-    };
-    if std::fs::write(lock_path, &prev_to_save).is_err() {
-        release_quiet_hours_settings(qh);
-        return false;
-    }
-
-    let ok = unsafe { qh.put_user_selected_profile(QUIET_HOURS_ALARMS_ONLY) }.is_ok();
-    release_quiet_hours_settings(qh);
-    if !ok {
         let _ = std::fs::remove_file(lock_path);
     }
     ok
@@ -260,7 +261,6 @@ impl Default for NotificationsStateDto {
 
 struct NotifConfig {
     enabled: bool,
-    suppress_toasts: bool,
     shutdown: bool,
 }
 
@@ -1141,6 +1141,7 @@ pub fn open_notification_app(
 pub struct NotificationsController {
     app: AppHandle,
     lock_path: PathBuf,
+    dnd_last_written_at: Arc<Mutex<Option<Instant>>>,
     state: Arc<RwLock<NotificationsStateDto>>,
     dismissed_ids: Arc<Mutex<HashSet<u32>>>,
     config: Arc<Mutex<NotifConfig>>,
@@ -1151,30 +1152,48 @@ impl NotificationsController {
     pub fn new(
         app: AppHandle,
         app_data_dir: PathBuf,
+        settings: Arc<SettingsStore>,
         enabled: bool,
-        suppress_toasts: bool,
+        _suppress_toasts: bool,
     ) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&app_data_dir);
         let lock_path = app_data_dir.join(DND_LOCKFILE_NAME);
 
-        // Recover Quiet Hours profile left over from an unexpected exit.
+        // Recover Quiet Hours profile left over by legacy builds (<= v2.8.0).
         if lock_path.exists() {
             let _ = restore_quiet_hours_from_lockfile(&lock_path);
         }
 
-        let state = Arc::new(RwLock::new(NotificationsStateDto::default()));
+        // Mirror Windows 11's actual Do Not Disturb state on startup.
+        let initial_dnd = get_windows_dnd_state().unwrap_or_else(|| settings.get().dnd_enabled);
+        {
+            let mut cur = settings.get();
+            if cur.dnd_enabled != initial_dnd {
+                cur.dnd_enabled = initial_dnd;
+                if let Ok(saved) = settings.update(cur) {
+                    let _ = app.emit("settings:changed", &saved);
+                }
+            }
+        }
+
+        let state = Arc::new(RwLock::new(NotificationsStateDto {
+            suppress_active: initial_dnd,
+            ..NotificationsStateDto::default()
+        }));
         let dismissed_ids = Arc::new(Mutex::new(HashSet::new()));
         let config = Arc::new(Mutex::new(NotifConfig {
             enabled,
-            suppress_toasts,
             shutdown: false,
         }));
+        let dnd_last_written_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         let wake_handle = unsafe { CreateEventW(None, false, false, None) }
             .unwrap_or(HANDLE::default());
         let wake_event = Arc::new(HandleGuard(wake_handle));
 
         let app_bg = app.clone();
         let lock_path_bg = lock_path.clone();
+        let settings_bg = Arc::clone(&settings);
+        let dnd_written_bg = Arc::clone(&dnd_last_written_at);
         let state_bg = Arc::clone(&state);
         let dismissed_bg = Arc::clone(&dismissed_ids);
         let config_bg = Arc::clone(&config);
@@ -1189,7 +1208,8 @@ impl NotificationsController {
                 let mut seen_ids: HashSet<u32> = HashSet::new();
                 let mut has_initial_snapshot = false;
                 let mut requested_access_once = false;
-                let mut suppress_active = false;
+                let mut suppress_active = initial_dnd;
+                let mut last_dnd_poll = Instant::now();
 
                 let dir_guard = notifications_dir().and_then(|p| open_watch_dir(&p));
                 let dir_event = unsafe { CreateEventW(None, true, false, None) }
@@ -1200,21 +1220,33 @@ impl NotificationsController {
                 let mut watch_pending = false;
 
                 loop {
-                    let (cfg_enabled, cfg_suppress, cfg_shutdown) = {
+                    let (cfg_enabled, cfg_shutdown) = {
                         let g = config_bg.lock().unwrap_or_else(|e| e.into_inner());
-                        (g.enabled, g.suppress_toasts, g.shutdown)
+                        (g.enabled, g.shutdown)
                     };
                     if cfg_shutdown {
                         break;
                     }
 
-                    // Manage Quiet Hours suppression.
-                    let want_suppress = cfg_enabled && cfg_suppress;
-                    if want_suppress && !suppress_active {
-                        suppress_active = activate_quiet_hours_suppression(&lock_path_bg);
-                    } else if !want_suppress && suppress_active {
-                        let _ = restore_quiet_hours_from_lockfile(&lock_path_bg);
-                        suppress_active = false;
+                    // Bidirectionally mirror external Windows 11 Do Not Disturb toggles.
+                    let in_write_grace = dnd_written_bg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_some_and(|ts| ts.elapsed() < DND_WRITE_GRACE);
+                    if !in_write_grace && last_dnd_poll.elapsed() >= DND_POLL_INTERVAL {
+                        last_dnd_poll = Instant::now();
+                        if let Some(os_dnd) = get_windows_dnd_state() {
+                            suppress_active = os_dnd;
+                            let mut cur = settings_bg.get();
+                            if cur.dnd_enabled != os_dnd {
+                                cur.dnd_enabled = os_dnd;
+                                if let Ok(saved) = settings_bg.update(cur) {
+                                    let _ = app_bg.emit("settings:changed", &saved);
+                                }
+                            }
+                        }
+                    } else if in_write_grace {
+                        suppress_active = settings_bg.get().dnd_enabled;
                     }
 
                     let mut access_str = "unspecified".to_string();
@@ -1358,7 +1390,7 @@ impl NotificationsController {
                         }
                     }
                 }
-                if suppress_active || lock_path_bg.exists() {
+                if lock_path_bg.exists() {
                     let _ = restore_quiet_hours_from_lockfile(&lock_path_bg);
                 }
             });
@@ -1366,11 +1398,34 @@ impl NotificationsController {
         Arc::new(Self {
             app,
             lock_path,
+            dnd_last_written_at,
             state,
             dismissed_ids,
             config,
             wake_event,
         })
+    }
+
+    pub fn set_dnd(&self, enabled: bool) -> Result<bool, String> {
+        let applied = set_windows_dnd_state(enabled)?;
+        *self
+            .dnd_last_written_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let next = {
+            let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
+            if g.suppress_active == applied {
+                None
+            } else {
+                g.suppress_active = applied;
+                Some(g.clone())
+            }
+        };
+        if let Some(dto) = next {
+            let _ = self.app.emit("notifications:changed", dto);
+        }
+        self.signal_wake();
+        Ok(applied)
     }
 
     pub fn get_state(&self) -> NotificationsStateDto {
@@ -1380,11 +1435,10 @@ impl NotificationsController {
             .clone()
     }
 
-    pub fn set_config(&self, enabled: bool, suppress_toasts: bool) {
+    pub fn set_config(&self, enabled: bool, _suppress_toasts: bool) {
         {
             let mut g = self.config.lock().unwrap_or_else(|e| e.into_inner());
             g.enabled = enabled;
-            g.suppress_toasts = suppress_toasts;
         }
         self.signal_wake();
     }
@@ -1488,18 +1542,6 @@ impl NotificationsController {
     pub fn restore_quiet_hours_now(&self) {
         if self.lock_path.exists() {
             let _ = restore_quiet_hours_from_lockfile(&self.lock_path);
-        }
-        let next = {
-            let mut g = self.state.write().unwrap_or_else(|e| e.into_inner());
-            if !g.suppress_active {
-                None
-            } else {
-                g.suppress_active = false;
-                Some(g.clone())
-            }
-        };
-        if let Some(dto) = next {
-            let _ = self.app.emit("notifications:changed", dto);
         }
     }
 
@@ -1647,6 +1689,25 @@ mod tests {
         assert_eq!(
             filtered_after.into_iter().map(|i| i.id).collect::<Vec<_>>(),
             vec![1, 4]
+        );
+    }
+
+    #[test]
+    fn windows_dnd_profile_mapping_and_parsing() {
+        assert!(!parse_windows_dnd_profile(""));
+        assert!(!parse_windows_dnd_profile("   "));
+        assert!(!parse_windows_dnd_profile("Microsoft.QuietHoursProfile.Unrestricted"));
+        assert!(!parse_windows_dnd_profile("  microsoft.quiethoursprofile.unrestricted  "));
+        assert!(parse_windows_dnd_profile("Microsoft.QuietHoursProfile.PriorityOnly"));
+        assert!(parse_windows_dnd_profile("Microsoft.QuietHoursProfile.AlarmsOnly"));
+
+        assert_eq!(
+            windows_dnd_profile_for_enabled(true),
+            "Microsoft.QuietHoursProfile.PriorityOnly"
+        );
+        assert_eq!(
+            windows_dnd_profile_for_enabled(false),
+            "Microsoft.QuietHoursProfile.Unrestricted"
         );
     }
 }

@@ -243,7 +243,13 @@ pub fn timer_start_quick(
     state: State<AppState>,
 ) -> TimerStateDto {
     let dto = state.timer.start_quick(seconds, label);
-    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, dto.running);
+    sync_dnd_for_timer_transition(
+        &app,
+        &state.settings,
+        &state.notifications,
+        &state.dnd_before_pomodoro,
+        dto.running,
+    );
     dto
 }
 
@@ -260,21 +266,39 @@ pub fn timer_adjust_seconds(delta_sec: i32, state: State<AppState>) -> TimerStat
 #[tauri::command]
 pub fn timer_toggle(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
     let dto = state.timer.toggle();
-    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, dto.running);
+    sync_dnd_for_timer_transition(
+        &app,
+        &state.settings,
+        &state.notifications,
+        &state.dnd_before_pomodoro,
+        dto.running,
+    );
     dto
 }
 
 #[tauri::command]
 pub fn timer_reset(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
     let dto = state.timer.reset();
-    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, false);
+    sync_dnd_for_timer_transition(
+        &app,
+        &state.settings,
+        &state.notifications,
+        &state.dnd_before_pomodoro,
+        false,
+    );
     dto
 }
 
 #[tauri::command]
 pub fn timer_dismiss_finished(app: tauri::AppHandle, state: State<AppState>) -> TimerStateDto {
     let dto = state.timer.dismiss_finished();
-    sync_dnd_for_timer_transition(&app, &state.settings, &state.dnd_before_pomodoro, false);
+    sync_dnd_for_timer_transition(
+        &app,
+        &state.settings,
+        &state.notifications,
+        &state.dnd_before_pomodoro,
+        false,
+    );
     dto
 }
 
@@ -955,6 +979,9 @@ pub fn set_dnd_enabled(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> Result<AppSettings, String> {
+    if let Err(err) = state.notifications.set_dnd(enabled) {
+        log_warn("dnd", &format!("Failed to update Windows DND state: {err}"));
+    }
     let mut cur = state.settings.get();
     cur.dnd_enabled = enabled;
     let saved = state.settings.update(cur)?;

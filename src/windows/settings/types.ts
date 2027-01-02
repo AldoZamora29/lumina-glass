@@ -34,6 +34,7 @@ export interface SettingsSourceCapsule {
   h: number;
   radius: number;
   topFillet?: number;
+  sourceSplit?: number;
 }
 
 export function parseInitialSourceCapsule(
@@ -46,6 +47,8 @@ export function parseInitialSourceCapsule(
   const sr = Number(params.get("sr"));
   const rawSf = params.get("sf");
   const sf = rawSf === null ? 0 : Number(rawSf);
+  const rawSs = params.get("ss");
+  const ss = rawSs === null ? 0 : Number(rawSs);
   if (
     !Number.isFinite(sx) ||
     !Number.isFinite(sy) ||
@@ -53,6 +56,7 @@ export function parseInitialSourceCapsule(
     !Number.isFinite(sh) ||
     !Number.isFinite(sr) ||
     !Number.isFinite(sf) ||
+    !Number.isFinite(ss) ||
     sw <= 1 ||
     sh <= 1
   ) {
@@ -65,6 +69,7 @@ export function parseInitialSourceCapsule(
     h: sh,
     radius: Math.max(0, Math.min(40, sr)),
     topFillet: Math.max(0, Math.min(24, sf)),
+    ...(ss > 0.01 ? { sourceSplit: Math.max(0, Math.min(1, ss)) } : {}),
   };
 }
 

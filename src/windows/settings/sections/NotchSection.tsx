@@ -198,14 +198,6 @@ export function NotchSection({
             />
             <SettingToggle
               compact
-              label={t("notch.suppressToastsLabel")}
-              desc={t("notch.suppressToastsDesc")}
-              checked={settings.notchSuppressWindowsToasts}
-              disabled={!settings.notchEnabled || !settings.notchHandleNotifications}
-              onChange={(v) => setField("notchSuppressWindowsToasts", v)}
-            />
-            <SettingToggle
-              compact
               label={t("notch.dndLabel")}
               desc={t("notch.dndDesc")}
               checked={Boolean(settings.dndEnabled)}

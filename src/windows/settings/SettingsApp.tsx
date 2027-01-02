@@ -54,12 +54,14 @@ import { SideHudSection } from "./sections/SideHudSection";
 import { SystemSection } from "./sections/SystemSection";
 import { WidgetsSection } from "./sections/WidgetsSection";
 import {
+  buildSettingsDockMorphCapsules,
   computeSettingsCloseFrame,
-  computeSettingsMorphFrame,
   computeSettingsOpenFrame,
   createNavPillSpring,
+  createSettingsDockMorphState,
   evalSettingsMorphProgress,
   stepNavPillSpring,
+  stepSettingsDockMorph,
 } from "./settingsMotion";
 import {
   buildSettingsSearchCatalog,
@@ -144,7 +146,8 @@ export function SettingsApp({
   const [stackViewModeDraft, setStackViewModeDraft] = useState<"grid" | "list">("grid");
   const [profileBusy, setProfileBusy] = useState(false);
   const [exportingDiag, setExportingDiag] = useState(false);
-  const [appVersion, setAppVersion] = useState("2.8.0");
+  const [appVersion, setAppVersion] = useState("2.8.1");
+  const [surfaceActive, setSurfaceActive] = useState(true);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
@@ -183,6 +186,8 @@ export function SettingsApp({
 
   const originRef = useRef<SettingsOrigin>(parsedInitialOrigin);
   const sourceCapsuleRef = useRef<SettingsSourceCapsule | null>(initialSourceCapsule ?? null);
+  const sourceSplitRef = useRef<number>(initialSourceCapsule?.sourceSplit ?? 0);
+  const clipWrapRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const emergeRef = useRef({
     pW: startsFromEdge ? 0 : 0.72,
@@ -195,25 +200,28 @@ export function SettingsApp({
   const emergeRafRef = useRef<number>(0);
   const emergeFallbackTimerRef = useRef<number | null>(null);
 
-  const capsulesRef = useRef<GlassCapsule[]>([
+  const capsulesRef = useRef<GlassCapsule[]>(
     (() => {
       const initW = typeof window !== "undefined" ? window.innerWidth : 940;
       const initH = typeof window !== "undefined" ? window.innerHeight : 660;
       if (initialSourceCapsule) {
-        return computeSettingsMorphFrame(
-          parsedInitialOrigin,
-          initialSourceCapsule,
-          0,
-          initW,
-          initH,
-          false
-        ).capsule;
+        return buildSettingsDockMorphCapsules(
+          initialSourceCapsule.x,
+          initialSourceCapsule.y,
+          initialSourceCapsule.w,
+          initialSourceCapsule.h,
+          initialSourceCapsule.radius,
+          initialSourceCapsule.sourceSplit ?? 0,
+          initialSourceCapsule.topFillet ?? 0
+        );
       }
-      return startsFromEdge
-        ? getOriginCapsule(parsedInitialOrigin, initW, initH)
-        : computeSettingsOpenFrame("center", 0.72, initW, initH, false).capsule;
-    })(),
-  ]);
+      return [
+        startsFromEdge
+          ? getOriginCapsule(parsedInitialOrigin, initW, initH)
+          : computeSettingsOpenFrame("center", 0.72, initW, initH, false).capsule,
+      ];
+    })()
+  );
   const opticsRef = useRef<GlassOptics>({ ...optics });
   const animatingRef = useRef(false);
   const requestRenderRef = useRef<(() => void) | null>(null);
@@ -376,19 +384,20 @@ export function SettingsApp({
   useLayoutEffect(() => {
     if (Math.min(emergeRef.current.pW, emergeRef.current.pY) < 1 && !emergeRef.current.active) {
       if (sourceCapsuleRef.current && shellRef.current) {
-        const frame = computeSettingsMorphFrame(
-          originRef.current,
-          sourceCapsuleRef.current,
-          0,
-          window.innerWidth,
-          window.innerHeight,
-          false
-        );
+        const src = sourceCapsuleRef.current;
+        const winW = window.innerWidth;
+        const winH = window.innerHeight;
+        const rightInset = Math.max(0, winW - (src.x + src.w));
+        const bottomInset = Math.max(0, winH - (src.y + src.h));
+        const clipR = Math.max(0, Math.min(src.radius, Math.min(src.w, src.h) * 0.5));
+        if (clipWrapRef.current) {
+          clipWrapRef.current.style.clipPath = `inset(${Math.max(0, src.y).toFixed(1)}px ${rightInset.toFixed(1)}px ${bottomInset.toFixed(1)}px ${Math.max(0, src.x).toFixed(1)}px round ${clipR.toFixed(1)}px)`;
+          clipWrapRef.current.style.willChange = "clip-path";
+        }
         shellRef.current.style.transformOrigin = "50% 50%";
-        shellRef.current.style.willChange = "transform, opacity, clip-path";
-        shellRef.current.style.clipPath = frame.clipPath ?? "none";
-        shellRef.current.style.transform = `translate3d(${(frame.translateX ?? 0).toFixed(2)}px, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
-        shellRef.current.style.opacity = frame.opacity.toFixed(3);
+        shellRef.current.style.willChange = "transform, opacity";
+        shellRef.current.style.transform = "scale(0.96)";
+        shellRef.current.style.opacity = "0";
       } else {
         applyShellEmergeStyle(
           shellRef.current,
@@ -430,8 +439,11 @@ export function SettingsApp({
         isMaximizedRef.current
       );
       capsulesRef.current = [frame.capsule];
+      if (clipWrapRef.current) {
+        clipWrapRef.current.style.clipPath = "none";
+        clipWrapRef.current.style.willChange = "auto";
+      }
       if (shellRef.current) {
-        shellRef.current.style.clipPath = "none";
         shellRef.current.style.transformOrigin = "50% 50%";
         shellRef.current.style.willChange = "transform, opacity";
         shellRef.current.style.transform = `translate3d(0, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
@@ -459,15 +471,25 @@ export function SettingsApp({
     (
       nextOrigin?: SettingsOrigin,
       nextSourceCapsule?: SettingsSourceCapsule | null,
-      durationMs?: number,
-      startP = 0
+      opts?: {
+        sourceSplit?: number;
+        deltaCenterX?: number;
+        deltaCenterY?: number;
+        animSpeed?: number;
+        durationMs?: number;
+        startP?: number;
+      }
     ) => {
       closingRef.current = false;
+      setSurfaceActive(true);
       if (nextOrigin) {
         originRef.current = nextOrigin;
       }
       if (nextSourceCapsule !== undefined) {
         sourceCapsuleRef.current = nextSourceCapsule;
+      }
+      if (typeof opts?.sourceSplit === "number" && Number.isFinite(opts.sourceSplit)) {
+        sourceSplitRef.current = opts.sourceSplit;
       }
       if (emergeFallbackTimerRef.current !== null) {
         window.clearTimeout(emergeFallbackTimerRef.current);
@@ -480,9 +502,10 @@ export function SettingsApp({
 
       const origin = originRef.current;
       const srcCap = sourceCapsuleRef.current;
-      if (prefersReducedMotion()) {
+      const snapToSettled = () => {
         emergeRef.current = { pW: 1, vW: 0, pY: 1, vY: 0, contentAlpha: 1, active: false };
         sourceCapsuleRef.current = null;
+        sourceSplitRef.current = 0;
         capsulesRef.current = [
           {
             x: 0,
@@ -492,39 +515,115 @@ export function SettingsApp({
             radius: isMaximizedRef.current ? 0 : 20,
           },
         ];
+        if (clipWrapRef.current) {
+          clipWrapRef.current.style.clipPath = "none";
+          clipWrapRef.current.style.willChange = "auto";
+        }
         if (shellRef.current) {
-          shellRef.current.style.clipPath = "none";
           shellRef.current.style.transform = "none";
           shellRef.current.style.opacity = "1";
           shellRef.current.style.willChange = "auto";
         }
         animatingRef.current = false;
         requestRenderRef.current?.();
+      };
+
+      if (prefersReducedMotion()) {
+        snapToSettled();
         return;
       }
 
+      if (srcCap) {
+        // Exact Dock panel-to-panel 4-axis spring morph + 180ms directional crossfade
+        const speed =
+          typeof opts?.animSpeed === "number" && Number.isFinite(opts.animSpeed)
+            ? opts.animSpeed
+            : settingsRef.current.animationSpeed || 1;
+        const morphState = createSettingsDockMorphState(
+          srcCap,
+          window.innerWidth,
+          window.innerHeight,
+          sourceSplitRef.current,
+          opts?.deltaCenterX,
+          opts?.deltaCenterY
+        );
+        emergeRef.current = { pW: 0, vW: 0, pY: 0, vY: 0, contentAlpha: 0, active: true };
+        animatingRef.current = true;
+        let lastMs = performance.now();
+
+        const stepDock = (nowMs: number) => {
+          const dt = Math.min(0.025, Math.max(0.001, (nowMs - lastMs) / 1000));
+          lastMs = nowMs;
+          const frame = stepSettingsDockMorph(
+            morphState,
+            window.innerWidth,
+            window.innerHeight,
+            isMaximizedRef.current,
+            dt,
+            speed
+          );
+          capsulesRef.current = frame.capsules;
+          if (clipWrapRef.current) {
+            clipWrapRef.current.style.clipPath = frame.clipPath;
+            clipWrapRef.current.style.willChange = frame.settled ? "auto" : "clip-path";
+          }
+          if (shellRef.current) {
+            shellRef.current.style.transformOrigin = "50% 50%";
+            shellRef.current.style.willChange = frame.settled ? "auto" : "transform, opacity";
+            shellRef.current.style.transform = frame.shellTransform;
+            shellRef.current.style.opacity = frame.shellOpacity.toFixed(3);
+          }
+          emergeRef.current.pW = Math.min(1, morphState.w / Math.max(1, window.innerWidth));
+          emergeRef.current.pY = Math.min(1, morphState.h / Math.max(1, window.innerHeight));
+          emergeRef.current.contentAlpha = frame.shellOpacity;
+
+          if (frame.settled) {
+            emergeRafRef.current = 0;
+            snapToSettled();
+            return;
+          }
+          requestRenderRef.current?.();
+          emergeRafRef.current = requestAnimationFrame(stepDock);
+        };
+
+        capsulesRef.current = buildSettingsDockMorphCapsules(
+          morphState.x,
+          morphState.y,
+          morphState.w,
+          morphState.h,
+          morphState.r,
+          morphState.lpSplit,
+          morphState.topFillet
+        );
+        requestRenderRef.current?.();
+        emergeRafRef.current = requestAnimationFrame(stepDock);
+        return;
+      }
+
+      // Fallback when opened without a source panel rect (tray/hotkey/already visible)
       const effectiveDurationMs =
-        typeof durationMs === "number" && Number.isFinite(durationMs)
-          ? Math.max(180, Math.min(650, durationMs))
-          : srcCap
-          ? 410
-          : 380;
-      const clampedStart = Math.max(0, Math.min(1, startP));
+        typeof opts?.durationMs === "number" && Number.isFinite(opts.durationMs)
+          ? Math.max(180, Math.min(650, opts.durationMs))
+          : 260;
+      const clampedStart = Math.max(0, Math.min(1, opts?.startP ?? 0.72));
       emergeRef.current = {
         pW: clampedStart,
         vW: 0,
         pY: clampedStart,
         vY: 0,
         contentAlpha:
-          clampedStart >= 1 ? 1 : Math.min(1, Math.max(0, (clampedStart - 0.16) / 0.56)),
+          clampedStart >= 1 ? 1 : Math.min(1, Math.max(0, (clampedStart - 0.14) / 0.52)),
         active: true,
       };
       animatingRef.current = true;
+      if (clipWrapRef.current) {
+        clipWrapRef.current.style.clipPath = "none";
+        clipWrapRef.current.style.willChange = "auto";
+      }
 
-      const applyFrame = (p: number) => {
-        const frame = computeSettingsMorphFrame(
+      const applyFallback = (p: number) => {
+        const frame = computeSettingsOpenFrame(
           origin,
-          srcCap,
           p,
           window.innerWidth,
           window.innerHeight,
@@ -532,68 +631,32 @@ export function SettingsApp({
         );
         capsulesRef.current = [frame.capsule];
         if (shellRef.current) {
-          shellRef.current.style.transformOrigin = srcCap
-            ? "50% 50%"
-            : origin === "notch"
-            ? "50% 0%"
-            : origin === "dock"
-            ? "50% 100%"
-            : "50% 50%";
-          shellRef.current.style.willChange = srcCap
-            ? "transform, opacity, clip-path"
-            : "transform, opacity";
-          shellRef.current.style.clipPath = frame.clipPath ?? "none";
-          shellRef.current.style.transform = `translate3d(${(frame.translateX ?? 0).toFixed(2)}px, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
+          shellRef.current.style.transformOrigin =
+            origin === "notch" ? "50% 0%" : origin === "dock" ? "50% 100%" : "50% 50%";
+          shellRef.current.style.willChange = "transform, opacity";
+          shellRef.current.style.transform = `translate3d(0, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
           shellRef.current.style.opacity = frame.opacity.toFixed(3);
         }
         requestRenderRef.current?.();
       };
 
       const startMs = performance.now();
-      applyFrame(clampedStart);
-
-      const step = (nowMs: number) => {
+      applyFallback(clampedStart);
+      const stepFallback = (nowMs: number) => {
         const t = Math.min(1, Math.max(0, (nowMs - startMs) / effectiveDurationMs));
         if (t >= 1) {
-          emergeRef.current = {
-            pW: 1,
-            vW: 0,
-            pY: 1,
-            vY: 0,
-            contentAlpha: 1,
-            active: false,
-          };
-          sourceCapsuleRef.current = null;
-          capsulesRef.current = [
-            {
-              x: 0,
-              y: 0,
-              w: window.innerWidth,
-              h: window.innerHeight,
-              radius: isMaximizedRef.current ? 0 : 20,
-            },
-          ];
-          if (shellRef.current) {
-            shellRef.current.style.clipPath = "none";
-            shellRef.current.style.transform = "none";
-            shellRef.current.style.opacity = "1";
-            shellRef.current.style.willChange = "auto";
-          }
-          animatingRef.current = false;
-          requestRenderRef.current?.();
           emergeRafRef.current = 0;
+          snapToSettled();
           return;
         }
-
         const pRaw = evalSettingsMorphProgress(t);
         const p = clampedStart + (pRaw - clampedStart * pRaw);
         emergeRef.current.pW = Math.min(1, p);
         emergeRef.current.pY = Math.min(1, p);
-        applyFrame(p);
-        emergeRafRef.current = requestAnimationFrame(step);
+        applyFallback(p);
+        emergeRafRef.current = requestAnimationFrame(stepFallback);
       };
-
-      emergeRafRef.current = requestAnimationFrame(step);
+      emergeRafRef.current = requestAnimationFrame(stepFallback);
     },
     []
   );
@@ -617,18 +680,18 @@ export function SettingsApp({
               },
             ];
           } else if (!emergeRef.current.active) {
-            capsulesRef.current = [
-              sourceCapsuleRef.current
-                ? computeSettingsMorphFrame(
-                    originRef.current,
-                    sourceCapsuleRef.current,
-                    0,
-                    window.innerWidth,
-                    window.innerHeight,
-                    maxed
-                  ).capsule
-                : getOriginCapsule(originRef.current, window.innerWidth, window.innerHeight),
-            ];
+            const src = sourceCapsuleRef.current;
+            capsulesRef.current = src
+              ? buildSettingsDockMorphCapsules(
+                  src.x,
+                  src.y,
+                  src.w,
+                  src.h,
+                  src.radius,
+                  sourceSplitRef.current,
+                  src.topFillet ?? 0
+                )
+              : [getOriginCapsule(originRef.current, window.innerWidth, window.innerHeight)];
           }
           requestRenderRef.current?.();
         })
@@ -655,14 +718,97 @@ export function SettingsApp({
         emergeFallbackTimerRef.current = null;
         const curMin = Math.min(emergeRef.current.pW, emergeRef.current.pY);
         if (!emergeRef.current.active && curMin < 1) {
-          startMorphReveal(originRef.current, sourceCapsuleRef.current, undefined, curMin);
+          startMorphReveal(originRef.current, sourceCapsuleRef.current, { startP: curMin });
         }
       }, 2200);
     }
 
+    const unlistenHidden = listen("settings:hidden", () => {
+      closingRef.current = false;
+      if (emergeFallbackTimerRef.current !== null) {
+        window.clearTimeout(emergeFallbackTimerRef.current);
+        emergeFallbackTimerRef.current = null;
+      }
+      if (emergeRafRef.current !== 0) {
+        cancelAnimationFrame(emergeRafRef.current);
+        emergeRafRef.current = 0;
+      }
+      emergeRef.current = { pW: 0, vW: 0, pY: 0, vY: 0, contentAlpha: 0, active: false };
+      animatingRef.current = false;
+      capsulesRef.current = [];
+      setSurfaceActive(false);
+    });
+
+    const unlistenPrepareMorph = listen<{
+      origin?: string;
+      sourceCapsule?: SettingsSourceCapsule | null;
+      sourceSplit?: number;
+    }>("settings:prepare-morph", (ev) => {
+      closingRef.current = false;
+      setSurfaceActive(true);
+      const rawOrigin = ev.payload?.origin;
+      if (rawOrigin === "notch" || rawOrigin === "dock" || rawOrigin === "center") {
+        originRef.current = rawOrigin;
+      }
+      const nextSource = ev.payload?.sourceCapsule ?? null;
+      const nextSplit =
+        typeof ev.payload?.sourceSplit === "number" && Number.isFinite(ev.payload.sourceSplit)
+          ? ev.payload.sourceSplit
+          : nextSource?.sourceSplit ?? 0;
+      sourceCapsuleRef.current = nextSource;
+      sourceSplitRef.current = nextSplit;
+      emergeRef.current = { pW: 0, vW: 0, pY: 0, vY: 0, contentAlpha: 0, active: false };
+
+      if (nextSource) {
+        capsulesRef.current = buildSettingsDockMorphCapsules(
+          nextSource.x,
+          nextSource.y,
+          nextSource.w,
+          nextSource.h,
+          nextSource.radius,
+          nextSplit,
+          nextSource.topFillet ?? 0
+        );
+        const winW = window.innerWidth;
+        const winH = window.innerHeight;
+        const rightInset = Math.max(0, winW - (nextSource.x + nextSource.w));
+        const bottomInset = Math.max(0, winH - (nextSource.y + nextSource.h));
+        const clipR = Math.max(0, Math.min(nextSource.radius, Math.min(nextSource.w, nextSource.h) * 0.5));
+        if (clipWrapRef.current) {
+          clipWrapRef.current.style.clipPath = `inset(${Math.max(0, nextSource.y).toFixed(1)}px ${rightInset.toFixed(1)}px ${bottomInset.toFixed(1)}px ${Math.max(0, nextSource.x).toFixed(1)}px round ${clipR.toFixed(1)}px)`;
+          clipWrapRef.current.style.willChange = "clip-path";
+        }
+        if (shellRef.current) {
+          shellRef.current.style.opacity = "0";
+          shellRef.current.style.transform = "scale(0.96)";
+          shellRef.current.style.willChange = "transform, opacity";
+        }
+      } else {
+        if (clipWrapRef.current) {
+          clipWrapRef.current.style.clipPath = "none";
+          clipWrapRef.current.style.willChange = "auto";
+        }
+        if (shellRef.current) {
+          shellRef.current.style.opacity = "0";
+          shellRef.current.style.transform = "scale(0.96)";
+        }
+      }
+      requestRenderRef.current?.();
+      requestAnimationFrame(() => {
+        requestRenderRef.current?.();
+        requestAnimationFrame(() => {
+          void invoke("notify_settings_morph_ready").catch(() => {});
+        });
+      });
+    });
+
     const unlistenReveal = listen<{
       origin?: string;
       sourceCapsule?: SettingsSourceCapsule | null;
+      sourceSplit?: number;
+      deltaCenterX?: number;
+      deltaCenterY?: number;
+      animSpeed?: number;
       durationMs?: number;
     }>("settings:reveal", (ev) => {
       const rawOrigin = ev.payload?.origin;
@@ -679,7 +825,14 @@ export function SettingsApp({
         : sourceCapsuleRef.current;
       const curMin = Math.min(emergeRef.current.pW, emergeRef.current.pY);
       const startP = nextSource ? 0 : emergeRef.current.active ? curMin : curMin >= 0.95 ? 0.72 : 0;
-      startMorphReveal(nextOrigin, nextSource, ev.payload?.durationMs, startP);
+      startMorphReveal(nextOrigin, nextSource, {
+        sourceSplit: ev.payload?.sourceSplit,
+        deltaCenterX: ev.payload?.deltaCenterX,
+        deltaCenterY: ev.payload?.deltaCenterY,
+        animSpeed: ev.payload?.animSpeed,
+        durationMs: ev.payload?.durationMs,
+        startP,
+      });
     });
 
     invoke<AppSettings>("get_app_settings")
@@ -813,6 +966,8 @@ export function SettingsApp({
         cancelAnimationFrame(navPillRafRef.current);
         navPillRafRef.current = 0;
       }
+      void unlistenHidden.then((f) => f());
+      void unlistenPrepareMorph.then((f) => f());
       void unlistenReveal.then((f) => f());
       void unlistenSettings.then((f) => f());
       void unlistenWidgets.then((f) => f());
@@ -1108,7 +1263,7 @@ export function SettingsApp({
     <div className={`settings-studio-root${isMaximized ? " is-maximized" : ""}`}>
       <BackdropSurface
         windowId="settings"
-        active={true}
+        active={surfaceActive}
         performanceMode={settings.performanceMode}
         powerSaver={settings.powerSaverMode}
         capsulesRef={capsulesRef}
@@ -1117,6 +1272,7 @@ export function SettingsApp({
         requestRenderRef={requestRenderRef}
       />
 
+      <div ref={clipWrapRef} className="settings-morph-clip">
       <div ref={shellRef} className="settings-shell">
         {/* Streamlined 52px Draggable Titlebar */}
         <header className="settings-titlebar" data-tauri-drag-region>
@@ -1584,6 +1740,7 @@ export function SettingsApp({
             </main>
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

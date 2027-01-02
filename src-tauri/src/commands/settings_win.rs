@@ -121,6 +121,14 @@ pub(crate) fn apply_app_settings_update(
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
+    if prev.dnd_enabled != saved.dnd_enabled {
+        if let Err(err) = state.notifications.set_dnd(saved.dnd_enabled) {
+            crate::system::logger::log_warn(
+                "dnd",
+                &format!("Failed to apply Windows DND from settings update: {err}"),
+            );
+        }
+    }
     state
         .spotlight_enabled
         .store(saved.spotlight_enabled, Ordering::Release);
@@ -237,6 +245,8 @@ pub struct SettingsSourceRectDto {
     pub radius: f64,
     #[serde(default)]
     pub top_fillet: f64,
+    #[serde(default)]
+    pub source_split: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -261,9 +271,11 @@ pub struct SettingsRevealPlan {
     pub phys_w: i32,
     pub phys_h: i32,
     pub monitor: MonitorRect,
-    pub scale: f64,
     pub source_capsule: Option<SettingsMorphCapsule>,
-    pub duration_ms: f64,
+    pub source_split: f64,
+    pub anim_speed: f64,
+    pub delta_center_x: f64,
+    pub delta_center_y: f64,
 }
 
 static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
@@ -271,6 +283,8 @@ pub(crate) static SETTINGS_REVEAL_ORIGIN: OnceLock<Mutex<&'static str>> = OnceLo
 pub(crate) static SETTINGS_REVEAL_PLAN: OnceLock<Mutex<Option<SettingsRevealPlan>>> =
     OnceLock::new();
 static SETTINGS_GLIDE_GEN: AtomicU64 = AtomicU64::new(0);
+static SETTINGS_WARM_REVEAL_GEN: AtomicU64 = AtomicU64::new(0);
+static SETTINGS_WARM_REVEAL_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn normalize_settings_origin(origin: Option<&str>) -> &'static str {
     match origin.map(|s| s.trim()) {
@@ -333,6 +347,7 @@ pub(crate) fn compute_settings_spring_y(
 }
 
 /// Shared analytic underdamped spring curve mirrored verbatim in `settingsMotion.ts`.
+#[cfg(test)]
 pub(crate) fn eval_settings_morph_progress(t: f64) -> f64 {
     if t <= 0.0 {
         return 0.0;
@@ -352,6 +367,7 @@ pub(crate) fn eval_settings_morph_progress(t: f64) -> f64 {
     raw_at(t) + t * t * (1.0 - end_val)
 }
 
+#[cfg(test)]
 pub(crate) fn compute_settings_morph_axis(
     start: i32,
     target: i32,
@@ -376,6 +392,37 @@ pub(crate) fn compute_settings_morph_axis(
     };
     raw.round()
         .clamp(min_bound as f64, max_bound.max(min_bound) as f64) as i32
+}
+
+/// Exact critically-damped liquid spring shared with `DockApp.tsx` panel-to-panel morphing
+/// (`stiffness = 420 * speed`, `damping = 30 * sqrt(speed)`, 4ms sub-steps).
+pub(crate) fn step_settings_dock_spring(
+    pos: &mut f64,
+    vel: &mut f64,
+    target: f64,
+    dt: f64,
+    speed: f64,
+) -> bool {
+    let safe_dt = dt.clamp(0.001, 0.025);
+    let safe_speed = speed.clamp(0.6, 1.6);
+    let sub_steps = (safe_dt / 0.004).ceil().max(1.0) as usize;
+    let h = safe_dt / sub_steps as f64;
+    let stiffness = 420.0 * safe_speed;
+    let damping = 30.0 * safe_speed.sqrt();
+    let fade = (-damping * h).exp();
+
+    for _ in 0..sub_steps {
+        *vel = (*vel + (target - *pos) * stiffness * h) * fade;
+        *pos += *vel * h;
+    }
+
+    if (target - *pos).abs() < 0.25 && vel.abs() < 0.2 {
+        *pos = target;
+        *vel = 0.0;
+        true
+    } else {
+        false
+    }
 }
 
 pub(crate) fn compute_settings_morph_plan(
@@ -429,7 +476,12 @@ pub(crate) fn compute_settings_morph_plan(
         } else {
             0.0
         };
-        let duration_ms = (410.0 / safe_speed).clamp(260.0, 560.0);
+        let from_cx = sx as f64 + sw as f64 * 0.5;
+        let from_cy = sy as f64 + sh as f64 * 0.5;
+        let to_cx = target_x as f64 + phys_w as f64 * 0.5;
+        let to_cy = target_y as f64 + phys_h as f64 * 0.5;
+        let delta_center_x = (to_cx - from_cx) / safe_scale;
+        let delta_center_y = (to_cy - from_cy) / safe_scale;
 
         SettingsRevealPlan {
             origin,
@@ -441,7 +493,6 @@ pub(crate) fn compute_settings_morph_plan(
             phys_w,
             phys_h,
             monitor: mon,
-            scale: safe_scale,
             source_capsule: Some(SettingsMorphCapsule {
                 x: cap_x,
                 y: cap_y,
@@ -450,11 +501,13 @@ pub(crate) fn compute_settings_morph_plan(
                 radius: safe_radius,
                 top_fillet: safe_fillet,
             }),
-            duration_ms,
+            source_split: 0.0,
+            anim_speed: safe_speed,
+            delta_center_x,
+            delta_center_y,
         }
     } else {
         let (gx, sy, gy, gw, gh) = compute_settings_glide_bounds(mon, safe_scale, origin);
-        let duration_ms = (380.0 / safe_speed).clamp(250.0, 520.0);
         SettingsRevealPlan {
             origin,
             source_window: None,
@@ -465,9 +518,11 @@ pub(crate) fn compute_settings_morph_plan(
             phys_w: gw,
             phys_h: gh,
             monitor: mon,
-            scale: safe_scale,
             source_capsule: None,
-            duration_ms,
+            source_split: 0.0,
+            anim_speed: safe_speed,
+            delta_center_x: 0.0,
+            delta_center_y: (gy - sy) as f64 / safe_scale,
         }
     }
 }
@@ -479,6 +534,7 @@ struct ResolvedSourceRect {
     est_scale: f64,
     source_window: Option<String>,
     source_phys: Option<SourcePhysRect>,
+    source_split: f64,
 }
 
 fn resolve_source_rect_on_monitor(
@@ -501,11 +557,17 @@ fn resolve_source_rect_on_monitor(
                 let sw = (src.w * src_scale).round().max(1.0) as i32;
                 let sh = (src.h * src_scale).round().max(1.0) as i32;
                 let (mon, _, _) = get_monitor_at_point(sx + sw / 2, sy + sh / 2);
+                let split = if src.source_split.is_finite() {
+                    src.source_split.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 return ResolvedSourceRect {
                     mon,
                     est_scale: src_scale,
                     source_window: Some(src.source_window.clone()),
                     source_phys: Some((sx, sy, sw, sh, src.radius, src.top_fillet)),
+                    source_split: split,
                 };
             }
         }
@@ -515,6 +577,7 @@ fn resolve_source_rect_on_monitor(
         est_scale: 1.0,
         source_window: None,
         source_phys: None,
+        source_split: 0.0,
     }
 }
 
@@ -544,7 +607,13 @@ pub(crate) fn spawn_settings_glide_animation_with_plan(
         let _ = app.emit_to(
             src_win_id.as_str(),
             "settings:morph-handoff",
-            serde_json::json!({ "sourceWindow": src_win_id, "instant": true }),
+            serde_json::json!({
+                "sourceWindow": src_win_id,
+                "instant": true,
+                "deltaCenterX": plan.delta_center_x,
+                "deltaCenterY": plan.delta_center_y,
+                "animSpeed": plan.anim_speed,
+            }),
         );
     }
     let _ = win.emit(
@@ -552,7 +621,10 @@ pub(crate) fn spawn_settings_glide_animation_with_plan(
         serde_json::json!({
             "origin": plan.origin,
             "sourceCapsule": plan.source_capsule,
-            "durationMs": plan.duration_ms,
+            "sourceSplit": plan.source_split,
+            "deltaCenterX": plan.delta_center_x,
+            "deltaCenterY": plan.delta_center_y,
+            "animSpeed": plan.anim_speed,
         }),
     );
     if plan.start_x == plan.target_x && plan.start_y == plan.target_y {
@@ -566,15 +638,30 @@ pub(crate) fn spawn_settings_glide_animation_with_plan(
     let mon = plan.monitor;
     let max_x = (mon.x + mon.w - plan.phys_w).max(mon.x);
     let max_y = (mon.y + mon.h - plan.phys_h).max(mon.y);
-    let max_overshoot = 10.0 * plan.scale;
-    let duration_ms = plan.duration_ms.max(120.0);
+    let speed = plan.anim_speed.clamp(0.6, 1.6);
 
     let _ = std::thread::Builder::new()
         .name("lumina-settings-glide".to_string())
         .spawn(move || {
+            // Let WebView2 begin frame 0 in sync before advancing window position.
+            unsafe {
+                let _ = DwmFlush();
+            }
             let start = Instant::now();
+            let mut last_tick = start;
+            let mut cur_x_f = plan.start_x as f64;
+            let mut cur_y_f = plan.start_y as f64;
+            let mut vel_x = 0.0_f64;
+            let mut vel_y = 0.0_f64;
             let mut last_x = plan.start_x;
             let mut last_y = plan.start_y;
+            let target_x_f = plan.target_x as f64;
+            let target_y_f = plan.target_y as f64;
+            let max_x_f = max_x as f64;
+            let max_y_f = max_y as f64;
+            let min_x_f = mon.x as f64;
+            let min_y_f = mon.y as f64;
+
             loop {
                 if is_app_shutting_down()
                     || SETTINGS_GLIDE_GEN.load(Ordering::Acquire) != my_gen
@@ -582,34 +669,34 @@ pub(crate) fn spawn_settings_glide_animation_with_plan(
                 {
                     break;
                 }
-                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-                let t = (elapsed_ms / duration_ms).clamp(0.0, 1.0);
-                let p = eval_settings_morph_progress(t);
-                let cur_x = compute_settings_morph_axis(
-                    plan.start_x,
-                    plan.target_x,
-                    p,
-                    mon.x,
-                    max_x,
-                    max_overshoot,
-                );
-                let cur_y = compute_settings_morph_axis(
-                    plan.start_y,
-                    plan.target_y,
-                    p,
-                    mon.y,
-                    max_y,
-                    max_overshoot,
-                );
-                if cur_x != last_x || cur_y != last_y || t >= 1.0 {
-                    last_x = cur_x;
-                    last_y = cur_y;
+                let now = Instant::now();
+                let dt = now.duration_since(last_tick).as_secs_f64();
+                last_tick = now;
+                let timed_out = now.duration_since(start) >= Duration::from_millis(1200);
+                let sx_done =
+                    step_settings_dock_spring(&mut cur_x_f, &mut vel_x, target_x_f, dt, speed);
+                let sy_done =
+                    step_settings_dock_spring(&mut cur_y_f, &mut vel_y, target_y_f, dt, speed);
+                let settled = (sx_done && sy_done) || timed_out;
+                let draw_x = if settled {
+                    plan.target_x
+                } else {
+                    cur_x_f.round().clamp(min_x_f, max_x_f) as i32
+                };
+                let draw_y = if settled {
+                    plan.target_y
+                } else {
+                    cur_y_f.round().clamp(min_y_f, max_y_f) as i32
+                };
+                if draw_x != last_x || draw_y != last_y || settled {
+                    last_x = draw_x;
+                    last_y = draw_y;
                     unsafe {
                         let _ = SetWindowPos(
                             HWND(hwnd_val as _),
                             HWND::default(),
-                            cur_x,
-                            cur_y,
+                            draw_x,
+                            draw_y,
                             0,
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -619,7 +706,7 @@ pub(crate) fn spawn_settings_glide_animation_with_plan(
                         sync_settings_backdrop_region(&win, &state.backdrop);
                     }
                 }
-                if t >= 1.0 {
+                if settled {
                     break;
                 }
                 unsafe {
@@ -697,7 +784,7 @@ fn reveal_existing_settings_window(
         .unwrap_or(resolved.est_scale)
         .clamp(0.75, 4.0);
     let anim_speed = read_settings_anim_speed(app);
-    let plan = compute_settings_morph_plan(
+    let mut plan = compute_settings_morph_plan(
         resolved.mon,
         win_scale,
         orig,
@@ -705,52 +792,93 @@ fn reveal_existing_settings_window(
         resolved.source_phys,
         anim_speed,
     );
+    plan.source_split = resolved.source_split;
     let is_maximized = existing.is_maximized().unwrap_or(false);
 
-    if is_minimized {
-        set_settings_force_toolwindow(existing, false);
-        set_window_cloaked(existing, true);
-        let _ = existing.unminimize();
-        if !is_maximized {
-            let _ = existing.set_position(PhysicalPosition::new(plan.start_x, plan.start_y));
+    if is_maximized {
+        if is_minimized {
+            set_settings_force_toolwindow(existing, false);
+            set_window_cloaked(existing, true);
+            let _ = existing.unminimize();
+            unsafe {
+                let _ = DwmFlush();
+            }
+            set_window_cloaked(existing, false);
+            let _ = existing.set_focus();
+        } else {
+            set_settings_force_toolwindow(existing, true);
+            set_window_cloaked(existing, true);
+            let _ = existing.show();
+            unsafe {
+                let _ = DwmFlush();
+            }
+            set_settings_force_toolwindow(existing, false);
+            set_window_cloaked(existing, false);
+            let _ = existing.set_focus();
         }
-        unsafe {
-            let _ = DwmFlush();
+        if let Some(state) = app.try_state::<AppState>() {
+            sync_settings_backdrop_region(existing, &state.backdrop);
         }
-        set_window_cloaked(existing, false);
-        let _ = existing.set_focus();
-    } else {
-        set_settings_force_toolwindow(existing, true);
-        set_window_cloaked(existing, true);
-        if !is_maximized {
-            let _ = existing.set_position(PhysicalPosition::new(plan.start_x, plan.start_y));
+        if let Some(sec) = section {
+            let _ = app.emit("settings:navigate", sec);
         }
-        let _ = existing.show();
-        unsafe {
-            let _ = DwmFlush();
-        }
-        set_settings_force_toolwindow(existing, false);
-        set_window_cloaked(existing, false);
-        let _ = existing.set_focus();
+        let _ = existing.emit(
+            "settings:reveal",
+            serde_json::json!({
+                "origin": plan.origin,
+                "sourceCapsule": serde_json::Value::Null,
+                "sourceSplit": 0.0,
+                "deltaCenterX": 0.0,
+                "deltaCenterY": 0.0,
+                "animSpeed": plan.anim_speed,
+            }),
+        );
+        return;
     }
+
+    // Warm reopen: position cloaked at source bounds and wait for JS first morph frame.
+    store_settings_reveal_plan(&plan);
+    set_settings_force_toolwindow(existing, true);
+    set_window_cloaked(existing, true);
+    if is_minimized {
+        let _ = existing.unminimize();
+    }
+    let _ = existing.set_position(PhysicalPosition::new(plan.start_x, plan.start_y));
+    let _ = existing.show();
     if let Some(state) = app.try_state::<AppState>() {
         sync_settings_backdrop_region(existing, &state.backdrop);
     }
     if let Some(sec) = section {
         let _ = app.emit("settings:navigate", sec);
     }
-    if is_maximized {
-        let _ = existing.emit(
-            "settings:reveal",
-            serde_json::json!({
-                "origin": plan.origin,
-                "sourceCapsule": serde_json::Value::Null,
-                "durationMs": 260.0,
-            }),
-        );
-    } else {
-        spawn_settings_glide_animation_with_plan(existing.clone(), app.clone(), plan);
-    }
+    let warm_gen = SETTINGS_WARM_REVEAL_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    SETTINGS_WARM_REVEAL_PENDING.store(true, Ordering::SeqCst);
+    let _ = existing.emit(
+        "settings:prepare-morph",
+        serde_json::json!({
+            "origin": plan.origin,
+            "sourceCapsule": plan.source_capsule,
+            "sourceSplit": plan.source_split,
+        }),
+    );
+
+    let win_fb = existing.clone();
+    let app_fb = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(320));
+        if is_app_shutting_down()
+            || SETTINGS_WARM_REVEAL_GEN.load(Ordering::Acquire) != warm_gen
+            || app_fb.get_webview_window("settings").is_none()
+        {
+            return;
+        }
+        if SETTINGS_WARM_REVEAL_PENDING.swap(false, Ordering::SeqCst) {
+            unsafe {
+                let _ = DwmFlush();
+            }
+            reveal_ready_settings_window(win_fb, app_fb);
+        }
+    });
 }
 
 struct SettingsOpenGuard(&'static AtomicBool);
@@ -813,6 +941,7 @@ pub(crate) fn open_settings_window_with_source(
         resolved.source_phys,
         anim_speed,
     );
+    plan.source_split = resolved.source_split;
     store_settings_reveal_plan(&plan);
 
     let mut url = match section {
@@ -824,6 +953,9 @@ pub(crate) fn open_settings_window_with_source(
             "&sx={:.1}&sy={:.1}&sw={:.1}&sh={:.1}&sr={:.1}&sf={:.1}",
             cap.x, cap.y, cap.w, cap.h, cap.radius, cap.top_fillet
         ));
+        if plan.source_split > 0.01 {
+            url.push_str(&format!("&ss={:.2}", plan.source_split));
+        }
     }
 
     let win = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
@@ -858,6 +990,7 @@ pub(crate) fn open_settings_window_with_source(
             resolved.source_phys,
             anim_speed,
         );
+        plan.source_split = resolved.source_split;
         store_settings_reveal_plan(&plan);
     }
     let _ = win.set_position(PhysicalPosition::new(plan.start_x, plan.start_y));
@@ -873,11 +1006,21 @@ pub(crate) fn open_settings_window_with_source(
             WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                 sync_settings_backdrop_region(&win_ev, &backdrop_ev);
             }
-            WindowEvent::CloseRequested { .. } => {
+            WindowEvent::CloseRequested { api, .. } => {
                 SETTINGS_GLIDE_GEN.fetch_add(1, Ordering::AcqRel);
+                SETTINGS_WARM_REVEAL_GEN.fetch_add(1, Ordering::AcqRel);
+                SETTINGS_WARM_REVEAL_PENDING.store(false, Ordering::SeqCst);
                 set_settings_force_toolwindow(&win_ev, true);
-                cloak_and_hide_window_before_destroy(&win_ev);
-                backdrop_ev.set_region_active("settings", false);
+                if !is_app_shutting_down() {
+                    api.prevent_close();
+                    set_window_cloaked(&win_ev, true);
+                    let _ = win_ev.hide();
+                    backdrop_ev.set_region_active("settings", false);
+                    let _ = win_ev.emit("settings:hidden", ());
+                } else {
+                    cloak_and_hide_window_before_destroy(&win_ev);
+                    backdrop_ev.set_region_active("settings", false);
+                }
             }
             WindowEvent::Destroyed => {
                 ready_ev
@@ -931,6 +1074,27 @@ pub(crate) fn open_settings_window_with_source(
             reveal_ready_settings_window(win_fallback, app_fallback);
         }
     });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn notify_settings_morph_ready(app: tauri::AppHandle) -> Result<(), String> {
+    if is_app_shutting_down() {
+        return Ok(());
+    }
+    if !SETTINGS_WARM_REVEAL_PENDING.swap(false, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let _ = tauri::async_runtime::spawn_blocking(|| unsafe {
+        let _ = DwmFlush();
+    })
+    .await;
+    if is_app_shutting_down() {
+        return Ok(());
+    }
+    if let Some(win) = app.get_webview_window("settings") {
+        reveal_ready_settings_window(win, app);
+    }
     Ok(())
 }
 
@@ -1064,5 +1228,23 @@ mod tests {
         assert!(fb.source_capsule.is_none());
         assert_eq!(fb.start_x, fb.target_x);
         assert!(fb.start_y > fb.target_y);
+
+        // Delta center & Dock 420/30 spring convergence
+        assert!(lp_plan.delta_center_y < 0.0, "Launchpad is below Settings center");
+        assert!(notch_plan.delta_center_y > 0.0, "Notch is above Settings center");
+        assert!(cc_plan.delta_center_x < 0.0, "Control Center is right of Settings center");
+
+        let mut pos = 536.0;
+        let mut vel = 0.0;
+        let mut settled = false;
+        for _ in 0..80 {
+            if step_settings_dock_spring(&mut pos, &mut vel, 490.0, 0.016, 1.0) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "Dock 420/30 spring should converge cleanly");
+        assert_eq!(pos, 490.0);
+        assert_eq!(vel, 0.0);
     }
 }

@@ -254,6 +254,7 @@ pub fn run() {
             let notifications = NotificationsController::new(
                 app.handle().clone(),
                 app_data_dir.clone(),
+                Arc::clone(&settings),
                 cur_settings.notch_handle_notifications,
                 cur_settings.notch_suppress_windows_toasts,
             );
@@ -636,11 +637,18 @@ pub fn run() {
             {
                 let tm_app = app.handle().clone();
                 let tm_settings = Arc::clone(&settings);
+                let tm_notifications = Arc::clone(&notifications);
                 let tm_prev_dnd = Arc::clone(&dnd_before_pomodoro);
                 app.listen("timer:changed", move |ev| {
                     if let Ok(dto) = serde_json::from_str::<TimerStateDto>(ev.payload()) {
                         if dto.finished && !dto.running {
-                            sync_dnd_for_timer_transition(&tm_app, &tm_settings, &tm_prev_dnd, false);
+                            sync_dnd_for_timer_transition(
+                                &tm_app,
+                                &tm_settings,
+                                &tm_notifications,
+                                &tm_prev_dnd,
+                                false,
+                            );
                         }
                     }
                 });
@@ -1318,6 +1326,7 @@ pub fn run() {
             commands::dock_cmds::restore_windows_taskbar,
             commands::dock_cmds::quit_app,
             commands::settings_win::open_settings_window,
+            commands::settings_win::notify_settings_morph_ready,
             window_mgr::onboarding::open_onboarding_window,
             window_mgr::onboarding::complete_onboarding,
             commands::system_cmds::reload_dxgi_and_displays,

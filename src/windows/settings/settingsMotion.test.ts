@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { computeHandoffFadeAlpha } from "./settingsMorphClient";
+import { computeHandoffFadeAlpha, stepOutgoingMorphFade } from "./settingsMorphClient";
 import {
   computeSettingsCloseFrame,
   computeSettingsMorphFrame,
   computeSettingsOpenFrame,
   createNavPillSpring,
+  createSettingsDockMorphState,
   evalSettingsMorphProgress,
   stepNavPillSpring,
+  stepSettingsDockMorph,
 } from "./settingsMotion";
 import { createSmoothScrollState, stepSmoothScroll } from "./smoothScroll";
 import { parseInitialSourceCapsule } from "./types";
@@ -153,5 +155,61 @@ describe("Settings Studio motion & smooth scroll helpers", () => {
     expect(mid).toBeLessThan(0.5);
     expect(computeHandoffFadeAlpha(95)).toBe(0);
     expect(computeHandoffFadeAlpha(500)).toBe(0);
+  });
+
+  it("morphs Settings with Dock's 4-axis spring, Launchpad 2-capsule merge, and 45ms/180ms enter crossfade", () => {
+    const source = { x: 46, y: 172, w: 848, h: 488, radius: 26, sourceSplit: 1 };
+    const state = createSettingsDockMorphState(source, 940, 660, 1, 0, -240);
+
+    // First frame (< 45ms): preserves 2 Launchpad capsules while fading in hasn't started yet
+    const f1 = stepSettingsDockMorph(state, 940, 660, false, 0.016, 1);
+    expect(f1.settled).toBe(false);
+    expect(f1.capsules.length).toBe(2);
+    expect(f1.clipPath).toContain("inset(");
+    expect(f1.shellTransform).toContain("scale(");
+
+    // After ~120ms: enters crossfade window (0 < opacity < 1)
+    let mid = f1;
+    for (let i = 0; i < 6; i++) {
+      mid = stepSettingsDockMorph(state, 940, 660, false, 0.016, 1);
+    }
+    expect(mid.shellOpacity).toBeGreaterThan(0);
+    expect(mid.shellOpacity).toBeLessThanOrEqual(1);
+
+    // Converges cleanly to single full capsule with clipPath: "none" and opacity: 1
+    let last = mid;
+    for (let i = 0; i < 90; i++) {
+      last = stepSettingsDockMorph(state, 940, 660, false, 0.016, 1);
+      if (last.settled) break;
+    }
+    expect(last.settled).toBe(true);
+    expect(last.capsules).toEqual([{ x: 0, y: 0, w: 940, h: 660, radius: 20 }]);
+    expect(last.clipPath).toBe("none");
+    expect(last.shellTransform).toBe("none");
+    expect(last.shellOpacity).toBe(1);
+  });
+
+  it("drives Dock-identical 110ms outgoing crossfade with 1.00->0.96 scale and 12% directional drift", () => {
+    const step1 = stepOutgoingMorphFade(1, 0.016, 1, -200, -100);
+    expect(step1.done).toBe(false);
+    expect(step1.exitAlpha).toBeLessThan(1);
+    expect(step1.exitAlpha).toBeGreaterThan(0.8);
+    expect(step1.scale).toBeLessThan(1);
+    expect(step1.scale).toBeGreaterThan(0.96);
+    expect(step1.dx).toBeLessThan(0);
+    expect(step1.dy).toBeLessThan(0);
+
+    let alpha = step1.exitAlpha;
+    let last = step1;
+    for (let i = 0; i < 12; i++) {
+      last = stepOutgoingMorphFade(alpha, 0.016, 1, -200, -100);
+      alpha = last.exitAlpha;
+      if (last.done) break;
+    }
+    expect(last.done).toBe(true);
+    expect(last.exitAlpha).toBe(0);
+    expect(last.scale).toBeCloseTo(0.96, 4);
+    expect(last.dx).toBeCloseTo(-24, 4);
+    expect(last.dy).toBeCloseTo(-12, 4);
   });
 });

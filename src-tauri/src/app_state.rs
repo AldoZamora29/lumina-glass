@@ -293,6 +293,7 @@ pub(crate) fn emit_audio_reactive_to_overlays(
 pub(crate) fn sync_dnd_for_timer_transition(
     app: &tauri::AppHandle,
     settings: &SettingsStore,
+    notifications: &NotificationsController,
     dnd_before_pomodoro: &Mutex<Option<bool>>,
     is_running: bool,
 ) {
@@ -322,6 +323,12 @@ pub(crate) fn sync_dnd_for_timer_transition(
     if let Some(next_dnd) = desired_dnd {
         let mut updated = settings.get();
         if updated.dnd_link_pomodoro && updated.dnd_enabled != next_dnd {
+            if let Err(err) = notifications.set_dnd(next_dnd) {
+                crate::system::logger::log_warn(
+                    "dnd",
+                    &format!("Pomodoro DND sync failed: {err}"),
+                );
+            }
             updated.dnd_enabled = next_dnd;
             if let Ok(saved) = settings.update(updated) {
                 let _ = app.emit("settings:changed", &saved);

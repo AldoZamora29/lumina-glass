@@ -102,7 +102,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   notchDisplayMode: "fixed",
   notchSmartHideDelayMs: 1500,
   notchHandleNotifications: true,
-  notchSuppressWindowsToasts: true,
+  notchSuppressWindowsToasts: false,
   notchNotificationStyle: "inline",
   notchLiveActivitiesEnabled: true,
   notchShowAgentActivity: true,
