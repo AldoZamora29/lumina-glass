@@ -908,8 +908,16 @@ pub async fn translate_lyrics(
 }
 
 #[tauri::command]
-pub fn toggle_spotlight(app: tauri::AppHandle, state: State<AppState>) -> Result<bool, String> {
-    toggle_spotlight_window(&app, &state.backdrop)
+pub async fn toggle_spotlight(app: tauri::AppHandle) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return Ok(false);
+        };
+        let backdrop = Arc::clone(&state.backdrop);
+        toggle_spotlight_window(&app, &backdrop)
+    })
+    .await
+    .map_err(|e| format!("Spotlight toggle task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1210,31 +1218,43 @@ pub fn export_diagnostic_report(state: State<'_, AppState>) -> Result<String, St
 }
 
 #[tauri::command]
-pub fn trigger_notif_screen_fx(
+pub async fn trigger_notif_screen_fx(
     effect: String,
     color_hex: String,
     intensity: String,
     force_preview: Option<bool>,
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    crate::window_mgr::screen_fx::trigger_screen_fx_window(
-        &app,
-        &state,
-        &effect,
-        &color_hex,
-        &intensity,
-        force_preview.unwrap_or(false),
-    )
+    let preview = force_preview.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::window_mgr::screen_fx::trigger_screen_fx_window(
+            &app,
+            &effect,
+            &color_hex,
+            &intensity,
+            preview,
+        )
+    })
+    .await
+    .map_err(|e| format!("Screen FX task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn trigger_test_notification(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let cur = state.settings.get();
-    if cur.notch_enabled && app.get_webview_window("notch").is_some() {
+pub async fn trigger_test_notification(app: tauri::AppHandle) -> Result<(), String> {
+    let (notch_enabled, has_notch, effect, color_hex, intensity) = {
+        let Some(state) = app.try_state::<AppState>() else {
+            return Ok(());
+        };
+        let cur = state.settings.get();
+        (
+            cur.notch_enabled,
+            app.get_webview_window("notch").is_some(),
+            cur.notif_screen_effect,
+            cur.accent_color,
+            cur.notif_screen_effect_intensity,
+        )
+    };
+    if notch_enabled && has_notch {
         let _ = app.emit_to(
             "notch",
             "notch:test-notification",
@@ -1242,15 +1262,17 @@ pub fn trigger_test_notification(
         );
         return Ok(());
     }
-    if cur.notif_screen_effect != "off" {
-        let _ = crate::window_mgr::screen_fx::trigger_screen_fx_window(
-            &app,
-            &state,
-            &cur.notif_screen_effect,
-            &cur.accent_color,
-            &cur.notif_screen_effect_intensity,
-            true,
-        );
+    if effect != "off" {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::window_mgr::screen_fx::trigger_screen_fx_window(
+                &app,
+                &effect,
+                &color_hex,
+                &intensity,
+                true,
+            )
+        })
+        .await;
     }
     Ok(())
 }

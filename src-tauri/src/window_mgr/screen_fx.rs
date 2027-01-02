@@ -1,8 +1,8 @@
 use super::overlay::{
     disable_window_transitions, get_monitor_rect_by_index, install_overlay_style_guard,
     is_app_shutting_down, list_monitors, move_and_resize_if_changed, register_overlay_hwnd,
-    set_window_capture_excluded, set_window_cloaked, unregister_overlay_hwnd,
-    WEBVIEW2_BROWSER_ARGS,
+    set_overlay_force_click_through, set_window_capture_excluded, set_window_cloaked,
+    unregister_overlay_hwnd, WEBVIEW2_BROWSER_ARGS,
 };
 use crate::app_state::AppState;
 use serde::Serialize;
@@ -26,6 +26,7 @@ const SCREEN_FX_LABEL: &str = "screen-fx";
 static SCREEN_FX_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SCREEN_FX_GEN: AtomicU64 = AtomicU64::new(0);
 static PENDING_SCREEN_FX: OnceLock<Mutex<Option<ScreenFxPlayPayload>>> = OnceLock::new();
+static SCREEN_FX_BUILD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,7 +106,7 @@ fn pending_slot() -> &'static Mutex<Option<ScreenFxPlayPayload>> {
 }
 
 fn apply_click_through_ex_style(win: &WebviewWindow) {
-    let _ = win.set_ignore_cursor_events(true);
+    set_overlay_force_click_through(win, true);
     if let Ok(raw_hwnd) = win.hwnd() {
         let hwnd = HWND(raw_hwnd.0 as _);
         unsafe {
@@ -184,9 +185,10 @@ pub fn on_screen_fx_ready(app: &AppHandle, win: &WebviewWindow) {
     let _ = win.hide();
 }
 
+/// Must be called off the main UI thread (e.g. via `tauri::async_runtime::spawn_blocking`)
+/// because `WebviewWindowBuilder::build()` waits on the main UI message pump on Windows.
 pub fn trigger_screen_fx_window(
     app: &AppHandle,
-    state: &AppState,
     effect: &str,
     color_hex: &str,
     intensity: &str,
@@ -195,6 +197,13 @@ pub fn trigger_screen_fx_window(
     if is_app_shutting_down() {
         return Ok(false);
     }
+    let Some(state) = app.try_state::<AppState>() else {
+        return Ok(false);
+    };
+    let _build_guard = SCREEN_FX_BUILD_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let cur = state.settings.get();
     let normalized_effect = normalize_effect(effect);
     let is_fullscreen = state.interaction.is_fullscreen();
@@ -266,11 +275,12 @@ pub fn trigger_screen_fx_window(
         created
     };
 
-    // Always cloak + guard styles + click-through + exclude capture before showing.
+    // Always cloak + guard styles + force click-through + exclude capture before showing.
     set_window_cloaked(&win, true);
     register_overlay_hwnd(&win);
     disable_window_transitions(&win);
     install_overlay_style_guard(&win, true, mon.x, mon.y);
+    set_overlay_force_click_through(&win, true);
     apply_click_through_ex_style(&win);
     set_window_capture_excluded(&win, !state.backdrop.is_capture_paused());
     move_and_resize_if_changed(&win, mon.x, mon.y, mon.w, mon.h);

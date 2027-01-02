@@ -34,8 +34,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow,
     ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINDOWPOS,
-    WM_NCDESTROY, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WM_NCDESTROY, WM_STYLECHANGING, WM_WINDOWPOSCHANGING, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 pub const WEBVIEW2_BROWSER_ARGS: &str = "--process-per-site --disable-extensions --disable-background-networking --disable-component-update --disable-sync --disable-domain-reliability --js-flags=--optimize-for-size";
@@ -50,14 +50,25 @@ pub fn is_app_shutting_down() -> bool {
     APP_SHUTTING_DOWN.load(Ordering::Acquire)
 }
 
-pub(crate) fn enforce_overlay_ex_style(style_new: u32, allow_focus: bool) -> u32 {
+pub(crate) fn enforce_overlay_ex_style_with_click_through(
+    style_new: u32,
+    allow_focus: bool,
+    force_click_through: bool,
+) -> u32 {
     let mut s = (style_new | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
-    if allow_focus {
+    if allow_focus && !force_click_through {
         s &= !WS_EX_NOACTIVATE.0;
     } else {
         s |= WS_EX_NOACTIVATE.0;
     }
+    if force_click_through {
+        s |= WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
+    }
     s
+}
+
+pub(crate) fn enforce_overlay_ex_style(style_new: u32, allow_focus: bool) -> u32 {
+    enforce_overlay_ex_style_with_click_through(style_new, allow_focus, false)
 }
 
 const SETTINGS_STYLE_GUARD_SUBCLASS_ID: usize = 0x4C47_5347;
@@ -768,6 +779,7 @@ struct OverlayWindowGuard {
     target_x: AtomicI32,
     target_y: AtomicI32,
     allow_focus: AtomicBool,
+    force_click_through: AtomicBool,
     installed: AtomicBool,
 }
 
@@ -800,8 +812,11 @@ unsafe extern "system" fn overlay_window_subclass_proc(
     {
         let guard = &*(dwrefdata as *const OverlayWindowGuard);
         let ss = &mut *(lparam.0 as *mut STYLESTRUCT);
-        ss.styleNew =
-            enforce_overlay_ex_style(ss.styleNew, guard.allow_focus.load(Ordering::Acquire));
+        ss.styleNew = enforce_overlay_ex_style_with_click_through(
+            ss.styleNew,
+            guard.allow_focus.load(Ordering::Acquire),
+            guard.force_click_through.load(Ordering::Acquire),
+        );
     } else if umsg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(overlay_window_subclass_proc), uidsubclass);
         overlay_guard_map()
@@ -841,6 +856,7 @@ pub fn install_overlay_style_guard(
                     target_x: AtomicI32::new(target_x),
                     target_y: AtomicI32::new(target_y),
                     allow_focus: AtomicBool::new(false),
+                    force_click_through: AtomicBool::new(false),
                     installed: AtomicBool::new(false),
                 })
             })
@@ -855,10 +871,15 @@ pub fn install_overlay_style_guard(
 
     let hwnd_raw = raw_hwnd.0 as isize;
     let allow_focus = guard.allow_focus.load(Ordering::Acquire);
+    let force_click_through = guard.force_click_through.load(Ordering::Acquire);
     let apply_style = || unsafe {
         let hwnd = HWND(hwnd_raw as _);
         let cur = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        let desired = enforce_overlay_ex_style(cur as u32, allow_focus) as i32;
+        let desired = enforce_overlay_ex_style_with_click_through(
+            cur as u32,
+            allow_focus,
+            force_click_through,
+        ) as i32;
         if desired != cur {
             SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
         }
@@ -902,6 +923,46 @@ pub fn install_overlay_style_guard(
     }
 
     apply_style();
+}
+
+/// Locks `WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` inside the
+/// `WM_STYLECHANGING` overlay guard so neither `tao`, DWM, nor WebView2 can revoke click-through.
+pub fn set_overlay_force_click_through(win: &WebviewWindow, click_through: bool) {
+    let Ok(raw_hwnd) = win.hwnd() else {
+        return;
+    };
+    let key = raw_hwnd.0 as isize;
+    let allow_focus = if let Some(guard) = overlay_guard_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        guard
+            .force_click_through
+            .store(click_through, Ordering::Release);
+        guard.allow_focus.load(Ordering::Acquire)
+    } else {
+        false
+    };
+    let _ = win.set_ignore_cursor_events(click_through);
+    let hwnd = HWND(raw_hwnd.0 as _);
+    unsafe {
+        let cur = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let desired = enforce_overlay_ex_style_with_click_through(cur, allow_focus, click_through);
+        if desired != cur {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, desired as i32);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
 }
 
 /// Installs the unified overlay subclass with position locking enabled so
@@ -1717,5 +1778,21 @@ mod tests {
             enforce_settings_ex_style(released_with_tool, false),
             released_with_tool
         );
+    }
+
+    #[test]
+    fn enforce_overlay_ex_style_with_click_through_locks_transparent_and_layered() {
+        let stripped = WS_EX_APPWINDOW.0;
+        let guarded = enforce_overlay_ex_style_with_click_through(stripped, true, true);
+        assert_ne!(guarded & WS_EX_TRANSPARENT.0, 0);
+        assert_ne!(guarded & WS_EX_LAYERED.0, 0);
+        assert_ne!(guarded & WS_EX_TOOLWINDOW.0, 0);
+        assert_ne!(guarded & WS_EX_NOACTIVATE.0, 0);
+        assert_eq!(guarded & WS_EX_APPWINDOW.0, 0);
+
+        let normal = enforce_overlay_ex_style_with_click_through(stripped, true, false);
+        assert_eq!(normal & WS_EX_TRANSPARENT.0, 0);
+        assert_eq!(normal & WS_EX_NOACTIVATE.0, 0);
+        assert_ne!(normal & WS_EX_TOOLWINDOW.0, 0);
     }
 }
