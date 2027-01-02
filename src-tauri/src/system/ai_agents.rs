@@ -1,3 +1,4 @@
+use crate::system::ai_agents_antigravity::AntigravityTranscriptWatcher;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -989,8 +990,47 @@ impl ProcessSampler {
     }
 }
 
+fn is_antigravity_exe(exe_name: &str) -> bool {
+    let low = exe_name.trim().to_ascii_lowercase();
+    let stem = low.strip_suffix(".exe").unwrap_or(&low);
+    stem.contains("antigravity") || stem == "agy"
+}
+
+fn is_antigravity_process_running() -> bool {
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let _guard = HandleGuard(snap);
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
+        loop {
+            let nul_pos = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let exe = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
+            let low = exe.trim().to_ascii_lowercase();
+            let stem = low.strip_suffix(".exe").unwrap_or(&low);
+            if is_antigravity_exe(stem) || stem.starts_with("language_server") {
+                return true;
+            }
+            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    false
+}
+
 fn scan_windows_for_active_agent(
     sampler: &mut ProcessSampler,
+    agy_watcher: &mut AntigravityTranscriptWatcher,
     now_unix_ms: u64,
 ) -> Option<(AiAgentActivityDto, bool)> {
     let self_pid = std::process::id();
@@ -998,6 +1038,7 @@ fn scan_windows_for_active_agent(
     let fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
     let mut exe_cache: HashMap<u32, String> = HashMap::new();
     let mut matched: Vec<(EnumWindowCandidate, AgentProfile)> = Vec::new();
+    let mut agy_window: Option<(isize, String, bool)> = None;
 
     for win in windows {
         if win.pid == self_pid {
@@ -1007,21 +1048,65 @@ fn scan_windows_for_active_agent(
             .entry(win.pid)
             .or_insert_with(|| query_process_image_name(win.pid).unwrap_or_default());
         if let Some(profile) = classify_agent(exe, &win.title) {
-            matched.push((win, profile));
+            if profile.id == "antigravity" {
+                if is_antigravity_exe(exe) {
+                    let is_foreground = win.hwnd == fg_hwnd;
+                    let detail = clean_agent_detail(&win.title, profile.name);
+                    let replace = match &agy_window {
+                        None => true,
+                        Some((_, prev_detail, prev_fg)) => {
+                            (is_foreground && !*prev_fg)
+                                || (is_foreground == *prev_fg
+                                    && !detail.is_empty()
+                                    && prev_detail.is_empty())
+                        }
+                    };
+                    if replace {
+                        agy_window = Some((win.hwnd, detail, is_foreground));
+                    }
+                }
+            } else {
+                matched.push((win, profile));
+            }
+        }
+    }
+
+    let mut best: Option<(i32, AiAgentActivityDto, bool)> = None;
+    if let Some(status) = agy_watcher.detect(now_unix_ms) {
+        if agy_window.is_some() || is_antigravity_process_running() {
+            let (hwnd, detail, is_foreground) = agy_window.unwrap_or((0, String::new(), false));
+            let mut score = if status == "working" { 30 } else { 20 };
+            score += 15; // explicit authoritative transcript state
+            if is_foreground {
+                score += 15;
+            }
+            best = Some((
+                score,
+                AiAgentActivityDto {
+                    active: true,
+                    agent_id: "antigravity".to_string(),
+                    agent_name: "Antigravity".to_string(),
+                    status: status.to_string(),
+                    detail,
+                    accent_hex: "#38bdf8".to_string(),
+                    started_at_unix_ms: now_unix_ms,
+                    hwnd,
+                },
+                true,
+            ));
         }
     }
 
     if matched.is_empty() {
         let empty = HashSet::new();
         sampler.retain_pids(&empty, &empty);
-        return None;
+        return best.map(|(_, dto, is_explicit)| (dto, is_explicit));
     }
 
     let children_map = snapshot_process_children();
     let mut live_pids: HashSet<u32> = HashSet::new();
     let mut live_roots: HashSet<u32> = HashSet::new();
 
-    let mut best: Option<(i32, AiAgentActivityDto, bool)> = None;
     let mut sampled_deltas: HashMap<u32, Option<ProcessActivityDelta>> = HashMap::new();
 
     for (win, profile) in matched {
@@ -1138,6 +1223,7 @@ impl AiAgentsController {
             .spawn(move || {
                 let mut tracker = AgentActivityTracker::new();
                 let mut sampler = ProcessSampler::default();
+                let mut agy_watcher = AntigravityTranscriptWatcher::new();
                 let mut last_emitted = AiAgentActivityDto::idle();
 
                 while !shutdown_worker.load(Ordering::Acquire) {
@@ -1154,7 +1240,11 @@ impl AiAgentsController {
                         let (observation, is_explicit) =
                             match read_hook_file(&app_data_dir, now_ms) {
                                 Some(hook_dto) => (Some(hook_dto), true),
-                                None => match scan_windows_for_active_agent(&mut sampler, now_ms) {
+                                None => match scan_windows_for_active_agent(
+                                    &mut sampler,
+                                    &mut agy_watcher,
+                                    now_ms,
+                                ) {
                                     Some((dto, explicit)) => (Some(dto), explicit),
                                     None => (None, false),
                                 },
@@ -1542,5 +1632,17 @@ mod tests {
         let idle = parse_hook_payload(r#"{"status":"idle"}"#, 100, 99_000).unwrap();
         assert!(!idle.active);
         assert_eq!(idle.status, "idle");
+    }
+
+    #[test]
+    fn recognizes_antigravity_executables_only() {
+        assert!(is_antigravity_exe("Antigravity.exe"));
+        assert!(is_antigravity_exe("antigravity"));
+        assert!(is_antigravity_exe("agy.exe"));
+        assert!(is_antigravity_exe("AGY"));
+        assert!(!is_antigravity_exe("chrome.exe"));
+        assert!(!is_antigravity_exe("Code.exe"));
+        assert!(!is_antigravity_exe("msedge.exe"));
+        assert!(!is_antigravity_exe("Cursor.exe"));
     }
 }

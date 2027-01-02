@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.6.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.1-x64-setup.exe)
+[![Descargar v2.6.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.2-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,19 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.6.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.1-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.6.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.2-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.6.2
+
+- **Live Activity de Antigravity autoritativa y sin falsos positivos (`ai_agents_antigravity.rs`):**
+  - Detección basada en las transcripciones locales de conversación (`~/.gemini/{antigravity,antigravity-ide,antigravity-cli}/brain/<id>/.system_generated/logs/transcript.jsonl`), con descubrimiento rápido en `conversations/`, lectura eficiente de la cola (`64 KiB`–`1 MiB` tolerando líneas parciales) y caché por `(mtime, tamaño)` que re-evalúa expiración sin releer archivos sin cambios.
+  - Antigravity deja de usar heurísticas de CPU/IO del árbol Electron/`language_server.exe` y palabras clave del título de ventana (evitando también falsos positivos por pestañas del navegador que mencionen «Antigravity»).
+  - Respeta estados terminales (`PLANNER_RESPONSE` sin `tool_calls`, `CANCELED`, `CANCELLED`, `ERROR_MESSAGE`, `ERROR` y esperas al usuario como `ask_question` / `notify_user`) y aplica topes de antigüedad (`120 s` pensando / `180 s` trabajando).
+  - Verifica que exista una ventana o proceso de Antigravity (`Antigravity.exe` / `agy.exe` / `language_server`) y conserva prioridad para hooks explícitos (`agent_activity.json`).
 
 ---
 
