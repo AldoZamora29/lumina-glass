@@ -1,6 +1,6 @@
 use crate::app_state::{
-    apply_power_saver_mode, emit_audio_reactive_to_overlays, sync_appbars_for_settings,
-    trim_process_working_set, AppState, ProfileBundleDto,
+    apply_power_saver_mode, emit_audio_reactive_to_overlays, parse_profile_bundle_json,
+    sync_appbars_for_settings, trim_process_working_set, AppState, ProfileBundleDto,
 };
 use crate::dock::PinnedApp;
 use crate::glass::BackdropStore;
@@ -54,11 +54,7 @@ pub fn import_profile_json(
     app: tauri::AppHandle,
     state: State<AppState>,
 ) -> Result<AppSettings, String> {
-    let bundle: ProfileBundleDto =
-        serde_json::from_str(&json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
-    if bundle.schema_version == 0 {
-        return Err("Unsupported profile schema version".to_string());
-    }
+    let bundle = parse_profile_bundle_json(&json)?;
     let saved = apply_app_settings_update(&app, bundle.settings, &state)?;
     if !bundle.pinned_apps.is_empty() {
         let mut desired_ids = Vec::with_capacity(bundle.pinned_apps.len());

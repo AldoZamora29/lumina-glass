@@ -4,24 +4,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   AppWindow,
   ChevronUp,
-  ExternalLink,
   Folder,
-  FolderOpen,
   Grip,
-  LayoutGrid,
-  Leaf,
-  List,
-  Pin,
-  PinOff,
-  RefreshCw,
-  Shield,
-  Trash2,
-  Volume2,
-  VolumeX,
-  Wifi,
-  WifiOff,
   X,
-  Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BackdropSurface } from "../../engine/BackdropSurface";
@@ -47,6 +32,11 @@ import {
 import type { MediaState } from "../notch/MusicTab";
 import type { ShelfFileInfo } from "../notch/ShelfTab";
 import { ControlCenterContent } from "./ControlCenterContent";
+import { DockContextMenu } from "./DockContextMenu";
+import { DockPreviewPopover } from "./DockPreviewPopover";
+import { DockStackPopover } from "./DockStackPopover";
+import { DockStatusTray } from "./DockStatusTray";
+import { DockTrayOverflowPopover } from "./DockTrayOverflowPopover";
 import { LaunchpadContent } from "./LaunchpadContent";
 import {
   beginPreviewClose,
@@ -54,178 +44,55 @@ import {
   createInitialPreviewMorph,
   stepPreviewMorph,
 } from "./previewMorph";
+import {
+  CHEVRON_CLUSTER_W,
+  CHEVRON_W,
+  DEFAULT_SYS_STATUS,
+  DEFAULT_TIMER_STATE,
+  DIVIDER_W,
+  DOCK_WAKE_STRIP_H,
+  DOCK_WAKE_STRIP_W,
+  FULL_WIDTH_PAD_X,
+  LP_PROFILE_BAR_H,
+  LP_PROFILE_GAP,
+  MENU_W,
+  PILL_PAD_X,
+  STACK_MENU_H,
+  STACK_MENU_W,
+  TRAY_DIVIDER_W,
+  TRAY_MENU_W,
+  TRAY_OVERFLOW_W,
+  WIN_H,
+  computeMenuHeight,
+  computePreviewPopoverGeom,
+  computeStackPopoverGeom,
+  computeTrayMenuHeight,
+  type ActiveStackState,
+  type AppWindowPreviewDto,
+  type AudioStateDto,
+  type BackgroundAppDto,
+  type ContextMenuState,
+  type DockAppProps,
+  type DockItemDto,
+  type InstalledAppEntry,
+  type PanelMode,
+  type PreviewPopoverState,
+  type StackContextMenuState,
+  type SystemStatusDto,
+  type TimerStateDto,
+  type TrayContextMenuState,
+} from "./types";
 
-export interface DockItemDto {
-  id: string;
-  name: string;
-  exePath: string;
-  iconDataUrl: string | null;
-  pinned: boolean;
-  running: boolean;
-  active: boolean;
-  minimized: boolean;
-  windowCount: number;
-  hwnds: number[];
-  elevated?: boolean;
-}
-
-export interface BackgroundAppDto {
-  id: string;
-  name: string;
-  tooltip: string;
-  exePath: string;
-  iconDataUrl: string | null;
-  pids: number[];
-  hwnds: number[];
-  hasVisibleWindow: boolean;
-  isTrayRegistered: boolean;
-  elevated: boolean;
-  isSelf: boolean;
-}
-
-export interface InstalledAppEntry {
-  name: string;
-  targetPath: string;
-  iconDataUrl: string | null;
-}
-
-export interface SystemStatusDto {
-  keyboardLayout: string;
-  hasBattery: boolean;
-  batteryPct: number;
-  batteryCharging: boolean;
-  wifiConnected: boolean;
-  wifiSsid: string;
-  wifiSignal: number;
-  wifiQualityLabel: string;
-  energySaverOn?: boolean;
-}
-
-export interface TimerStateDto {
-  mode?: string;
-  label?: string;
-  totalSec: number;
-  remainingSec: number;
-  running: boolean;
-  endsAtMs?: number | null;
-}
-
-export interface AudioStateDto {
-  volume: number;
-  muted: boolean;
-}
-
-export interface AppWindowPreviewDto {
-  hwnd: number;
-  title: string;
-  minimized: boolean;
-  active: boolean;
-  thumbnailDataUrl?: string | null;
-}
-
-export interface DockAppProps {
-  isSecondary?: boolean;
-  monitorIndex?: number;
-}
-
-interface PreviewPopoverState {
-  item: DockItemDto;
-  centerX: number;
-  anchorY: number;
-  previews: AppWindowPreviewDto[];
-}
-
-interface ActiveStackState {
-  stack: DockStackConfig;
-  centerX: number;
-  anchorY: number;
-}
-
-interface StackContextMenuState {
-  stack: DockStackConfig;
-  centerX: number;
-  anchorY: number;
-}
-
-type PanelMode = "launchpad" | "control-center" | "tray-overflow" | null;
-
-const DEFAULT_SYS_STATUS: SystemStatusDto = {
-  keyboardLayout: "ES",
-  hasBattery: false,
-  batteryPct: 100,
-  batteryCharging: false,
-  wifiConnected: false,
-  wifiSsid: "",
-  wifiSignal: 0,
-  wifiQualityLabel: "—",
-  energySaverOn: false,
-};
-
-const DEFAULT_TIMER_STATE: TimerStateDto = {
-  mode: "quick",
-  label: "",
-  totalSec: 0,
-  remainingSec: 0,
-  running: false,
-  endsAtMs: null,
-};
-
-interface ContextMenuState {
-  item: DockItemDto;
-  centerX: number;
-  anchorY: number;
-}
-
-const WIN_H = 648;
-const PILL_PAD_X = 12;
-const DIVIDER_W = 13;
-const TRAY_DIVIDER_W = 15;
-const CHEVRON_W = 26;
-const CHEVRON_CLUSTER_W = 33; // 1px divider + 6px gap + 26px button
-const MENU_W = 186;
-const LP_PROFILE_BAR_H = 48;
-const LP_PROFILE_GAP = 12;
-const TRAY_OVERFLOW_W = 256;
-const TRAY_MENU_W = 176;
-const DOCK_WAKE_STRIP_W = 220;
-const DOCK_WAKE_STRIP_H = 8;
-const FULL_WIDTH_PAD_X = 16;
-const PREVIEW_CARD_W = 196;
-const PREVIEW_CARD_GAP = 8;
-const PREVIEW_POPOVER_PAD = 10;
-const PREVIEW_POPOVER_H = 152;
-const PREVIEW_POPOVER_RADIUS = 18;
-const STACK_MENU_W = 190;
-const STACK_MENU_H = 118;
-
-function computePreviewPopoverGeom(
-  state: PreviewPopoverState,
-  winW: number
-): { x: number; y: number; w: number; h: number } {
-  const count = Math.max(1, state.previews.length);
-  const rawW =
-    PREVIEW_POPOVER_PAD * 2 + count * PREVIEW_CARD_W + Math.max(0, count - 1) * PREVIEW_CARD_GAP;
-  const w = Math.min(Math.max(200, winW - 24), rawW);
-  const h = PREVIEW_POPOVER_H;
-  const x = Math.round(Math.max(12, Math.min(winW - w - 12, state.centerX - w * 0.5)));
-  const y = Math.round(Math.max(10, state.anchorY - h - 12));
-  return { x, y, w, h };
-}
-
-function computeStackPopoverGeom(
-  state: ActiveStackState,
-  fileCount: number,
-  winW: number
-): { x: number; y: number; w: number; h: number } {
-  const isList = state.stack.viewMode === "list";
-  const count = Math.max(1, fileCount);
-  const w = isList ? Math.min(308, Math.max(220, winW - 24)) : Math.min(376, Math.max(240, winW - 24));
-  const rawH = isList ? 56 + count * 42 : 58 + Math.ceil(count / 4) * 86;
-  const h = isList ? Math.min(360, Math.max(146, rawH)) : Math.min(344, Math.max(168, rawH));
-  const x = Math.round(Math.max(12, Math.min(winW - w - 12, state.centerX - w * 0.5)));
-  const y = Math.round(Math.max(10, state.anchorY - h - 12));
-  return { x, y, w, h };
-}
+export type {
+  AppWindowPreviewDto,
+  AudioStateDto,
+  BackgroundAppDto,
+  DockAppProps,
+  DockItemDto,
+  InstalledAppEntry,
+  SystemStatusDto,
+  TimerStateDto,
+} from "./types";
 
 export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps = {}) {
   const dockWindowId = isSecondary && monitorIndex >= 0 ? `dock-sec-${monitorIndex}` : "dock";
@@ -260,11 +127,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const [timer, setTimer] = useState<TimerStateDto>(DEFAULT_TIMER_STATE);
   const [trayOverflowApps, setTrayOverflowApps] = useState<BackgroundAppDto[]>([]);
   const [loadingTrayApps, setLoadingTrayApps] = useState(false);
-  const [trayCtxMenu, setTrayCtxMenu] = useState<{
-    app: BackgroundAppDto;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [trayCtxMenu, setTrayCtxMenu] = useState<TrayContextMenuState | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastExiting, setToastExiting] = useState(false);
   const [previewPopover, setPreviewPopover] = useState<PreviewPopoverState | null>(null);
@@ -3066,1024 +2929,107 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
 
       {/* GPU-Composited Tray Overflow Liquid Glass Popover */}
       {(renderedPanel === "tray-overflow" || exitingPanel === "tray-overflow") && (
-        <div
-          ref={trayOverflowShellRef}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (trayCtxMenu) setTrayCtxMenu(null);
-          }}
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            width: trayGeom.tw,
-            height: trayGeom.th,
-            borderRadius: 20,
-            overflow: "visible",
-            transformOrigin: "0 0",
-            contain: "layout style",
-            opacity: 0,
-            pointerEvents: "none",
-            zIndex: 4,
-          }}
-        >
-          <div
-            style={{
-              width: "100%",
-              height: "100%",
-              padding: "10px 12px 12px",
-              borderRadius: 20,
-              overflow: "hidden",
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                flexShrink: 0,
-              }}
-            >
-              <span
-                style={{
-                  fontSize: 11.5,
-                  fontWeight: 650,
-                  color: "rgba(255,255,255,0.88)",
-                  letterSpacing: "0.01em",
-                }}
-              >
-                {t("dock.backgroundApps")}
-              </span>
-              <button
-                type="button"
-                className="shelf-icon-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fetchTrayOverflowApps();
-                }}
-                disabled={loadingTrayApps}
-                title={t("dock.refresh")}
-                aria-label={t("dock.refreshBgAria")}
-                style={{ opacity: loadingTrayApps ? 0.5 : 1 }}
-              >
-                <RefreshCw size={12} className={loadingTrayApps ? "spin-anim" : undefined} />
-              </button>
-            </div>
-
-            {trayOverflowApps.length === 0 ? (
-              <div
-                style={{
-                  flex: 1,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: 11.5,
-                  color: "rgba(255,255,255,0.58)",
-                  textAlign: "center",
-                  padding: "0 8px",
-                }}
-              >
-                {loadingTrayApps ? t("dock.scanning") : t("dock.noHiddenApps")}
-              </div>
-            ) : (
-              <div
-                className="glass-scroll"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  display: "grid",
-                  gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-                  gap: 8,
-                  alignContent: "start",
-                }}
-              >
-                {trayOverflowApps.map((app, idx) => (
-                  <button
-                    key={app.id}
-                    type="button"
-                    className="tray-overflow-tile tray-tile-enter"
-                    style={idx < 12 ? { animationDelay: `${idx * 18}ms` } : undefined}
-                    title={app.tooltip || app.name}
-                    aria-label={app.tooltip || app.name}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setTrayCtxMenu(null);
-                      invoke("activate_background_app", {
-                        exePath: app.exePath,
-                        hwnds: app.hwnds,
-                        elevated: app.elevated,
-                        isSelf: app.isSelf,
-                      })
-                        .then(() => closePanel())
-                        .catch(showToast);
-                    }}
-                    onMouseDown={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                      }
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setTrayCtxMenu(null);
-                        if (app.isSelf) return;
-                        invoke("close_background_app", {
-                          pids: app.pids,
-                          hwnds: app.hwnds,
-                          force: false,
-                          elevated: app.elevated,
-                        })
-                          .then(() => scheduleTrayRefresh())
-                          .catch(showToast);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      const shellRect = trayOverflowShellRef.current?.getBoundingClientRect();
-                      const relX = shellRect ? e.clientX - shellRect.left : trayGeom.tw * 0.5;
-                      const relY = shellRect ? e.clientY - shellRect.top : trayGeom.th * 0.5;
-                      const menuH = computeTrayMenuHeight(app);
-                      const maxX = Math.max(6, trayGeom.tw - TRAY_MENU_W - 6);
-                      const x = Math.max(6, Math.min(maxX, relX));
-                      let y = relY;
-                      if (y + menuH > trayGeom.th - 6) {
-                        y = relY - menuH;
-                      }
-                      const maxY = trayGeom.th - menuH - 6;
-                      const minY = Math.min(maxY, Math.max(6 - trayGeom.ty, -(menuH - 12)));
-                      y = Math.max(minY, Math.min(maxY, y));
-                      setTrayCtxMenu({ app, x, y });
-                    }}
-                  >
-                    {app.iconDataUrl ? (
-                      <img
-                        src={app.iconDataUrl}
-                        alt=""
-                        draggable={false}
-                        style={{
-                          width: 24,
-                          height: 24,
-                          objectFit: "contain",
-                        }}
-                      />
-                    ) : (
-                      <AppWindow size={20} color="rgba(255,255,255,0.82)" />
-                    )}
-                    {app.elevated && (
-                      <span className="tray-overflow-shield" title={t("dock.requiresElevation")}>
-                        <Shield size={8} strokeWidth={2.5} />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {trayCtxMenu && (
-            <div
-              className="tray-overflow-menu"
-              style={{
-                left: trayCtxMenu.x,
-                top: trayCtxMenu.y,
-                width: TRAY_MENU_W,
-              }}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 650,
-                  color: "rgba(255,255,255,0.58)",
-                  padding: "2px 8px 4px",
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  borderBottom: "1px solid rgba(255,255,255,0.1)",
-                  marginBottom: 1,
-                }}
-              >
-                {trayCtxMenu.app.name}
-              </div>
-              {trayCtxMenu.app.isSelf ? (
-                <button
-                  type="button"
-                  className="dock-menu-btn danger"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setTrayCtxMenu(null);
-                    void invoke("quit_app").catch(showToast);
-                  }}
-                >
-                  <X size={12} /> {t("dock.quitApp")}
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="dock-menu-btn"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const app = trayCtxMenu.app;
-                      setTrayCtxMenu(null);
-                      invoke("activate_background_app", {
-                        exePath: app.exePath,
-                        hwnds: app.hwnds,
-                        elevated: app.elevated,
-                        isSelf: app.isSelf,
-                      })
-                        .then(() => closePanel())
-                        .catch(showToast);
-                    }}
-                  >
-                    <AppWindow size={12} /> {t("dock.showOrOpen")}
-                  </button>
-                  <button
-                    type="button"
-                    className="dock-menu-btn"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const app = trayCtxMenu.app;
-                      setTrayCtxMenu(null);
-                      invoke("close_background_app", {
-                        pids: app.pids,
-                        hwnds: app.hwnds,
-                        force: false,
-                        elevated: app.elevated,
-                      })
-                        .then(() => scheduleTrayRefresh())
-                        .catch(showToast);
-                    }}
-                  >
-                    <X size={12} /> {t("dock.close")}
-                  </button>
-                  <button
-                    type="button"
-                    className="dock-menu-btn danger"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const app = trayCtxMenu.app;
-                      setTrayCtxMenu(null);
-                      invoke("close_background_app", {
-                        pids: app.pids,
-                        hwnds: app.hwnds,
-                        force: true,
-                        elevated: app.elevated,
-                      })
-                        .then(() => scheduleTrayRefresh())
-                        .catch(showToast);
-                    }}
-                  >
-                    <X size={12} /> {t("dock.forceClose")}
-                  </button>
-                  {trayCtxMenu.app.exePath && (
-                    <button
-                      type="button"
-                      className="dock-menu-btn"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const exePath = trayCtxMenu.app.exePath;
-                        setTrayCtxMenu(null);
-                        void invoke("reveal_in_explorer", { path: exePath }).catch(showToast);
-                      }}
-                    >
-                      <FolderOpen size={12} /> {t("dock.openLocation")}
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </div>
+        <DockTrayOverflowPopover
+          trayOverflowShellRef={trayOverflowShellRef}
+          trayGeom={trayGeom}
+          trayOverflowApps={trayOverflowApps}
+          loadingTrayApps={loadingTrayApps}
+          trayCtxMenu={trayCtxMenu}
+          onTrayCtxMenuChange={setTrayCtxMenu}
+          onRefresh={fetchTrayOverflowApps}
+          onClosePanel={closePanel}
+          onScheduleTrayRefresh={scheduleTrayRefresh}
+          onShowToast={showToast}
+          t={t}
+        />
       )}
 
       {/* Live Window Previews Popover on Hover (true WebGL2 Liquid Glass + spring morphing) */}
-      {(() => {
-        const canShowPreviews = !renderedPanel && !activeStack && !contextMenu && !stackCtxMenu;
-        if (!canShowPreviews || (!renderedPreview && !exitingPreview)) return null;
-
-        const renderPreviewCards = (pv: PreviewPopoverState, interactive: boolean) => {
-          const pg = computePreviewPopoverGeom(pv, winSize.w);
-          const contentW =
-            PREVIEW_POPOVER_PAD * 2 +
-            pv.previews.length * PREVIEW_CARD_W +
-            Math.max(0, pv.previews.length - 1) * PREVIEW_CARD_GAP;
-          const overflows = contentW > pg.w + 1;
-          return (
-            <div
-              className="dock-preview-strip"
-              onWheel={
-                interactive && overflows
-                  ? (e) => {
-                      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-                        e.currentTarget.scrollLeft += e.deltaY;
-                      }
-                    }
-                  : undefined
-              }
-              style={{
-                overflowX: overflows ? "auto" : "hidden",
-              }}
-            >
-              {pv.previews.map((prev) => {
-                const isHoveredCard = interactive && hoveredPreviewHwnd === prev.hwnd;
-                return (
-                  <div
-                    key={prev.hwnd}
-                    role={interactive ? "button" : undefined}
-                    tabIndex={interactive ? 0 : -1}
-                    className={`dock-preview-card${prev.active ? " active" : ""}`}
-                    onMouseEnter={interactive ? () => setHoveredPreviewHwnd(prev.hwnd) : undefined}
-                    onMouseLeave={
-                      interactive
-                        ? () => setHoveredPreviewHwnd((cur) => (cur === prev.hwnd ? null : cur))
-                        : undefined
-                    }
-                    onClick={
-                      interactive
-                        ? (e) => {
-                            e.stopPropagation();
-                            hidePreviewImmediately();
-                            void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
-                          }
-                        : undefined
-                    }
-                    onKeyDown={
-                      interactive
-                        ? (e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              hidePreviewImmediately();
-                              void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(showToast);
-                            }
-                          }
-                        : undefined
-                    }
-                    title={interactive ? prev.title || pv.item.name : undefined}
-                    style={{
-                      width: PREVIEW_CARD_W,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 5,
-                        minWidth: 0,
-                        paddingRight: 18,
-                      }}
-                    >
-                      {pv.item.iconDataUrl ? (
-                        <img
-                          src={pv.item.iconDataUrl}
-                          alt=""
-                          draggable={false}
-                          style={{ width: 13, height: 13, objectFit: "contain", flexShrink: 0 }}
-                        />
-                      ) : (
-                        <AppWindow size={12} color="rgba(255,255,255,0.78)" />
-                      )}
-                      <span
-                        style={{
-                          fontSize: 10.5,
-                          fontWeight: prev.active ? 680 : 580,
-                          color: "rgba(255,255,255,0.92)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {prev.title || pv.item.name}
-                      </span>
-                    </div>
-
-                    {interactive && (
-                      <button
-                        type="button"
-                        className="dock-preview-close"
-                        aria-label={t("dock.closeWindowAria", { name: prev.title || pv.item.name })}
-                        title={t("dock.closeWindow")}
-                        style={{
-                          opacity: isHoveredCard ? 1 : 0,
-                          transform: isHoveredCard ? "scale(1)" : "scale(0.84)",
-                        }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const targetAppId = pv.item.id;
-                          void invoke("close_window_hwnd", { hwnd: prev.hwnd })
-                            .then(() =>
-                              invoke<AppWindowPreviewDto[]>("get_app_window_previews", {
-                                appId: targetAppId,
-                              })
-                            )
-                            .then((nextPreviews) => {
-                              if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
-                                hidePreviewImmediately();
-                              } else {
-                                setPreviewPopover((cur) => {
-                                  if (!cur || cur.item.id !== targetAppId) return cur;
-                                  const nextState: PreviewPopoverState = {
-                                    ...cur,
-                                    previews: nextPreviews,
-                                  };
-                                  const nextGeom = computePreviewPopoverGeom(nextState, winSize.w);
-                                  const nextSeq = previewSeqRef.current + 1;
-                                  beginPreviewMorphTransition(
-                                    previewMorphRef.current,
-                                    nextGeom,
-                                    cur.centerX,
-                                    cur.anchorY,
-                                    targetAppId,
-                                    nextSeq
-                                  );
-                                  previewSeqRef.current = nextSeq;
-                                  setPreviewSeq(nextSeq);
-                                  renderedPreviewRef.current = nextState;
-                                  setRenderedPreview(nextState);
-                                  wakeDockLoopRef.current();
-                                  return nextState;
-                                });
-                              }
-                            })
-                            .catch(showToast);
-                        }}
-                      >
-                        <X size={10} strokeWidth={2.4} />
-                      </button>
-                    )}
-
-                    <div
-                      style={{
-                        flex: 1,
-                        minHeight: 0,
-                        borderRadius: 7,
-                        overflow: "hidden",
-                        background: "rgba(10, 14, 24, 0.28)",
-                        border: "1px solid rgba(255,255,255,0.09)",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                      }}
-                    >
-                      {prev.thumbnailDataUrl && !prev.minimized ? (
-                        <img
-                          src={prev.thumbnailDataUrl}
-                          alt=""
-                          draggable={false}
-                          style={{
-                            width: "100%",
-                            height: "100%",
-                            objectFit: "cover",
-                            display: "block",
-                          }}
-                        />
-                      ) : (
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            alignItems: "center",
-                            gap: 4,
-                            color: "rgba(255,255,255,0.68)",
-                          }}
-                        >
-                          {pv.item.iconDataUrl ? (
-                            <img
-                              src={pv.item.iconDataUrl}
-                              alt=""
-                              draggable={false}
-                              style={{ width: 28, height: 28, objectFit: "contain", opacity: 0.85 }}
-                            />
-                          ) : (
-                            <AppWindow size={24} />
-                          )}
-                          <span style={{ fontSize: 9.5, fontWeight: 560 }}>
-                            {prev.minimized ? t("dock.minimized") : t("dock.noPreview")}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          );
-        };
-
-        return (
-          <>
-            {exitingPreview && (() => {
-              const eg = computePreviewPopoverGeom(exitingPreview, winSize.w);
-              return (
-                <div
-                  ref={exitingPreviewShellRef}
-                  className="dock-preview-popover"
-                  aria-hidden="true"
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    top: 0,
-                    width: eg.w,
-                    height: eg.h,
-                    borderRadius: PREVIEW_POPOVER_RADIUS,
-                    opacity: 0,
-                    pointerEvents: "none",
-                    visibility: "hidden",
-                    zIndex: 6,
-                  }}
-                >
-                  {renderPreviewCards(exitingPreview, false)}
-                </div>
-              );
-            })()}
-            {renderedPreview && (() => {
-              const pg = computePreviewPopoverGeom(renderedPreview, winSize.w);
-              return (
-                <div
-                  ref={previewShellRef}
-                  className="dock-preview-popover"
-                  onMouseEnter={cancelPreviewClose}
-                  onMouseLeave={schedulePreviewClose}
-                  onClick={(e) => e.stopPropagation()}
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    top: 0,
-                    width: pg.w,
-                    height: pg.h,
-                    borderRadius: PREVIEW_POPOVER_RADIUS,
-                    opacity: 0,
-                    pointerEvents: "none",
-                    visibility: "hidden",
-                    zIndex: 6,
-                  }}
-                >
-                  {renderPreviewCards(renderedPreview, true)}
-                </div>
-              );
-            })()}
-          </>
-        );
-      })()}
-
-      {/* Folder Stack Popover */}
-      {activeStack && !renderedPanel && (() => {
-        const sg = computeStackPopoverGeom(activeStack, stackFiles.length, winSize.w);
-        const isList = activeStack.stack.viewMode === "list";
-        return (
-          <div
-            className="dock-stack-popover"
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: "absolute",
-              left: sg.x,
-              top: sg.y,
-              width: sg.w,
-              height: sg.h,
-              padding: "10px 12px 12px",
-              borderRadius: 18,
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              zIndex: 6,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                flexShrink: 0,
-              }}
-            >
-              <div
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  minWidth: 0,
-                  flex: 1,
-                }}
-              >
-                <Folder size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
-                <span
-                  title={activeStack.stack.path}
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 670,
-                    color: "rgba(255,255,255,0.92)",
-                    whiteSpace: "nowrap",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {activeStack.stack.name}
-                </span>
-              </div>
-
-              <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title={isList ? t("dock.gridView") : t("dock.listView")}
-                  aria-label={isList ? t("dock.gridView") : t("dock.listView")}
-                  onClick={() => handleToggleStackViewMode(activeStack.stack)}
-                >
-                  {isList ? <LayoutGrid size={12.5} /> : <List size={12.5} />}
-                </button>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title={t("dock.openFolder")}
-                  aria-label={t("dock.openFolder")}
-                  onClick={() => {
-                    const p = activeStack.stack.path;
-                    setActiveStack(null);
-                    void invoke("open_file_default", { path: p }).catch(showToast);
-                  }}
-                >
-                  <FolderOpen size={12.5} />
-                </button>
-                <button
-                  type="button"
-                  className="shelf-icon-btn"
-                  title={t("dock.close")}
-                  aria-label={t("dock.closeStackAria")}
-                  onClick={() => setActiveStack(null)}
-                >
-                  <X size={12.5} />
-                </button>
-              </div>
-            </div>
-
-            {stackLoading ? (
-              <div
-                style={{
-                  flex: 1,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: 11.5,
-                  color: "rgba(255,255,255,0.62)",
-                }}
-              >
-                {t("dock.loadingFolder")}
-              </div>
-            ) : stackFiles.length === 0 ? (
-              <div
-                style={{
-                  flex: 1,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontSize: 11.5,
-                  color: "rgba(255,255,255,0.58)",
-                }}
-              >
-                {t("dock.emptyFolder")}
-              </div>
-            ) : (
-              <div
-                className="glass-scroll"
-                style={{
-                  flex: 1,
-                  minHeight: 0,
-                  display: isList ? "flex" : "grid",
-                  flexDirection: isList ? "column" : undefined,
-                  gridTemplateColumns: isList ? undefined : "repeat(4, minmax(0, 1fr))",
-                  gap: isList ? 5 : 8,
-                  alignContent: "start",
-                  paddingRight: 2,
-                }}
-              >
-                {stackFiles.map((file) => (
-                  <button
-                    key={file.path}
-                    type="button"
-                    className="tray-overflow-tile"
-                    title={`${file.name}${file.sizeLabel ? ` · ${file.sizeLabel}` : ""}\n${t("dock.stackFileHint")}`}
-                    onPointerDown={(e) => {
-                      if (e.button === 0) {
-                        stackSuppressClickRef.current = false;
-                        stackDragStartRef.current = { x: e.clientX, y: e.clientY, path: file.path };
-                      }
-                    }}
-                    onPointerMove={(e) => {
-                      const start = stackDragStartRef.current;
-                      if (!start || start.path !== file.path) return;
-                      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) {
-                        stackDragStartRef.current = null;
-                        stackSuppressClickRef.current = true;
-                        void invoke("start_file_drag", { paths: [file.path] }).catch(showToast);
-                      }
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (stackSuppressClickRef.current) {
-                        stackSuppressClickRef.current = false;
-                        return;
-                      }
-                      setActiveStack(null);
-                      void invoke("open_file_default", { path: file.path }).catch(showToast);
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setActiveStack(null);
-                      void invoke("reveal_in_explorer", { path: file.path }).catch(showToast);
-                    }}
-                    style={{
-                      width: "100%",
-                      height: isList ? 36 : 76,
-                      padding: isList ? "4px 8px" : "6px 4px",
-                      borderRadius: 11,
-                      display: "flex",
-                      flexDirection: isList ? "row" : "column",
-                      alignItems: "center",
-                      justifyContent: isList ? "flex-start" : "center",
-                      gap: isList ? 8 : 5,
-                      textAlign: isList ? "left" : "center",
-                      minWidth: 0,
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: isList ? 24 : 38,
-                        height: isList ? 24 : 38,
-                        borderRadius: 7,
-                        overflow: "hidden",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        flexShrink: 0,
-                        background: file.thumbnailDataUrl
-                          ? "rgba(255,255,255,0.06)"
-                          : "rgba(255,255,255,0.08)",
-                      }}
-                    >
-                      {file.thumbnailDataUrl ? (
-                        <img
-                          src={file.thumbnailDataUrl}
-                          alt=""
-                          draggable={false}
-                          style={{
-                            width: "100%",
-                            height: "100%",
-                            objectFit: file.isVisualThumb ? "cover" : "contain",
-                          }}
-                        />
-                      ) : file.isDir ? (
-                        <Folder size={isList ? 14 : 20} color="var(--accent)" />
-                      ) : (
-                        <FolderOpen size={isList ? 14 : 18} color="rgba(255,255,255,0.75)" />
-                      )}
-                    </div>
-                    <div
-                      style={{
-                        minWidth: 0,
-                        flex: isList ? 1 : undefined,
-                        width: isList ? undefined : "100%",
-                        display: "flex",
-                        flexDirection: "column",
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontSize: isList ? 11.5 : 10,
-                          fontWeight: 560,
-                          color: "rgba(255,255,255,0.92)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {file.name}
-                      </span>
-                      {isList && file.sizeLabel && (
-                        <span style={{ fontSize: 9.5, color: "rgba(255,255,255,0.52)" }}>
-                          {file.sizeLabel}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Stack Right-Click Context Menu */}
-      {stackCtxMenu && (
-        <div
-          className="dock-context-menu"
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            left: Math.max(
-              8,
-              Math.min(winSize.w - STACK_MENU_W - 8, stackCtxMenu.centerX - STACK_MENU_W * 0.5)
-            ),
-            top: Math.max(8, stackCtxMenu.anchorY - STACK_MENU_H - 10),
-            width: STACK_MENU_W,
-            padding: 6,
-            borderRadius: 14,
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-            zIndex: 7,
+      {!renderedPanel && !activeStack && !contextMenu && !stackCtxMenu && (
+        <DockPreviewPopover
+          renderedPreview={renderedPreview}
+          exitingPreview={exitingPreview}
+          previewShellRef={previewShellRef}
+          exitingPreviewShellRef={exitingPreviewShellRef}
+          hoveredPreviewHwnd={hoveredPreviewHwnd}
+          onHoveredPreviewHwndChange={setHoveredPreviewHwnd}
+          winWidth={winSize.w}
+          onCancelClose={cancelPreviewClose}
+          onScheduleClose={schedulePreviewClose}
+          onHideImmediately={hidePreviewImmediately}
+          onCloseWindow={(pv, hwnd) => {
+            const targetAppId = pv.item.id;
+            void invoke("close_window_hwnd", { hwnd })
+              .then(() =>
+                invoke<AppWindowPreviewDto[]>("get_app_window_previews", {
+                  appId: targetAppId,
+                })
+              )
+              .then((nextPreviews) => {
+                if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
+                  hidePreviewImmediately();
+                } else {
+                  setPreviewPopover((cur) => {
+                    if (!cur || cur.item.id !== targetAppId) return cur;
+                    const nextState: PreviewPopoverState = {
+                      ...cur,
+                      previews: nextPreviews,
+                    };
+                    const nextGeom = computePreviewPopoverGeom(nextState, winSize.w);
+                    const nextSeq = previewSeqRef.current + 1;
+                    beginPreviewMorphTransition(
+                      previewMorphRef.current,
+                      nextGeom,
+                      cur.centerX,
+                      cur.anchorY,
+                      targetAppId,
+                      nextSeq
+                    );
+                    previewSeqRef.current = nextSeq;
+                    setPreviewSeq(nextSeq);
+                    renderedPreviewRef.current = nextState;
+                    setRenderedPreview(nextState);
+                    wakeDockLoopRef.current();
+                    return nextState;
+                  });
+                }
+              })
+              .catch(showToast);
           }}
-        >
-          <div
-            style={{
-              fontSize: 10.5,
-              fontWeight: 650,
-              color: "rgba(255,255,255,0.55)",
-              padding: "3px 8px 4px",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              borderBottom: "1px solid rgba(255,255,255,0.1)",
-              marginBottom: 2,
-            }}
-          >
-            {stackCtxMenu.stack.name}
-          </div>
-          <button
-            type="button"
-            className="dock-menu-btn"
-            onClick={() => {
-              const p = stackCtxMenu.stack.path;
-              setStackCtxMenu(null);
-              void invoke("open_file_default", { path: p }).catch(showToast);
-            }}
-          >
-            <FolderOpen size={12} /> {t("dock.openFolder")}
-          </button>
-          <button
-            type="button"
-            className="dock-menu-btn"
-            onClick={() => handleToggleStackViewMode(stackCtxMenu.stack)}
-          >
-            {stackCtxMenu.stack.viewMode === "list" ? (
-              <>
-                <LayoutGrid size={12} /> {t("dock.gridView")}
-              </>
-            ) : (
-              <>
-                <List size={12} /> {t("dock.listView")}
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            className="dock-menu-btn danger"
-            onClick={() => handleRemoveStack(stackCtxMenu.stack.id)}
-          >
-            <Trash2 size={12} /> {t("dock.removeStack")}
-          </button>
-        </div>
+          onShowToast={showToast}
+          t={t}
+        />
       )}
+
+      {/* Folder Stack Popover & Stack Right-Click Context Menu */}
+      <DockStackPopover
+        activeStack={activeStack}
+        showPopover={!renderedPanel}
+        stackFiles={stackFiles}
+        stackLoading={stackLoading}
+        stackCtxMenu={stackCtxMenu}
+        winWidth={winSize.w}
+        stackDragStartRef={stackDragStartRef}
+        stackSuppressClickRef={stackSuppressClickRef}
+        onCloseStack={() => setActiveStack(null)}
+        onCloseStackCtxMenu={() => setStackCtxMenu(null)}
+        onToggleStackViewMode={handleToggleStackViewMode}
+        onRemoveStack={handleRemoveStack}
+        onShowToast={showToast}
+        t={t}
+      />
 
       {/* Right-Click Context Menu */}
       {contextMenu && (
-        <div
-          className="dock-context-menu"
-          onClick={(e) => e.stopPropagation()}
-          style={{
-            position: "absolute",
-            left: Math.max(8, Math.min(winSize.w - MENU_W - 8, contextMenu.centerX - MENU_W / 2)),
-            top: Math.max(8, contextMenu.anchorY - computeMenuHeight(contextMenu.item) - 10),
-            width: MENU_W,
-            padding: 6,
-            borderRadius: 14,
-            display: "flex",
-            flexDirection: "column",
-            gap: 2,
-            zIndex: 5,
-          }}
-        >
-          <div
-            style={{
-              fontSize: 10.5,
-              fontWeight: 650,
-              color: "rgba(255,255,255,0.55)",
-              padding: "3px 8px 4px",
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              borderBottom: "1px solid rgba(255,255,255,0.1)",
-              marginBottom: 2,
-            }}
-          >
-            {contextMenu.item.name}
-          </div>
-
-          <button
-            type="button"
-            className="dock-menu-btn"
-            onClick={() => handleActivate(contextMenu.item)}
-          >
-            <AppWindow size={12} /> {contextMenu.item.running ? t("dock.focusWindow") : t("dock.open")}
-          </button>
-
-          {contextMenu.item.exePath && (
-            <button
-              type="button"
-              className="dock-menu-btn"
-              onClick={() => {
-                const id = contextMenu.item.id;
-                setContextMenu(null);
-                void invoke<DockItemDto[]>("dock_launch_new", { idOrPath: id })
-                  .then(setItems)
-                  .catch(() => {});
-              }}
-            >
-              <ExternalLink size={12} /> {t("dock.newWindow")}
-            </button>
-          )}
-
-          {contextMenu.item.pinned ? (
-            <button
-              type="button"
-              className="dock-menu-btn"
-              onClick={() => {
-                const id = contextMenu.item.id;
-                setContextMenu(null);
-                void invoke<DockItemDto[]>("dock_unpin_item", { id })
-                  .then(setItems)
-                  .catch(() => {});
-              }}
-            >
-              <PinOff size={12} /> {t("lp.unpinFromDock")}
-            </button>
-          ) : (
-            contextMenu.item.exePath && (
-              <button
-                type="button"
-                className="dock-menu-btn"
-                onClick={() => {
-                  const { exePath, name } = contextMenu.item;
-                  setContextMenu(null);
-                  void invoke<DockItemDto[]>("dock_pin_item", { path: exePath, name })
-                    .then(setItems)
-                    .catch(() => {});
-                }}
-              >
-                <Pin size={12} /> {t("dock.pinInDock")}
-              </button>
-            )
-          )}
-
-          {contextMenu.item.running && (
-            <button
-              type="button"
-              className="dock-menu-btn danger"
-              onClick={() => {
-                const id = contextMenu.item.id;
-                setContextMenu(null);
-                void invoke<DockItemDto[]>("dock_close_item", { id })
-                  .then(setItems)
-                  .catch(showToast);
-              }}
-            >
-              <X size={12} />{" "}
-              {contextMenu.item.windowCount > 1 ? t("dock.closeWindows") : t("dock.closeWindow")}
-            </button>
-          )}
-        </div>
+        <DockContextMenu
+          contextMenu={contextMenu}
+          winWidth={winSize.w}
+          onClose={() => setContextMenu(null)}
+          onActivate={handleActivate}
+          onItemsChange={setItems}
+          onShowToast={showToast}
+          t={t}
+        />
       )}
 
       {/* Floating Hovered App Tooltip */}
@@ -4549,186 +3495,20 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
               )}
 
               {settings.dockShowStatusTray && (
-                <>
-                  {/* Divider before Windows Status Tray */}
-                  <div
-                    style={{
-                      width: 1,
-                      height: Math.round(effectiveBaseSize * 0.58),
-                      margin: "0 3px",
-                      background: "rgba(255, 255, 255, 0.22)",
-                      flexShrink: 0,
-                    }}
-                  />
-
-                  {/* Built-in Windows System Status Tray (click toggles Control Center) */}
-                  <button
-                    ref={statusClusterRef}
-                    type="button"
-                    className={`dock-status-cluster ${
-                      activePanel === "control-center" ? "active" : ""
-                    }`}
-                    onMouseEnter={() => setStatusHovered(true)}
-                    onMouseLeave={() => setStatusHovered(false)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      togglePanel("control-center");
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        letterSpacing: "0.02em",
-                        opacity: 0.92,
-                      }}
-                    >
-                      {sysStatus.keyboardLayout}
-                    </span>
-
-                    {timer.running && (
-                      <span className="dock-timer-dot" title={t("dock.timerActive")} />
-                    )}
-
-                    {sysStatus.hasBattery && (() => {
-                      const isEnergySaver = Boolean(sysStatus.energySaverOn);
-                      const isLowBattery = !isEnergySaver && sysStatus.batteryPct <= 18;
-                      const batteryBorderColor = isEnergySaver
-                        ? "#fb923c"
-                        : "rgba(255,255,255,0.55)";
-                      const batteryFillBg = isEnergySaver
-                        ? undefined
-                        : isLowBattery
-                        ? "#f87171"
-                        : "#34d399";
-                      const batteryTitle = `${t("dock.batteryTitle", { pct: sysStatus.batteryPct })}${
-                        isEnergySaver
-                          ? ` · ${t("dock.batteryEnergySaver")}`
-                          : isLowBattery
-                          ? ` · ${t("dock.batteryLow")}`
-                          : ""
-                      }${sysStatus.batteryCharging ? ` · ${t("dock.batteryCharging")}` : ""}`;
-
-                      return (
-                        <div
-                          style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
-                          title={batteryTitle}
-                        >
-                          <div style={{ display: "inline-flex", alignItems: "center" }}>
-                            <div
-                              className={isEnergySaver ? "battery-saver-shell" : undefined}
-                              style={{
-                                position: "relative",
-                                width: 24,
-                                height: 12,
-                                borderRadius: 4,
-                                borderWidth: 1.4,
-                                borderStyle: "solid",
-                                borderColor: batteryBorderColor,
-                                padding: 1.5,
-                                display: "flex",
-                                alignItems: "center",
-                              }}
-                            >
-                              <div
-                                className={isEnergySaver ? "battery-saver-fill" : undefined}
-                                style={{
-                                  height: "100%",
-                                  width: `${Math.max(8, sysStatus.batteryPct)}%`,
-                                  borderRadius: 2,
-                                  background: batteryFillBg,
-                                }}
-                              />
-                              {sysStatus.batteryCharging ? (
-                                <Zap
-                                  size={8}
-                                  fill={isEnergySaver ? "#1c1104" : "#ffffff"}
-                                  color={isEnergySaver ? "#1c1104" : "#ffffff"}
-                                  style={{
-                                    position: "absolute",
-                                    left: "50%",
-                                    top: "50%",
-                                    transform: "translate(-50%, -50%)",
-                                    zIndex: 1,
-                                  }}
-                                />
-                              ) : (
-                                isEnergySaver && (
-                                  <Leaf
-                                    size={7.5}
-                                    strokeWidth={2.6}
-                                    color="#1c1104"
-                                    style={{
-                                      position: "absolute",
-                                      left: "50%",
-                                      top: "50%",
-                                      transform: "translate(-50%, -50%)",
-                                      zIndex: 1,
-                                    }}
-                                  />
-                                )
-                              )}
-                            </div>
-                            <div
-                              style={{
-                                width: 2,
-                                height: 5,
-                                marginLeft: 1,
-                                borderRadius: "0 1.5px 1.5px 0",
-                                background: batteryBorderColor,
-                                flexShrink: 0,
-                              }}
-                            />
-                          </div>
-                          <span
-                            className={`tabular-nums${isEnergySaver ? " battery-saver-label" : ""}`}
-                            style={{ fontSize: 11, fontWeight: 650 }}
-                          >
-                            {sysStatus.batteryPct}
-                          </span>
-                        </div>
-                      );
-                    })()}
-
-                    <div
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        opacity: 0.92,
-                      }}
-                    >
-                      {sysStatus.wifiConnected ? (
-                        <Wifi size={13.5} />
-                      ) : (
-                        <WifiOff size={13.5} opacity={0.55} />
-                      )}
-                      {audio.muted ? <VolumeX size={14} opacity={0.7} /> : <Volume2 size={14} />}
-                    </div>
-
-                    <div
-                      className="tabular-nums"
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "flex-end",
-                        lineHeight: 1.15,
-                        paddingLeft: 2,
-                      }}
-                    >
-                      <span style={{ fontSize: 11.5, fontWeight: 650 }}>{timeStr}</span>
-                      <span
-                        style={{
-                          fontSize: 9.5,
-                          color: "rgba(255,255,255,0.68)",
-                          textTransform: "capitalize",
-                        }}
-                      >
-                        {dateStr}
-                      </span>
-                    </div>
-                  </button>
-                </>
+                <DockStatusTray
+                  statusClusterRef={statusClusterRef}
+                  active={activePanel === "control-center"}
+                  effectiveBaseSize={effectiveBaseSize}
+                  sysStatus={sysStatus}
+                  timer={timer}
+                  audio={audio}
+                  timeStr={timeStr}
+                  dateStr={dateStr}
+                  onMouseEnter={() => setStatusHovered(true)}
+                  onMouseLeave={() => setStatusHovered(false)}
+                  onToggleControlCenter={() => togglePanel("control-center")}
+                  t={t}
+                />
               )}
             </div>
           );
@@ -4768,16 +3548,4 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       </div>
     </div>
   );
-}
-
-function computeTrayMenuHeight(app: BackgroundAppDto): number {
-  return app.isSelf ? 72 : app.exePath ? 158 : 128;
-}
-
-function computeMenuHeight(item: DockItemDto): number {
-  let rows = 2; // Título + Abrir/Enfocar
-  if (item.exePath) rows += 1; // Nueva ventana
-  if (item.pinned || item.exePath) rows += 1; // Quitar o Fijar
-  if (item.running) rows += 1; // Cerrar ventana(s)
-  return 14 + rows * 28;
 }

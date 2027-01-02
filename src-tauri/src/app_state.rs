@@ -245,6 +245,16 @@ pub(crate) struct ProfileBundleDto {
     pub widgets: Vec<DesktopWidgetConfig>,
 }
 
+pub(crate) fn parse_profile_bundle_json(json: &str) -> Result<ProfileBundleDto, String> {
+    let mut bundle: ProfileBundleDto =
+        serde_json::from_str(json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
+    if bundle.schema_version == 0 {
+        return Err("Unsupported profile schema version".to_string());
+    }
+    bundle.settings = crate::system::settings::sanitize_settings(bundle.settings);
+    Ok(bundle)
+}
+
 pub(crate) fn local_hour_now() -> u32 {
     let st = unsafe { GetLocalTime() };
     st.wHour as u32
@@ -473,5 +483,185 @@ mod tests {
 
         // Equal hours -> always false
         assert!(!is_daytime_hour(12, 12, 12));
+    }
+
+    #[test]
+    fn profile_import_v20_legacy_fixture_migrates_cleanly() {
+        let legacy_json = r##"{
+            "schemaVersion": 1,
+            "settings": {
+                "captureMode": "dxgi",
+                "dockSchemaVersion": 2,
+                "powerSaverMode": true,
+                "accentColor": "#f43f5e",
+                "glassOptics": {
+                    "blur": 1.8,
+                    "refraction": 1.2,
+                    "chromatic": 0.9,
+                    "tintAlpha": 0.52,
+                    "rimStrength": 1.1,
+                    "smoothK": 14.0,
+                    "saturation": 1.25,
+                    "shadowStrength": 0.95,
+                    "tintHex": "#141824"
+                }
+            },
+            "pinnedApps": [
+                {
+                    "id": "app-explorer",
+                    "name": "Explorer",
+                    "exePath": "C:\\Windows\\explorer.exe"
+                }
+            ],
+            "widgets": [
+                {
+                    "id": "widget-clock-1",
+                    "kind": "clock",
+                    "x": 120,
+                    "y": 80,
+                    "scale": "md",
+                    "locked": false,
+                    "style": "glass",
+                    "noteText": "",
+                    "visible": true
+                }
+            ]
+        }"##;
+
+        let bundle = parse_profile_bundle_json(legacy_json).expect("v2.0 fixture should parse");
+        assert_eq!(bundle.schema_version, 1);
+        assert_eq!(bundle.settings.accent_color, "#f43f5e");
+        let optics = bundle
+            .settings
+            .glass_optics
+            .as_ref()
+            .expect("glassOptics preserved");
+        assert!((optics.blur - 1.8).abs() < 1e-6);
+        assert_eq!(optics.tint_hex, "#141824");
+        assert_eq!(bundle.pinned_apps.len(), 1);
+        assert_eq!(bundle.pinned_apps[0].id, "app-explorer");
+        assert_eq!(bundle.widgets.len(), 1);
+        assert_eq!(bundle.widgets[0].kind, "clock");
+
+        assert_eq!(bundle.settings.dock_schema_version, 3);
+        assert_eq!(bundle.settings.performance_mode, "eco");
+        assert!(bundle.settings.power_saver_mode);
+        assert!(bundle.settings.onboarding_completed);
+        assert_eq!(bundle.settings.language, "auto");
+        assert!(bundle.settings.notch_live_activities_enabled);
+        assert!(bundle.settings.notch_show_agent_activity);
+        assert_eq!(bundle.settings.notch_notification_style, "inline");
+        assert!(bundle.settings.dock_stacks.is_empty());
+    }
+
+    #[test]
+    fn profile_import_v21_and_v22_fixtures_preserve_fields_and_fill_new_defaults() {
+        let v21_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "language": "en",
+                "powerSaverMode": false,
+                "dockStacks": [
+                    { "id": "s-empty", "name": "Empty", "path": "   ", "viewMode": "grid" },
+                    { "id": "s-bad-view", "name": "Downloads", "path": "C:\\Downloads", "viewMode": "carousel" },
+                    { "id": "s-list", "name": "Docs", "path": "C:\\Docs", "viewMode": "list" }
+                ]
+            }
+        }"#;
+        let v21 = parse_profile_bundle_json(v21_json).expect("v2.1 fixture should parse");
+        assert_eq!(v21.settings.performance_mode, "full");
+        assert!(!v21.settings.power_saver_mode);
+        assert!(v21.settings.onboarding_completed);
+        assert_eq!(v21.settings.language, "en");
+        assert_eq!(v21.settings.dock_stacks.len(), 2);
+        assert_eq!(v21.settings.dock_stacks[0].id, "s-bad-view");
+        assert_eq!(v21.settings.dock_stacks[0].view_mode, "grid");
+        assert_eq!(v21.settings.dock_stacks[1].id, "s-list");
+        assert_eq!(v21.settings.dock_stacks[1].view_mode, "list");
+
+        let v22_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "onboardingCompleted": true,
+                "notchLiveActivitiesEnabled": false
+            }
+        }"#;
+        let v22 = parse_profile_bundle_json(v22_json).expect("v2.2 fixture should parse");
+        assert!(v22.settings.onboarding_completed);
+        assert!(!v22.settings.notch_live_activities_enabled);
+        assert_eq!(v22.settings.performance_mode, "full");
+        assert_eq!(v22.settings.notch_notification_style, "inline");
+        assert!(v22.settings.notch_show_agent_activity);
+    }
+
+    #[test]
+    fn profile_import_v23_solid_and_current_roundtrip() {
+        let v23_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "performanceMode": "solid",
+                "powerSaverMode": false
+            }
+        }"#;
+        let v23 = parse_profile_bundle_json(v23_json).expect("v2.3 fixture should parse");
+        assert_eq!(v23.settings.performance_mode, "solid");
+        assert!(v23.settings.power_saver_mode);
+
+        let current = ProfileBundleDto {
+            schema_version: 1,
+            settings: AppSettings {
+                language: "es".to_string(),
+                performance_mode: "eco".to_string(),
+                power_saver_mode: true,
+                onboarding_completed: true,
+                notch_notification_style: "toast".to_string(),
+                notch_show_agent_activity: false,
+                ..Default::default()
+            },
+            pinned_apps: vec![PinnedApp {
+                id: "pin-1".to_string(),
+                name: "Notepad".to_string(),
+                exe_path: r"C:\Windows\System32\notepad.exe".to_string(),
+            }],
+            widgets: vec![DesktopWidgetConfig {
+                id: "w-1".to_string(),
+                kind: "notes".to_string(),
+                x: 50,
+                y: 60,
+                scale: "sm".to_string(),
+                locked: true,
+                style: "solid".to_string(),
+                note_text: "hello".to_string(),
+                visible: true,
+            }],
+        };
+        let serialized = serde_json::to_string_pretty(&current).expect("serialize current bundle");
+        let parsed = parse_profile_bundle_json(&serialized).expect("roundtrip bundle");
+        assert_eq!(parsed.schema_version, 1);
+        assert_eq!(parsed.settings.language, "es");
+        assert_eq!(parsed.settings.performance_mode, "eco");
+        assert!(parsed.settings.power_saver_mode);
+        assert!(parsed.settings.onboarding_completed);
+        assert_eq!(parsed.settings.notch_notification_style, "toast");
+        assert!(!parsed.settings.notch_show_agent_activity);
+        assert_eq!(parsed.pinned_apps, current.pinned_apps);
+        assert_eq!(parsed.widgets.len(), 1);
+        assert_eq!(parsed.widgets[0].note_text, "hello");
+    }
+
+    #[test]
+    fn profile_import_rejects_invalid_json_and_zero_schema_version() {
+        let err_zero = parse_profile_bundle_json(r#"{ "schemaVersion": 0, "settings": {} }"#)
+            .expect_err("schemaVersion 0 should be rejected");
+        assert!(err_zero.contains("Unsupported profile schema version"));
+
+        let err_bad = parse_profile_bundle_json("{not valid json")
+            .expect_err("malformed json should be rejected");
+        assert!(err_bad.contains("Invalid profile JSON"));
+
+        let minimal = parse_profile_bundle_json(r#"{ "schemaVersion": 1, "settings": {} }"#)
+            .expect("minimal bundle without optional arrays should parse");
+        assert!(minimal.pinned_apps.is_empty());
+        assert!(minimal.widgets.is_empty());
     }
 }

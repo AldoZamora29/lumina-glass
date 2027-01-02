@@ -5,7 +5,6 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -20,8 +19,7 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
-import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
-import { NOTCH_I18N } from "../../shared/i18n/notch";
+import { useResolvedLanguage } from "../../shared/i18n";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
@@ -40,24 +38,20 @@ import {
   type MetricsPoint,
   type SystemMetrics,
 } from "./MetricsTab";
-import { EMPTY_MEDIA_STATE, MusicTab, type MediaState } from "./MusicTab";
+import { MusicTab } from "./MusicTab";
 import { NotchCompactView, useNotchCompactHeader } from "./NotchCompactView";
 import { NotchControlTab, type SystemStatusDto } from "./NotchControlTab";
 import { NotchExpandedHeader } from "./NotchExpandedHeader";
-import {
-  EMPTY_NOTIFICATIONS_STATE,
-  NotchNotificationsTab,
-  type NotificationItemDto,
-  type NotificationsStateDto,
-} from "./NotchNotificationsTab";
+import { NotchNotificationsTab } from "./NotchNotificationsTab";
 import { NotchToastBanner } from "./NotchToastBanner";
 import { NotchLiveActivityBanner } from "./NotchLiveActivityBanner";
 import { computeInlineLiveCapsule } from "./btVisuals";
 import {
   useNotchLiveActivities,
   type LiveActivityItem,
-  type MediaSessionInfoDto,
 } from "./useNotchLiveActivities";
+import { useNotchMedia } from "./useNotchMedia";
+import { useNotchNotifications } from "./useNotchNotifications";
 import {
   EMPTY_WEATHER,
   NotchWeatherTab,
@@ -82,7 +76,6 @@ import {
   WIN_H,
   WIN_W,
   ZERO_BANDS_8,
-  computeLivePosition,
   invokeWithRetry,
   isNotchTab,
   loadSavedShelfPaths,
@@ -120,29 +113,26 @@ export function NotchApp() {
   const [weather, setWeather] = useState<WeatherStateDto>(EMPTY_WEATHER);
   const [sysStatus, setSysStatus] = useState<SystemStatusDto>(DEFAULT_SYS_STATUS);
   const [btState, setBtState] = useState<BluetoothMenuStateDto | null>(null);
-  const [notifications, setNotifications] = useState<NotificationsStateDto>(
-    EMPTY_NOTIFICATIONS_STATE
-  );
-  const [notifToast, setNotifToast] = useState<NotificationItemDto | null>(null);
-  const [renderedToast, setRenderedToast] = useState<NotificationItemDto | null>(null);
-  const [toastIconBroken, setToastIconBroken] = useState(false);
-  const [notifPulseSeq, setNotifPulseSeq] = useState(0);
-  const [notifRinging, setNotifRinging] = useState(false);
-  const lastSeenNotifIdRef = useRef<string | null>(null);
-  const notifToastTimerRef = useRef<number | null>(null);
-  const notifPulseTimerRef = useRef<number | null>(null);
-  const notifHydratedRef = useRef(false);
-  const notifToastRef = useRef<NotificationItemDto | null>(null);
-  notifToastRef.current = notifToast;
-  const renderedToastRef = useRef<NotificationItemDto | null>(null);
-  renderedToastRef.current = renderedToast;
-  const toastCardRef = useRef<HTMLDivElement | null>(null);
-  const toastHeightRef = useRef(58);
-  const toastMorphRef = useRef({ p: 0, v: 0 });
   const activeTabRef = useRef<NotchTab>(activeTab);
   activeTabRef.current = activeTab;
   const showNotificationsRef = useRef(false);
   showNotificationsRef.current = showNotifications;
+  const expandedRef = useRef(false);
+  expandedRef.current = expanded;
+  const smartHiddenRef = useRef(false);
+  smartHiddenRef.current = smartHidden;
+  const wakeSpringRef = useRef<(() => void) | null>(null);
+  const openExpandedRef = useRef<(options?: { notifications?: boolean }) => void>(() => {});
+  const wakeSmartNow = useCallback(() => {
+    smartHiddenRef.current = false;
+    setSmartHidden(false);
+  }, []);
+  const triggerWakeSpring = useCallback(() => {
+    wakeSpringRef.current?.();
+  }, []);
+  const openNotificationsPanel = useCallback(() => {
+    openExpandedRef.current({ notifications: true });
+  }, []);
   const lastWheelSwitchRef = useRef(0);
   const [shelfSubTab, setShelfSubTab] = useState<"files" | "clipboard">("files");
   const [now, setNow] = useState(() => new Date());
@@ -160,7 +150,6 @@ export function NotchApp() {
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
   const lang = useResolvedLanguage(settings.language);
-  const t = useMemo(() => createTranslator(NOTCH_I18N, lang), [lang]);
 
   // Ephemeral Live Activities (Bluetooth, USB removable drives, AI agents, Virtual Desktops)
   const {
@@ -205,52 +194,68 @@ export function NotchApp() {
   const liveInlineRef = useRef<HTMLDivElement | null>(null);
   const liveMorphRef = useRef({ p: 0, v: 0 });
 
-  // Media SMTC state
-  const [media, setMedia] = useState<MediaState>(EMPTY_MEDIA_STATE);
-  const [mediaSessions, setMediaSessions] = useState<MediaSessionInfoDto[]>([]);
-  const [musicLiveHold, setMusicLiveHold] = useState(false);
-  const lastLiveMediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
-  const musicHoldTimerRef = useRef<number | null>(null);
-  const [livePosition, setLivePosition] = useState(0);
-  const [seekHint, setSeekHint] = useState<string | null>(null);
-  const [brokenThumbUrl, setBrokenThumbUrl] = useState<string | null>(null);
-  const mediaRef = useRef<MediaState>(EMPTY_MEDIA_STATE);
-  mediaRef.current = media;
-  const rawShowMusicLive =
-    settings.notchShowMedia &&
-    media.hasSession &&
-    !/screensketch/i.test(media.sourceApp) &&
-    (media.isPlaying || Boolean(media.title.trim()));
-  const showMusicLive = rawShowMusicLive || (settings.notchShowMedia && musicLiveHold);
-  const compactMedia = rawShowMusicLive ? media : lastLiveMediaRef.current;
-  const validThumb =
-    compactMedia.thumbnailDataUrl && brokenThumbUrl !== compactMedia.thumbnailDataUrl
-      ? compactMedia.thumbnailDataUrl
-      : null;
-  const trackKey = media.hasSession
-    ? `${(media.sourceAumid || media.sourceApp).trim().toLowerCase()}\u0000${media.title.trim()}\u0000${media.artist.trim()}`
-    : "";
-  const sourceKey = media.hasSession ? (media.sourceAumid || media.sourceApp).trim().toLowerCase() : "";
-  const [trackSwapSeq, setTrackSwapSeq] = useState(0);
-  const [trackSwapDir, setTrackSwapDir] = useState<1 | -1>(1);
-  const [sourceSwapSeq, setSourceSwapSeq] = useState(0);
-  const [isMediaPulsing, setIsMediaPulsing] = useState(false);
-  const [eqBurst, setEqBurst] = useState(false);
-  const [prevThumb, setPrevThumb] = useState<string | null>(null);
-  const mediaHydratedRef = useRef(false);
-  const prevTrackKeyRef = useRef("");
-  const prevSourceKeyRef = useRef("");
-  const lastNavDirRef = useRef<1 | -1 | null>(null);
-  const lastNavDirTimerRef = useRef<number | null>(null);
-  const mediaPulseTimerRef = useRef<number | null>(null);
-  const eqBurstTimerRef = useRef<number | null>(null);
-  const lastThumbRef = useRef<string | null>(null);
-  const thumbFadeTimerRef = useRef<number | null>(null);
+  // Notification list + transient toast banner hook
+  const {
+    notifications,
+    notifToast,
+    renderedToast,
+    setRenderedToast,
+    toastIconBroken,
+    setToastIconBroken,
+    notifPulseSeq,
+    notifRinging,
+    notifToastRef,
+    renderedToastRef,
+    toastCardRef,
+    toastHeightRef,
+    toastMorphRef,
+    dismissNotification,
+    clearAllNotifications,
+    handleOpenToast,
+    clearToastBanner,
+  } = useNotchNotifications({
+    settingsRef,
+    notchNotificationStyle: settings.notchNotificationStyle,
+    expandedRef,
+    showNotificationsRef,
+    onWakeSmart: wakeSmartNow,
+    onWakeSpring: triggerWakeSpring,
+    onOpenNotifications: openNotificationsPanel,
+    pushInlineNotification,
+    dismissInlineNotificationById,
+    clearInlineNotifications,
+  });
+
+  // Media SMTC hook (playback state, multi-session selector, timeline extrapolation, crossfade)
+  const {
+    media,
+    mediaSessions,
+    showMusicLive,
+    compactMedia,
+    validThumb,
+    prevThumb,
+    setBrokenThumbUrl,
+    livePosition,
+    seekHint,
+    trackSwapSeq,
+    trackSwapDir,
+    sourceSwapSeq,
+    isMediaPulsing,
+    eqBurst,
+    mediaScrubbingRef,
+    unsupportedSeekHint,
+    showTemporarySeekHint,
+    handleMediaAction,
+    handleSeekMedia,
+    handleSelectSession,
+  } = useNotchMedia({
+    lang,
+    notchShowMedia: settings.notchShowMedia,
+    settingsRef,
+    smartHiddenRef,
+    onWakeSmart: wakeSmartNow,
+  });
   const scrubbingRef = useRef(false);
-  const mediaScrubbingRef = useRef(false);
-  const pendingSeekRef = useRef<{ targetSec: number; untilMs: number } | null>(null);
-  const mediaEventSeqRef = useRef(0);
-  const seekHintTimerRef = useRef<number | null>(null);
 
   // System metrics + rolling sparkline history
   const [metrics, setMetrics] = useState<SystemMetrics>(EMPTY_METRICS);
@@ -324,14 +329,10 @@ export function NotchApp() {
   const expandedTarget = isMacNotch ? MAC_EXPANDED : ISLAND_EXPANDED;
   const smartPeekTarget = isMacNotch ? MAC_SMART_PEEK : ISLAND_SMART_PEEK;
 
-  const expandedRef = useRef(false);
-  expandedRef.current = expanded;
   const renderedExpandedRef = useRef(false);
   renderedExpandedRef.current = renderedExpanded;
   const isHoveredRef = useRef(false);
   isHoveredRef.current = isHovered;
-  const smartHiddenRef = useRef(false);
-  smartHiddenRef.current = smartHidden;
   const topOccupiedRef = useRef(false);
   topOccupiedRef.current = topOccupied;
   const isFullscreenRef = useRef(false);
@@ -377,7 +378,6 @@ export function NotchApp() {
   const musicPhaseRef = useRef(0);
   const animatingRef = useRef(true);
   const requestRenderRef = useRef<(() => void) | null>(null);
-  const wakeSpringRef = useRef<(() => void) | null>(null);
   const lastRoiKeyRef = useRef<string | null>(null);
 
   const sendBackdropRoi = useCallback((roi: [number, number, number, number] | null) => {
@@ -409,17 +409,6 @@ export function NotchApp() {
   const expandedShellRef = useRef<HTMLDivElement | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
   const smartHideTimerRef = useRef<number | null>(null);
-  const prevMediaWakeRef = useRef<{
-    sourceApp: string;
-    title: string;
-    artist: string;
-    isPlaying: boolean;
-  }>({
-    sourceApp: "",
-    title: "",
-    artist: "",
-    isPlaying: false,
-  });
 
   const clearCollapseTimer = useCallback(() => {
     if (collapseTimerRef.current !== null) {
@@ -481,6 +470,7 @@ export function NotchApp() {
     setRenderedExpanded(true);
     setExpanded(true);
   }, [clearCollapseTimer]);
+  openExpandedRef.current = openExpanded;
 
   const handleMouseEnter = useCallback(() => {
     isHoveredRef.current = true;
@@ -531,37 +521,6 @@ export function NotchApp() {
       // Ignore
     }
   }, [appendShelfFiles]);
-
-  // Hold compact music pill width steady across brief gaps between tracks (zero contraction)
-  useEffect(() => {
-    if (rawShowMusicLive) {
-      if (musicHoldTimerRef.current !== null) {
-        window.clearTimeout(musicHoldTimerRef.current);
-        musicHoldTimerRef.current = null;
-      }
-      lastLiveMediaRef.current = media;
-      if (!musicLiveHold) {
-        setMusicLiveHold(true);
-      }
-      return;
-    }
-    if (!settings.notchShowMedia) {
-      if (musicHoldTimerRef.current !== null) {
-        window.clearTimeout(musicHoldTimerRef.current);
-        musicHoldTimerRef.current = null;
-      }
-      if (musicLiveHold) {
-        setMusicLiveHold(false);
-      }
-      return;
-    }
-    if (musicLiveHold && musicHoldTimerRef.current === null) {
-      musicHoldTimerRef.current = window.setTimeout(() => {
-        musicHoldTimerRef.current = null;
-        setMusicLiveHold(false);
-      }, 1600);
-    }
-  }, [rawShowMusicLive, media, musicLiveHold, settings.notchShowMedia]);
 
   // Keep renderedExpanded mounted immediately on open (including drag-drop opens)
   useEffect(() => {
@@ -622,15 +581,6 @@ export function NotchApp() {
     return () => clearInterval(id);
   }, []);
 
-  // Keep renderedToast / renderedLive mounted until the exit spring completes
-  useEffect(() => {
-    if (notifToast) {
-      renderedToastRef.current = notifToast;
-      setRenderedToast(notifToast);
-      wakeSpringRef.current?.();
-    }
-  }, [notifToast]);
-
   useEffect(() => {
     if (activeLiveActivity) {
       renderedLiveRef.current = activeLiveActivity;
@@ -640,20 +590,6 @@ export function NotchApp() {
       wakeSpringRef.current?.();
     }
   }, [activeLiveActivity]);
-
-  useEffect(() => {
-    const style = settings.notchNotificationStyle ?? "inline";
-    if (style === "inline") {
-      setNotifToast(null);
-    } else {
-      clearInlineNotifications();
-    }
-  }, [settings.notchNotificationStyle, clearInlineNotifications]);
-
-  // Reset broken icon flag when the rendered toast notification icon URL changes
-  useEffect(() => {
-    setToastIconBroken(false);
-  }, [renderedToast?.iconDataUrl]);
 
   // Keep canvas alive ~240ms while sliding out on fullscreen entry
   useEffect(() => {
@@ -679,56 +615,6 @@ export function NotchApp() {
     }
   }, []);
 
-  // Helper to apply incoming NotificationsStateDto and show transient toast on latestNew
-  const applyNotificationsState = useCallback((next: NotificationsStateDto) => {
-    if (!next) return;
-    setNotifications(next);
-    const latest = next.latestNew ?? null;
-    if (!notifHydratedRef.current) {
-      notifHydratedRef.current = true;
-      if (latest) {
-        lastSeenNotifIdRef.current = String(latest.id);
-      }
-      return;
-    }
-    if (
-      latest &&
-      String(latest.id) !== lastSeenNotifIdRef.current &&
-      settingsRef.current.notchHandleNotifications
-    ) {
-      lastSeenNotifIdRef.current = String(latest.id);
-      if (settingsRef.current.dndEnabled) {
-        return;
-      }
-      setNotifPulseSeq((n) => n + 1);
-      setNotifRinging(true);
-      if (notifPulseTimerRef.current !== null) {
-        window.clearTimeout(notifPulseTimerRef.current);
-      }
-      notifPulseTimerRef.current = window.setTimeout(() => {
-        notifPulseTimerRef.current = null;
-        setNotifRinging(false);
-      }, 650);
-      if (!expandedRef.current || !showNotificationsRef.current) {
-        smartHiddenRef.current = false;
-        setSmartHidden(false);
-        const style = settingsRef.current.notchNotificationStyle ?? "inline";
-        if (style === "toast") {
-          setNotifToast(latest);
-          if (notifToastTimerRef.current !== null) {
-            window.clearTimeout(notifToastTimerRef.current);
-          }
-          notifToastTimerRef.current = window.setTimeout(() => {
-            notifToastTimerRef.current = null;
-            setNotifToast(null);
-          }, 5000);
-        } else {
-          pushInlineNotification(latest);
-        }
-      }
-    }
-  }, [pushInlineNotification]);
-
   const refreshSystemStatus = useCallback(() => {
     invoke<SystemStatusDto>("get_system_status")
       .then((st) => {
@@ -736,42 +622,6 @@ export function NotchApp() {
       })
       .catch(() => {});
   }, []);
-
-  const applyLivePosition = useCallback((st: MediaState, nowMs: number) => {
-    if (mediaScrubbingRef.current) return;
-    const computed = computeLivePosition(st, nowMs);
-    const pending = pendingSeekRef.current;
-    if (pending) {
-      if (nowMs >= pending.untilMs || Math.abs(computed - pending.targetSec) <= 3.5) {
-        pendingSeekRef.current = null;
-        setLivePosition(computed);
-      }
-      return;
-    }
-    setLivePosition(computed);
-  }, []);
-
-  // Immediately re-sync livePosition whenever track, anchor, duration, playback state or rate updates
-  useEffect(() => {
-    applyLivePosition(mediaRef.current, Date.now());
-  }, [
-    applyLivePosition,
-    trackKey,
-    media.anchorPositionSec,
-    media.anchorUpdatedUnixMs,
-    media.durationSec,
-    media.isPlaying,
-    media.playbackRate,
-  ]);
-
-  // Smooth 200ms anchor-based extrapolation for live media timeline
-  useEffect(() => {
-    if (!media.hasSession || !media.isPlaying) return;
-    const id = window.setInterval(() => {
-      applyLivePosition(mediaRef.current, Date.now());
-    }, 200);
-    return () => clearInterval(id);
-  }, [applyLivePosition, media.hasSession, media.isPlaying]);
 
   // Initial hydration + event listeners
   useEffect(() => {
@@ -822,46 +672,6 @@ export function NotchApp() {
       if (isHoveredRef.current) {
         handleMouseLeave();
       }
-    });
-    const hydrateMediaState = (st: MediaState) => {
-      mediaEventSeqRef.current += 1;
-      if (!mediaHydratedRef.current) {
-        mediaHydratedRef.current = true;
-        prevTrackKeyRef.current = st.hasSession
-          ? `${(st.sourceAumid || st.sourceApp).trim().toLowerCase()}\u0000${st.title.trim()}\u0000${st.artist.trim()}`
-          : "";
-        prevSourceKeyRef.current = st.hasSession ? (st.sourceAumid || st.sourceApp).trim().toLowerCase() : "";
-        prevMediaWakeRef.current = {
-          sourceApp: st.sourceApp,
-          title: st.title,
-          artist: st.artist,
-          isPlaying: st.isPlaying,
-        };
-      }
-      const pending = pendingSeekRef.current;
-      const nowMs = Date.now();
-      if (pending && nowMs < pending.untilMs) {
-        const incomingPos = computeLivePosition(st, nowMs);
-        if (Math.abs(incomingPos - pending.targetSec) > 3.5 && !st.seekRejected) {
-          // Preserve optimistic seek anchor until player converges or timeout expires
-          mediaRef.current = {
-            ...st,
-            anchorPositionSec: pending.targetSec,
-            anchorUpdatedUnixMs: nowMs,
-            positionSec: pending.targetSec,
-          };
-          setMedia(st);
-          return;
-        }
-        pendingSeekRef.current = null;
-      }
-      mediaRef.current = st;
-      setMedia(st);
-      applyLivePosition(st, nowMs);
-    };
-
-    const unlistenMedia = listen<MediaState>("media:changed", (ev) => {
-      hydrateMediaState(ev.payload);
     });
     const unlistenMetrics = listen<SystemMetrics>("metrics:changed", (ev) => pushMetrics(ev.payload));
     const unlistenClip = listen<ClipboardEntryDto[]>("clipboard:changed", (ev) =>
@@ -949,11 +759,6 @@ export function NotchApp() {
         applyTimerState(ev.payload);
       }
     });
-    const unlistenNotifications = listen<NotificationsStateDto>("notifications:changed", (ev) => {
-      if (!cancelled && ev.payload) {
-        applyNotificationsState(ev.payload);
-      }
-    });
     const unlistenEdgeWake = listen("notch:edge-wake", () => {
       if (cancelled) return;
       if (smartHideTimerRef.current !== null) {
@@ -969,11 +774,6 @@ export function NotchApp() {
     const unlistenNotchReposition = listen("notch:reposition", () => {
       if (!cancelled) {
         pushNotchHitRectRef.current?.();
-      }
-    });
-    const unlistenMediaSessions = listen<MediaSessionInfoDto[]>("media:sessions", (ev) => {
-      if (!cancelled && Array.isArray(ev.payload)) {
-        setMediaSessions(ev.payload);
       }
     });
 
@@ -1034,18 +834,6 @@ export function NotchApp() {
     };
     void hydrateAfterListeners();
 
-    invoke<MediaState>("get_media_state")
-      .then((st) => {
-        if (cancelled) return;
-        hydrateMediaState(st);
-      })
-      .catch(() => {});
-    invoke<MediaSessionInfoDto[]>("get_media_sessions")
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) setMediaSessions(list);
-      })
-      .catch(() => {});
-
     invoke<SystemMetrics>("get_system_metrics").then(pushMetrics).catch(() => {});
     invoke<WeatherStateDto>("get_weather_state")
       .then((w) => {
@@ -1076,11 +864,6 @@ export function NotchApp() {
           }
           setTimer(t);
         }
-      })
-      .catch(() => {});
-    invoke<NotificationsStateDto>("get_notifications_state")
-      .then((ns) => {
-        if (!cancelled && ns) applyNotificationsState(ns);
       })
       .catch(() => {});
     invoke<ClipboardEntryDto[]>("get_clipboard_history")
@@ -1136,7 +919,6 @@ export function NotchApp() {
       unlistenTopOccupied,
       unlistenOutsideClick,
       unlistenCursorLeft,
-      unlistenMedia,
       unlistenMetrics,
       unlistenClip,
       unlistenOptics,
@@ -1148,10 +930,8 @@ export function NotchApp() {
       unlistenSysStatus,
       unlistenBt,
       unlistenTimer,
-      unlistenNotifications,
       unlistenEdgeWake,
       unlistenNotchReposition,
-      unlistenMediaSessions,
       unlistenDragDrop,
     ];
 
@@ -1167,43 +947,9 @@ export function NotchApp() {
         window.clearTimeout(smartHideTimerRef.current);
         smartHideTimerRef.current = null;
       }
-      if (seekHintTimerRef.current !== null) {
-        window.clearTimeout(seekHintTimerRef.current);
-        seekHintTimerRef.current = null;
-      }
-      if (notifToastTimerRef.current !== null) {
-        window.clearTimeout(notifToastTimerRef.current);
-        notifToastTimerRef.current = null;
-      }
-      if (notifPulseTimerRef.current !== null) {
-        window.clearTimeout(notifPulseTimerRef.current);
-        notifPulseTimerRef.current = null;
-      }
-      if (lastNavDirTimerRef.current !== null) {
-        window.clearTimeout(lastNavDirTimerRef.current);
-        lastNavDirTimerRef.current = null;
-      }
-      if (mediaPulseTimerRef.current !== null) {
-        window.clearTimeout(mediaPulseTimerRef.current);
-        mediaPulseTimerRef.current = null;
-      }
-      if (eqBurstTimerRef.current !== null) {
-        window.clearTimeout(eqBurstTimerRef.current);
-        eqBurstTimerRef.current = null;
-      }
-      if (thumbFadeTimerRef.current !== null) {
-        window.clearTimeout(thumbFadeTimerRef.current);
-        thumbFadeTimerRef.current = null;
-      }
-      if (musicHoldTimerRef.current !== null) {
-        window.clearTimeout(musicHoldTimerRef.current);
-        musicHoldTimerRef.current = null;
-      }
     };
   }, [
     addPathsToShelf,
-    applyLivePosition,
-    applyNotificationsState,
     applyTimerState,
     clearCollapseTimer,
     collapseImmediately,
@@ -1267,94 +1013,6 @@ export function NotchApp() {
     notifToast,
     activeLiveActivity,
   ]);
-
-  // Crossfade compact 22×22 thumbnail independently on validThumb change
-  useEffect(() => {
-    const prev = lastThumbRef.current;
-    if (prev === validThumb) return;
-    if (thumbFadeTimerRef.current !== null) {
-      window.clearTimeout(thumbFadeTimerRef.current);
-      thumbFadeTimerRef.current = null;
-    }
-    if (prev) {
-      setPrevThumb(prev);
-      thumbFadeTimerRef.current = window.setTimeout(() => {
-        thumbFadeTimerRef.current = null;
-        setPrevThumb(null);
-      }, 320);
-    } else {
-      setPrevThumb(null);
-    }
-    lastThumbRef.current = validThumb;
-  }, [validThumb]);
-
-  // Animate track/source changes (guarded against first hydration)
-  useEffect(() => {
-    if (!mediaHydratedRef.current) return;
-
-    if (trackKey !== prevTrackKeyRef.current) {
-      prevTrackKeyRef.current = trackKey;
-      if (trackKey) {
-        const dir: 1 | -1 = lastNavDirRef.current ?? 1;
-        lastNavDirRef.current = null;
-        if (lastNavDirTimerRef.current !== null) {
-          window.clearTimeout(lastNavDirTimerRef.current);
-          lastNavDirTimerRef.current = null;
-        }
-        setTrackSwapDir(dir);
-        setTrackSwapSeq((n) => n + 1);
-
-        setIsMediaPulsing(true);
-        if (mediaPulseTimerRef.current !== null) {
-          window.clearTimeout(mediaPulseTimerRef.current);
-        }
-        mediaPulseTimerRef.current = window.setTimeout(() => {
-          mediaPulseTimerRef.current = null;
-          setIsMediaPulsing(false);
-        }, 380);
-
-        setEqBurst(true);
-        if (eqBurstTimerRef.current !== null) {
-          window.clearTimeout(eqBurstTimerRef.current);
-        }
-        eqBurstTimerRef.current = window.setTimeout(() => {
-          eqBurstTimerRef.current = null;
-          setEqBurst(false);
-        }, 450);
-      }
-    }
-
-    if (sourceKey !== prevSourceKeyRef.current) {
-      prevSourceKeyRef.current = sourceKey;
-      if (sourceKey) {
-        setSourceSwapSeq((n) => n + 1);
-      }
-    }
-  }, [trackKey, sourceKey]);
-
-  // Briefly wake the Notch in Smart mode when a new song starts, source changes, or playback resumes
-  useEffect(() => {
-    const prev = prevMediaWakeRef.current;
-    const sourceChanged = Boolean(media.sourceApp) && media.sourceApp !== prev.sourceApp;
-    const trackChanged =
-      Boolean(media.title) &&
-      (sourceChanged || media.title !== prev.title || media.artist !== prev.artist);
-    const resumed = media.isPlaying && !prev.isPlaying;
-    prevMediaWakeRef.current = {
-      sourceApp: media.sourceApp,
-      title: media.title,
-      artist: media.artist,
-      isPlaying: media.isPlaying,
-    };
-    if (
-      mediaHydratedRef.current &&
-      settingsRef.current.notchDisplayMode === "smart" &&
-      smartHiddenRef.current &&
-      (trackChanged || sourceChanged || resumed)
-    ) {
-      setSmartHidden(false);
-    }
-  }, [media.sourceApp, media.title, media.artist, media.isPlaying]);
 
   // Inform Rust dynamic click-through hit rect whenever expanded, smart peek, banner, or compact pill changes
   const pushNotchHitRect = useCallback(() => {
@@ -2015,75 +1673,6 @@ export function NotchApp() {
     setTabIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
   }, [expanded, showNotifications, activeTab, settings.notchVisualStyle, lang, pinCurrentKind]);
 
-  const showTemporarySeekHint = (msg: string) => {
-    setSeekHint(msg);
-    if (seekHintTimerRef.current) {
-      window.clearTimeout(seekHintTimerRef.current);
-    }
-    seekHintTimerRef.current = window.setTimeout(() => {
-      setSeekHint(null);
-    }, 2800);
-  };
-
-  const handleMediaAction = (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "media_prev" || cmd === "media_next") {
-      pendingSeekRef.current = null;
-      lastNavDirRef.current = cmd === "media_prev" ? -1 : 1;
-      if (lastNavDirTimerRef.current !== null) {
-        window.clearTimeout(lastNavDirTimerRef.current);
-      }
-      lastNavDirTimerRef.current = window.setTimeout(() => {
-        lastNavDirTimerRef.current = null;
-        lastNavDirRef.current = null;
-      }, 1500);
-    }
-    const seqAtCall = mediaEventSeqRef.current;
-    invoke<MediaState>(cmd, args)
-      .then((st) => {
-        if (!st) return;
-        if (st.seekRejected) {
-          pendingSeekRef.current = null;
-          showTemporarySeekHint(
-            t("media.seekRejected", { source: st.sourceApp || t("media.thisPlayer") })
-          );
-        }
-        // Ignore stale IPC reply if a newer media:changed event already arrived
-        if (mediaEventSeqRef.current !== seqAtCall && !st.seekRejected) {
-          return;
-        }
-        const nowMs = Date.now();
-        const pending = pendingSeekRef.current;
-        if (pending && nowMs < pending.untilMs && !st.seekRejected) {
-          const respPos = computeLivePosition(st, nowMs);
-          if (Math.abs(respPos - pending.targetSec) > 3.5) {
-            return;
-          }
-          pendingSeekRef.current = null;
-        }
-        mediaRef.current = st;
-        setMedia(st);
-        applyLivePosition(st, nowMs);
-      })
-      .catch(() => {
-        if (cmd === "media_seek") {
-          pendingSeekRef.current = null;
-        }
-      });
-  };
-
-  const handleSeekMedia = (sec: number) => {
-    const nowMs = Date.now();
-    pendingSeekRef.current = { targetSec: sec, untilMs: nowMs + 950 };
-    mediaRef.current = {
-      ...mediaRef.current,
-      anchorPositionSec: sec,
-      anchorUpdatedUnixMs: nowMs,
-      positionSec: sec,
-    };
-    setLivePosition(sec);
-    handleMediaAction("media_seek", { positionSec: sec });
-  };
-
   const selectPomoMode = (nextMode: PomodoroMode) => {
     invoke<TimerStateDto>("timer_select_pomodoro", { mode: nextMode })
       .then(applyTimerState)
@@ -2112,48 +1701,6 @@ export function NotchApp() {
   const dismissTimerFinished = () => {
     invoke<TimerStateDto>("timer_dismiss_finished")
       .then(applyTimerState)
-      .catch(() => {});
-  };
-
-  const dismissNotification = (id: string | number) => {
-    dismissInlineNotificationById(id);
-    if (notifToast && String(notifToast.id) === String(id)) {
-      setNotifToast(null);
-      if (notifToastTimerRef.current !== null) {
-        window.clearTimeout(notifToastTimerRef.current);
-        notifToastTimerRef.current = null;
-      }
-      if (lastNavDirTimerRef.current !== null) {
-        window.clearTimeout(lastNavDirTimerRef.current);
-        lastNavDirTimerRef.current = null;
-      }
-      if (mediaPulseTimerRef.current !== null) {
-        window.clearTimeout(mediaPulseTimerRef.current);
-        mediaPulseTimerRef.current = null;
-      }
-      if (eqBurstTimerRef.current !== null) {
-        window.clearTimeout(eqBurstTimerRef.current);
-        eqBurstTimerRef.current = null;
-      }
-      if (thumbFadeTimerRef.current !== null) {
-        window.clearTimeout(thumbFadeTimerRef.current);
-        thumbFadeTimerRef.current = null;
-      }
-    }
-    invoke<NotificationsStateDto>("dismiss_notification", { id })
-      .then((ns) => {
-        if (ns) setNotifications(ns);
-      })
-      .catch(() => {});
-  };
-
-  const clearAllNotifications = () => {
-    setNotifToast(null);
-    clearInlineNotifications();
-    invoke<NotificationsStateDto>("clear_all_notifications")
-      .then((ns) => {
-        if (ns) setNotifications(ns);
-      })
       .catch(() => {});
   };
 
@@ -2222,19 +1769,6 @@ export function NotchApp() {
     onDismissTimerFinished: dismissTimerFinished,
     showBatteryChip,
     sysStatus,
-  });
-
-  const handleOpenToast = () => {
-    setNotifToast(null);
-    if (notifToastTimerRef.current !== null) {
-      window.clearTimeout(notifToastTimerRef.current);
-      notifToastTimerRef.current = null;
-    }
-    openExpanded({ notifications: true });
-  };
-
-  const unsupportedSeekHint = t("media.seekUnsupported", {
-    source: media.sourceApp || t("media.thisPlayer"),
   });
 
   return (
@@ -2386,7 +1920,7 @@ export function NotchApp() {
             notifRinging={notifRinging}
             onToggleNotifications={() => {
               setShowNotifications((prev) => !prev);
-              setNotifToast(null);
+              clearToastBanner();
             }}
             onOpenSpotlight={() => {
               collapseImmediately();
@@ -2486,18 +2020,7 @@ export function NotchApp() {
                     audioBands={audioBands}
                     showLyrics={settings.notchShowLyrics}
                     sessions={mediaSessions}
-                    onSelectSession={(aumid) => {
-                      pendingSeekRef.current = null;
-                      invoke<MediaState>("select_media_session", { aumid })
-                        .then((st) => {
-                          if (st) {
-                            mediaRef.current = st;
-                            setMedia(st);
-                            applyLivePosition(st, Date.now());
-                          }
-                        })
-                        .catch(() => {});
-                    }}
+                    onSelectSession={handleSelectSession}
                     onPlayPause={() => handleMediaAction("media_play_pause")}
                     onNext={() => handleMediaAction("media_next")}
                     onPrev={() => handleMediaAction("media_prev")}
