@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  INLINE_DROPLET_EXPAND_DELAY_MS,
   INLINE_DROPLET_MERGE_MS,
   NOTIF_PULSE_DURATION_MS,
+  TEST_NOTIF_SAMPLE_ICON_DATA_URL,
   computeInlineDropletMergeFrame,
   computeNotifPulseFrame,
   computeToastDropletFrame,
@@ -95,7 +97,7 @@ describe("notifDroplet", () => {
     expect(settled.opacity).toBe(1);
     expect(settled.smoothK).toBeCloseTo(12);
 
-    // Classic mode never boosts smoothK
+    // Classic mode never boosts smoothK and uses clean uniform scale
     const classicMid = computeToastDropletFrame({
       p: 0.4,
       velocity: 2,
@@ -108,6 +110,24 @@ describe("notifDroplet", () => {
     });
     expect(classicMid.smoothK).toBe(12);
     expect(classicMid.radius).toBe(16);
+    expect(classicMid.scaleX).toBeCloseTo(classicMid.scaleY);
+
+    // Droplet mode emerges deeper and more stretched than classic at the same progress
+    const dropletMid = computeToastDropletFrame({
+      p: 0.4,
+      velocity: 2,
+      style: "droplet",
+      notchRect: SAMPLE_NOTCH,
+      toastW: 336,
+      toastH: 58,
+      winW: 520,
+      baseSmoothK: 12,
+    });
+    expect(dropletMid.y).toBeLessThan(classicMid.y);
+    expect(dropletMid.smoothK).toBeGreaterThan(classicMid.smoothK);
+    expect(dropletMid.scaleX).not.toBeCloseTo(dropletMid.scaleY);
+    expect(TEST_NOTIF_SAMPLE_ICON_DATA_URL.startsWith("data:image/svg+xml")).toBe(true);
+    expect(INLINE_DROPLET_EXPAND_DELAY_MS).toBeGreaterThan(0);
   });
 
   it("computes inline satellite droplet merge trajectory", () => {

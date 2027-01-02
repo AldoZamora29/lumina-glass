@@ -1239,26 +1239,57 @@ pub async fn trigger_notif_screen_fx(
     .map_err(|e| format!("Screen FX task failed: {e}"))?
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TestNotificationOverrideDto {
+    pub notification_style: Option<String>,
+    pub animation_style: Option<String>,
+    pub sound_preset: Option<String>,
+    pub sound_volume: Option<f32>,
+    pub screen_effect: Option<String>,
+    pub screen_effect_intensity: Option<String>,
+    pub screen_effect_color: Option<String>,
+    pub accent_color: Option<String>,
+}
+
 #[tauri::command]
-pub async fn trigger_test_notification(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn trigger_test_notification(
+    override_config: Option<TestNotificationOverrideDto>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     let (notch_enabled, has_notch, effect, color_hex, intensity) = {
         let Some(state) = app.try_state::<AppState>() else {
             return Ok(());
         };
         let cur = state.settings.get();
+        let eff = override_config
+            .as_ref()
+            .and_then(|o| o.screen_effect.clone())
+            .unwrap_or(cur.notif_screen_effect);
+        let col = override_config
+            .as_ref()
+            .and_then(|o| o.accent_color.clone())
+            .unwrap_or(cur.accent_color);
+        let inten = override_config
+            .as_ref()
+            .and_then(|o| o.screen_effect_intensity.clone())
+            .unwrap_or(cur.notif_screen_effect_intensity);
         (
             cur.notch_enabled,
             app.get_webview_window("notch").is_some(),
-            cur.notif_screen_effect,
-            cur.accent_color,
-            cur.notif_screen_effect_intensity,
+            eff,
+            col,
+            inten,
         )
     };
     if notch_enabled && has_notch {
         let _ = app.emit_to(
             "notch",
             "notch:test-notification",
-            serde_json::json!({ "forcePreview": true }),
+            serde_json::json!({
+                "forcePreview": true,
+                "overrideConfig": override_config,
+            }),
         );
         return Ok(());
     }

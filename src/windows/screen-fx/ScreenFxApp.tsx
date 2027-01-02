@@ -28,36 +28,46 @@ export function ScreenFxApp() {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | null = null;
+    let raf1 = 0;
+    let raf2 = 0;
 
-    void listen<ScreenFxPlayPayload>("screen-fx:play", (event) => {
-      if (disposed || !event.payload) return;
-      if (clearTimerRef.current !== null) {
-        window.clearTimeout(clearTimerRef.current);
-      }
-      setActivePlay(event.payload);
-      clearTimerRef.current = window.setTimeout(() => {
-        clearTimerRef.current = null;
-        setActivePlay(null);
-      }, 1850);
-    }).then((fn) => {
-      if (disposed) {
-        fn();
-      } else {
-        unlisten = fn;
-      }
-    });
-
-    const raf1 = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        if (!disposed) {
-          void invoke("mark_overlay_ready", { windowId: "screen-fx" }).catch(() => {});
+    void (async () => {
+      try {
+        const fn = await listen<ScreenFxPlayPayload>("screen-fx:play", (event) => {
+          if (disposed || !event.payload) return;
+          if (clearTimerRef.current !== null) {
+            window.clearTimeout(clearTimerRef.current);
+          }
+          setActivePlay(event.payload);
+          clearTimerRef.current = window.setTimeout(() => {
+            clearTimerRef.current = null;
+            setActivePlay(null);
+          }, 1850);
+        });
+        if (disposed) {
+          fn();
+          return;
         }
+        unlisten = fn;
+      } catch {
+        // Still mark ready below so backend watchdog doesn't stall.
+      }
+
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = 0;
+        raf2 = window.requestAnimationFrame(() => {
+          raf2 = 0;
+          if (!disposed) {
+            void invoke("mark_overlay_ready", { windowId: "screen-fx" }).catch(() => {});
+          }
+        });
       });
-    });
+    })();
 
     return () => {
       disposed = true;
-      window.cancelAnimationFrame(raf1);
+      if (raf1 !== 0) window.cancelAnimationFrame(raf1);
+      if (raf2 !== 0) window.cancelAnimationFrame(raf2);
       if (clearTimerRef.current !== null) {
         window.clearTimeout(clearTimerRef.current);
         clearTimerRef.current = null;

@@ -208,12 +208,21 @@ export interface LiveActivityQueueState {
  */
 export function enqueueLiveActivity(
   state: LiveActivityQueueState,
-  incoming: LiveActivityItem
+  incoming: LiveActivityItem,
+  options?: { forcePreempt?: boolean }
 ): LiveActivityQueueState {
   const { active, queue } = state;
 
   if (!active) {
     return { active: incoming, queue };
+  }
+
+  if (options?.forcePreempt) {
+    if (active.kind === incoming.kind) {
+      return { active: incoming, queue: queue.filter((i) => i.kind !== incoming.kind) };
+    }
+    const filteredQueue = queue.filter((i) => i.kind !== incoming.kind);
+    return { active: incoming, queue: [active, ...filteredQueue].slice(0, 6) };
   }
 
   if (incoming.kind === "virtual-desktop" && active.kind === "virtual-desktop") {
@@ -429,7 +438,7 @@ export function useNotchLiveActivities({
         payload: notif,
       };
       if (options?.forcePreview) {
-        setState((prev) => enqueueLiveActivity(prev, item));
+        setState((prev) => enqueueLiveActivity(prev, item, { forcePreempt: true }));
       } else {
         push(item);
       }

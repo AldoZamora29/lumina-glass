@@ -165,7 +165,7 @@ fn emit_and_reveal(app: &AppHandle, win: &WebviewWindow, payload: ScreenFxPlayPa
     let _ = win.show();
     apply_click_through_ex_style(win);
     set_window_cloaked(win, false);
-    let _ = win.emit("screen-fx:play", &payload);
+    let _ = app.emit_to(SCREEN_FX_LABEL, "screen-fx:play", &payload);
     schedule_auto_hide(app.clone(), gen, effect);
 }
 

@@ -31,6 +31,10 @@ export interface PreviewMorphState {
   fromY: number;
   anchorX: number;
   anchorY: number;
+  closeStartW: number;
+  closeStartH: number;
+  closeStartCenterX: number;
+  closeStartBottomY: number;
   lastItemId: string | null;
   lastSeq: number;
 }
@@ -51,6 +55,9 @@ export interface PreviewMorphStepResult {
 const PREVIEW_TARGET_RADIUS = 18;
 const OPEN_START_W = 54;
 const OPEN_START_H = 32;
+const CLOSE_END_W = 28;
+const CLOSE_END_H = 14;
+const CLOSE_SINK_PX = 18;
 
 export function createInitialPreviewMorph(): PreviewMorphState {
   return {
@@ -77,6 +84,10 @@ export function createInitialPreviewMorph(): PreviewMorphState {
     fromY: 0,
     anchorX: 0,
     anchorY: 0,
+    closeStartW: OPEN_START_W,
+    closeStartH: OPEN_START_H,
+    closeStartCenterX: 0,
+    closeStartBottomY: 0,
     lastItemId: null,
     lastSeq: 0,
   };
@@ -146,14 +157,35 @@ export function beginPreviewClose(
     mp.lastItemId = null;
     return;
   }
+  const hasLiveRect = mp.w > 8 && mp.h > 8;
+  const startW = hasLiveRect ? mp.w : currentTargetGeom.w;
+  const startH = hasLiveRect ? mp.h : currentTargetGeom.h;
+  const startCenterX = hasLiveRect
+    ? mp.x + mp.w * 0.5
+    : currentTargetGeom.x + currentTargetGeom.w * 0.5;
+  const startBottomY = hasLiveRect
+    ? mp.y + mp.h
+    : currentTargetGeom.y + currentTargetGeom.h;
+
+  mp.closeStartW = Math.max(CLOSE_END_W, startW);
+  mp.closeStartH = Math.max(CLOSE_END_H, startH);
+  mp.closeStartCenterX = startCenterX;
+  mp.closeStartBottomY = startBottomY;
+
   if (mp.phase === "morphing") {
-    mp.pW = Math.max(0.05, Math.min(1, mp.w / Math.max(1, currentTargetGeom.w)));
-    mp.pY = Math.max(0.05, Math.min(1, mp.h / Math.max(1, currentTargetGeom.h)));
-    mp.vW = 0;
-    mp.vY = 0;
     mp.contentAlpha = Math.max(mp.enterAlpha, mp.exitAlpha * 0.5);
     mp.exitAlpha = 0;
   }
+  // Reset progress cleanly from the exact visual rect to avoid any mid-morph jump.
+  mp.pW = 1;
+  mp.pY = 1;
+  mp.vW = -0.35;
+  mp.vY = -0.2;
+  mp.vx = 0;
+  mp.vy = 0;
+  mp.vw = 0;
+  mp.vh = 0;
+  mp.vr = 0;
   mp.lastItemId = null;
   mp.phase = "closing";
 }
@@ -335,18 +367,22 @@ export function stepPreviewMorph(
       mp.contentAlpha = Math.min(1, mp.contentAlpha + safeDt * 10 * safeSpeed);
     }
   } else {
-    // closing melt: fade content quickly, pinch width inward before height sinks into Dock
-    mp.contentAlpha = Math.max(0, mp.contentAlpha - safeDt * 14 * safeSpeed);
-    const wFade = Math.exp(-29 * dampScale * h);
-    const yFade = Math.exp(-25 * dampScale * h);
+    // Liquid reabsorption close: fade smoothly with uniform scale while pinching into a droplet
+    // that sinks inside the Dock pill's top edge (zero pop at completion).
+    mp.contentAlpha *= Math.exp(-15 * safeSpeed * safeDt);
+    if (mp.contentAlpha < 0.015) {
+      mp.contentAlpha = 0;
+    }
+    const wFade = Math.exp(-25 * dampScale * h);
+    const yFade = Math.exp(-22.5 * dampScale * h);
     for (let s = 0; s < subSteps; s++) {
-      mp.vW = (mp.vW + (0.0 - mp.pW) * 460 * safeSpeed * h) * wFade;
+      mp.vW = (mp.vW + (0.0 - mp.pW) * 340 * safeSpeed * h) * wFade;
       mp.pW = Math.max(0, mp.pW + mp.vW * h);
-      mp.vY = (mp.vY + (0.0 - mp.pY) * 300 * safeSpeed * h) * yFade;
+      mp.vY = (mp.vY + (0.0 - mp.pY) * 270 * safeSpeed * h) * yFade;
       mp.pY = Math.max(0, mp.pY + mp.vY * h);
     }
 
-    if (mp.pW <= 0.02 && mp.pY <= 0.02) {
+    if (mp.pW <= 0.015 && mp.pY <= 0.015) {
       mp.pW = 0;
       mp.pY = 0;
       mp.vW = 0;
@@ -363,6 +399,57 @@ export function stepPreviewMorph(
         clearExiting: true,
       };
     }
+
+    const cw = Math.max(CLOSE_END_W, CLOSE_END_W + (mp.closeStartW - CLOSE_END_W) * mp.pW);
+    const ch = Math.max(CLOSE_END_H, CLOSE_END_H + (mp.closeStartH - CLOSE_END_H) * mp.pY);
+    const sinkBottomY = mp.anchorY + CLOSE_SINK_PX;
+    const centerX = mp.anchorX + (mp.closeStartCenterX - mp.anchorX) * Math.min(1, mp.pW);
+    const bottomY = sinkBottomY + (mp.closeStartBottomY - sinkBottomY) * Math.min(1, mp.pY);
+    const cx = centerX - cw * 0.5;
+    const cy = bottomY - ch;
+    const dropFactor = 1 - Math.min(1, Math.min(mp.pW, mp.pY));
+    const maxRadius = Math.min(cw, ch) * 0.5;
+    const cr = Math.max(
+      6,
+      Math.min(maxRadius, PREVIEW_TARGET_RADIUS + (maxRadius - PREVIEW_TARGET_RADIUS) * dropFactor)
+    );
+
+    mp.x = cx;
+    mp.y = cy;
+    mp.w = cw;
+    mp.h = ch;
+    mp.r = cr;
+    mp.vx = 0;
+    mp.vy = 0;
+    mp.vw = 0;
+    mp.vh = 0;
+    mp.vr = 0;
+
+    // Bell-shaped metaball neck boost: peaks while crossing the Dock edge, tapers smoothly to 0
+    // so removing the capsule leaves zero edge jitter on the Dock pill.
+    const yClamped = Math.max(0, Math.min(1, mp.pY));
+    const bell = yClamped > 0 && yClamped < 0.85 ? Math.sin((yClamped / 0.85) * Math.PI) : 0;
+    const smoothKBoost = 24.0 * bell;
+
+    const closeScale = 0.9 + 0.1 * mp.contentAlpha;
+    const cardDriftY = (1 - mp.contentAlpha) * 10;
+    const cardLeft = centerX - targetGeom.w * closeScale * 0.5;
+    const cardTop = bottomY - targetGeom.h * closeScale + cardDriftY;
+
+    void settledFloatingK;
+
+    return {
+      capsule: { x: cx, y: cy, w: cw, h: ch, radius: cr },
+      smoothKBoost,
+      activeTransform: `translate3d(${cardLeft.toFixed(1)}px, ${cardTop.toFixed(1)}px, 0) scale(${closeScale.toFixed(4)})`,
+      activeOpacity: mp.contentAlpha,
+      activePointerEvents: "none",
+      exitTransform: "translate3d(0px, 0px, 0)",
+      exitOpacity: 0,
+      settled: false,
+      closedComplete: false,
+      clearExiting,
+    };
   }
 
   const cw = Math.max(24, OPEN_START_W + (targetGeom.w - OPEN_START_W) * mp.pW);

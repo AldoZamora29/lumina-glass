@@ -84,22 +84,44 @@ describe("Dock preview spring morph engine", () => {
     beginPreviewMorphTransition(mp, RECT_B, 590, 586, "app-b", 2);
     expect(mp.phase).toBe("morphing");
 
-    // Now close completely
+    // Now close completely from mid-morph and verify smooth reabsorption into Dock pill
     for (let i = 0; i < 6; i++) {
       stepPreviewMorph(mp, RECT_B, RECT_A, 0.016, 1.0, 14);
     }
+    const prevW = mp.w;
+    const prevH = mp.h;
     beginPreviewClose(mp, RECT_B);
     expect(mp.phase).toBe("closing");
+    expect(mp.closeStartW).toBeCloseTo(prevW, 1);
+    expect(mp.closeStartH).toBeCloseTo(prevH, 1);
 
     let closed = false;
+    let sawUniformCloseScale = false;
+    let sawBoostPeak = false;
+    let sawSinkBelowAnchor = false;
+    let lastBoostBeforeClose = 0;
     for (let i = 0; i < 150; i++) {
       const res = stepPreviewMorph(mp, RECT_B, null, 0.016, 1.0, 14);
       if (res.closedComplete) {
         closed = true;
         break;
       }
+      if (/scale\(\d+\.\d+\)/.test(res.activeTransform)) {
+        sawUniformCloseScale = true;
+      }
+      if (res.smoothKBoost > 4) {
+        sawBoostPeak = true;
+      }
+      if (res.capsule && res.capsule.y + res.capsule.h > mp.anchorY) {
+        sawSinkBelowAnchor = true;
+      }
+      lastBoostBeforeClose = res.smoothKBoost;
     }
     expect(closed).toBe(true);
+    expect(sawUniformCloseScale).toBe(true);
+    expect(sawBoostPeak).toBe(true);
+    expect(sawSinkBelowAnchor).toBe(true);
+    expect(lastBoostBeforeClose).toBeLessThan(2);
     expect(mp.phase).toBe("closed");
   });
 });

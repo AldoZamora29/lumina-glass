@@ -1,6 +1,7 @@
 pub mod ai_agents;
 pub mod ai_agents_antigravity;
 pub mod audio;
+pub mod audio_reactive;
 pub mod brightness;
 pub mod bt_audio;
 pub mod bt_live;

@@ -21,7 +21,7 @@ export interface DockPreviewPopoverProps {
   winWidth: number;
   onCancelClose: () => void;
   onScheduleClose: () => void;
-  onHideImmediately: () => void;
+  onRequestClose: () => void;
   onCloseWindow: (pv: PreviewPopoverState, hwnd: number) => void;
   onShowToast: (err: unknown) => void;
   t: AppsTranslator;
@@ -37,7 +37,7 @@ export function DockPreviewPopover({
   winWidth,
   onCancelClose,
   onScheduleClose,
-  onHideImmediately,
+  onRequestClose,
   onCloseWindow,
   onShowToast,
   t,
@@ -85,7 +85,7 @@ export function DockPreviewPopover({
                 interactive
                   ? (e) => {
                       e.stopPropagation();
-                      onHideImmediately();
+                      onRequestClose();
                       void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(onShowToast);
                     }
                   : undefined
@@ -95,7 +95,7 @@ export function DockPreviewPopover({
                   ? (e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        onHideImmediately();
+                        onRequestClose();
                         void invoke("focus_window_hwnd", { hwnd: prev.hwnd }).catch(onShowToast);
                       }
                     }

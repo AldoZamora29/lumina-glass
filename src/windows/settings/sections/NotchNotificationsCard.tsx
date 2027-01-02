@@ -83,7 +83,17 @@ export function NotchNotificationsCard({
     }, 950);
 
     if (settings.notchEnabled) {
-      void invoke("trigger_test_notification").catch(() => {});
+      const overrideConfig = {
+        notificationStyle: settings.notchNotificationStyle === "toast" ? "toast" : "inline",
+        animationStyle: animStyle,
+        soundPreset,
+        soundVolume,
+        screenEffect,
+        screenEffectIntensity: screenIntensity,
+        screenEffectColor: screenColor,
+        accentColor: settings.accentColor,
+      };
+      void invoke("trigger_test_notification", { overrideConfig }).catch(() => {});
       return;
     }
 

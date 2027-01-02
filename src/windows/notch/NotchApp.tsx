@@ -63,8 +63,10 @@ import { NotchToastBanner } from "./NotchToastBanner";
 import { NotchLiveActivityBanner } from "./NotchLiveActivityBanner";
 import { computeInlineLiveCapsule } from "./btVisuals";
 import {
+  INLINE_DROPLET_EXPAND_DELAY_MS,
   INLINE_DROPLET_MERGE_MS,
   NOTIF_PULSE_DURATION_MS,
+  TEST_NOTIF_SAMPLE_ICON_DATA_URL,
   computeInlineDropletMergeFrame,
   computeNotifPulseFrame,
   resolveNotificationColorRgb01,
@@ -214,6 +216,16 @@ export function NotchApp() {
     startedAt: number;
   }>({ active: false, startedAt: 0 });
   const inlineBeadElRef = useRef<HTMLDivElement | null>(null);
+  const notifPreviewOverrideRef = useRef<{
+    notificationStyle?: "inline" | "toast";
+    animationStyle?: "droplet" | "classic";
+    soundPreset?: AppSettings["notifSoundPreset"];
+    soundVolume?: number;
+    screenEffect?: AppSettings["notifScreenEffect"];
+    screenEffectIntensity?: AppSettings["notifScreenEffectIntensity"];
+    screenEffectColor?: AppSettings["notifScreenEffectColor"];
+    accentColor?: string;
+  } | null>(null);
 
   const handleLiveSound = useCallback((kind: LiveActivitySoundKind) => {
     const s = settingsRef.current;
@@ -228,10 +240,19 @@ export function NotchApp() {
     (item: { iconDataUrl?: string | null }, meta: { forcePreview: boolean }) => {
       const s = settingsRef.current;
       const forcePreview = meta.forcePreview;
+      const ov = forcePreview ? notifPreviewOverrideRef.current : null;
+      const soundPreset = ov?.soundPreset ?? s.notifSoundPreset ?? "liquid-drop";
+      const soundVolume = ov?.soundVolume ?? s.notifSoundVolume ?? 0.65;
+      const screenEffect = ov?.screenEffect ?? s.notifScreenEffect;
+      const screenIntensity = ov?.screenEffectIntensity ?? s.notifScreenEffectIntensity ?? "medium";
+      const screenColor = ov?.screenEffectColor ?? s.notifScreenEffectColor ?? "app";
+      const accentHex = ov?.accentColor ?? s.accentColor;
+      const style = ov?.notificationStyle ?? s.notchNotificationStyle ?? "inline";
+      const anim = ov?.animationStyle ?? s.notifAnimationStyle ?? "droplet";
 
       // 1. Glass Foley Web Audio
-      playNotifSound(s.notifSoundPreset ?? "liquid-drop", {
-        volume: s.notifSoundVolume ?? 0.65,
+      playNotifSound(soundPreset, {
+        volume: soundVolume,
         dndEnabled: s.dndEnabled,
         forcePreview,
       });
@@ -245,8 +266,6 @@ export function NotchApp() {
           g: rgb01[1],
           b: rgb01[2],
         };
-        const style = s.notchNotificationStyle ?? "inline";
-        const anim = s.notifAnimationStyle ?? "droplet";
         if (style === "inline" && anim === "droplet" && !expandedRef.current) {
           inlineBeadStateRef.current = {
             active: true,
@@ -256,29 +275,31 @@ export function NotchApp() {
             iconDataUrl: item.iconDataUrl ?? null,
             colorHex: hex,
           });
+        } else {
+          inlineBeadStateRef.current = { active: false, startedAt: 0 };
         }
         wakeSpringRef.current?.();
 
-        if (s.notifScreenEffect && s.notifScreenEffect !== "off") {
+        if (screenEffect && screenEffect !== "off") {
           void invoke("trigger_notif_screen_fx", {
-            effect: s.notifScreenEffect,
+            effect: screenEffect,
             colorHex: hex,
-            intensity: s.notifScreenEffectIntensity ?? "medium",
+            intensity: screenIntensity,
             forcePreview,
           }).catch(() => {});
         }
       };
 
       const initial = resolveNotificationColorRgb01({
-        mode: s.notifScreenEffectColor ?? "app",
-        accentHex: s.accentColor,
+        mode: screenColor,
+        accentHex,
         extractedRgb: null,
       });
-      if ((s.notifScreenEffectColor ?? "app") === "app" && item.iconDataUrl) {
+      if (screenColor === "app" && item.iconDataUrl) {
         void extractDominantColor(item.iconDataUrl).then((rgb) => {
           const resolved = resolveNotificationColorRgb01({
-            mode: settingsRef.current.notifScreenEffectColor ?? "app",
-            accentHex: settingsRef.current.accentColor,
+            mode: screenColor,
+            accentHex,
             extractedRgb: rgb,
           });
           triggerVisuals(resolved.hex, resolved.rgb01);
@@ -506,6 +527,7 @@ export function NotchApp() {
   const opticsRef = useRef<GlassOptics>(optics);
   const musicReactiveRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const musicBandsRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const musicBandsTargetRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const adaptiveTintRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const adaptiveTintTargetRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
   const editingInputRef = useRef(false);
@@ -776,6 +798,7 @@ export function NotchApp() {
     if (!settings.musicReactiveGlass) {
       musicTargetRef.current.level = 0;
       musicTargetRef.current.beat = 0;
+      musicBandsTargetRef.current = [0, 0, 0, 0];
       musicBandsRef.current = [0, 0, 0, 0];
       audioBandsRef.current = ZERO_BANDS_8;
       setAudioBands(ZERO_BANDS_8);
@@ -884,6 +907,8 @@ export function NotchApp() {
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
       if (cancelled) return;
       settingsEventReceived = true;
+      settingsRef.current = ev.payload;
+      notifPreviewOverrideRef.current = null;
       setSettings(ev.payload);
       applyAccentColor(ev.payload.accentColor);
       if (ev.payload.glassOptics) {
@@ -925,10 +950,40 @@ export function NotchApp() {
       setOptics(ev.payload);
       requestRenderRef.current?.();
     });
-    const unlistenTestNotif = listen("notch:test-notification", () => {
+    const unlistenTestNotif = listen<{
+      forcePreview?: boolean;
+      overrideConfig?: {
+        notificationStyle?: "inline" | "toast";
+        animationStyle?: "droplet" | "classic";
+        soundPreset?: AppSettings["notifSoundPreset"];
+        soundVolume?: number;
+        screenEffect?: AppSettings["notifScreenEffect"];
+        screenEffectIntensity?: AppSettings["notifScreenEffectIntensity"];
+        screenEffectColor?: AppSettings["notifScreenEffectColor"];
+        accentColor?: string;
+      } | null;
+    } | null>("notch:test-notification", (ev) => {
       if (cancelled) return;
       if (expandedRef.current) {
         collapseImmediately();
+      }
+      const ov = ev.payload?.overrideConfig ?? null;
+      notifPreviewOverrideRef.current = ov;
+      const targetStyle =
+        ov?.notificationStyle ?? settingsRef.current.notchNotificationStyle ?? "inline";
+      if (targetStyle === "toast") {
+        clearInlineNotifications();
+        renderedLiveRef.current = null;
+        setRenderedLive(null);
+        liveMorphRef.current = { p: 0, v: 0 };
+        inlineBeadStateRef.current = { active: false, startedAt: 0 };
+        toastMorphRef.current = { p: 0, v: 0 };
+      } else {
+        clearToastBanner();
+        renderedToastRef.current = null;
+        setRenderedToast(null);
+        toastMorphRef.current = { p: 0, v: 0 };
+        liveMorphRef.current = { p: 0, v: 0 };
       }
       const tr = createTranslator(NOTCH_I18N, langRef.current);
       const id = `test-${Date.now()}`;
@@ -940,10 +995,11 @@ export function NotchApp() {
           body: tr("notifTest.body"),
           timestampMs: Date.now(),
           aumid: "",
-          iconDataUrl: null,
+          iconDataUrl: TEST_NOTIF_SAMPLE_ICON_DATA_URL,
         },
-        { forcePreview: true }
+        { forcePreview: true, styleOverride: targetStyle }
       );
+      wakeSpringRef.current?.();
     });
     const unlistenAudioReactive = listen<AudioReactivePayload>("audio:reactive", (ev) => {
       if (cancelled || !ev.payload) return;
@@ -974,7 +1030,7 @@ export function NotchApp() {
       const prevNonZero = audioBandsRef.current.some((b) => b > 0.02);
       musicTargetRef.current.level = level;
       musicTargetRef.current.beat = beat;
-      musicBandsRef.current = [bass, mid, treble, beat];
+      musicBandsTargetRef.current = [bass, mid, treble, beat];
       audioBandsRef.current = nextBands;
 
       const nowMs = performance.now();
@@ -1579,20 +1635,34 @@ export function NotchApp() {
         em.contentAlpha = 1;
       }
 
-      const liveTarget = showInlineLiveTarget ? 1 : 0;
+      const animStyle =
+        notifPreviewOverrideRef.current?.animationStyle ??
+        settingsRef.current.notifAnimationStyle ??
+        "droplet";
+      const beadWaitActive =
+        showInlineLiveTarget &&
+        animStyle === "droplet" &&
+        inlineBeadStateRef.current.active &&
+        nowMs - inlineBeadStateRef.current.startedAt < INLINE_DROPLET_EXPAND_DELAY_MS;
+      const liveTarget = showInlineLiveTarget && !beadWaitActive ? 1 : 0;
       const lm = liveMorphRef.current;
-      const lStiff = 360 * speed;
-      const lDamp = 26 * dampScale;
-      const lFade = Math.exp(-lDamp * dt);
-      lm.v = (lm.v + (liveTarget - lm.p) * lStiff * dt) * lFade;
-      lm.p = Math.max(0, Math.min(1.06, lm.p + lm.v * dt));
+      const lStiff = (animStyle === "droplet" ? 390 : 340) * speed;
+      const lDamp = (animStyle === "droplet" ? 19.5 : 34) * dampScale;
+      const lFade = Math.exp(-lDamp * hStep);
+      for (let s = 0; s < subSteps; s++) {
+        lm.v = (lm.v + (liveTarget - lm.p) * lStiff * hStep) * lFade;
+        lm.p = Math.max(0, Math.min(1.08, lm.p + lm.v * hStep));
+      }
       const liveSettled =
-        Math.abs(liveTarget - lm.p) < 0.008 && Math.abs(lm.v) < 0.04;
+        !beadWaitActive &&
+        Math.abs(liveTarget - lm.p) < 0.008 &&
+        Math.abs(lm.v) < 0.04;
       if (liveSettled) {
         lm.p = liveTarget;
         lm.v = 0;
       }
       if (
+        !showInlineLiveTarget &&
         liveTarget === 0 &&
         lm.p <= 0.015 &&
         liveSettled &&
@@ -1602,6 +1672,7 @@ export function NotchApp() {
         lm.v = 0;
         renderedLiveRef.current = null;
         setRenderedLive(null);
+        notifPreviewOverrideRef.current = null;
       }
 
       const toastTarget =
@@ -1614,11 +1685,13 @@ export function NotchApp() {
           ? 1
           : 0;
       const tm = toastMorphRef.current;
-      const tStiff = 380 * speed;
-      const tDamp = 28 * dampScale;
-      const tFade = Math.exp(-tDamp * dt);
-      tm.v = (tm.v + (toastTarget - tm.p) * tStiff * dt) * tFade;
-      tm.p = Math.max(0, tm.p + tm.v * dt);
+      const tStiff = (animStyle === "droplet" ? 300 : 360) * speed;
+      const tDamp = (animStyle === "droplet" ? 18.5 : 36) * dampScale;
+      const tFade = Math.exp(-tDamp * hStep);
+      for (let s = 0; s < subSteps; s++) {
+        tm.v = (tm.v + (toastTarget - tm.p) * tStiff * hStep) * tFade;
+        tm.p = Math.max(0, tm.p + tm.v * hStep);
+      }
 
       const toastSettled =
         Math.abs(toastTarget - tm.p) < 0.008 && Math.abs(tm.v) < 0.04;
@@ -1636,6 +1709,7 @@ export function NotchApp() {
         tm.v = 0;
         renderedToastRef.current = null;
         setRenderedToast(null);
+        notifPreviewOverrideRef.current = null;
       }
 
       // Music-reactive glass modulation (sleeps at 0% CPU when quiet or disabled)
@@ -1664,9 +1738,23 @@ export function NotchApp() {
         m[0] = 0;
         m[1] = 0;
       }
+      const mBands = musicBandsRef.current;
+      const bt = musicBandsTargetRef.current;
+      let bandsSettled = true;
+      for (let i = 0; i < 4; i++) {
+        const tgt = musicActive ? bt[i] : 0;
+        const rate = tgt > mBands[i] ? 22 : 8;
+        mBands[i] += (tgt - mBands[i]) * Math.min(1, dt * rate);
+        if (Math.abs(tgt - mBands[i]) <= 0.003) {
+          mBands[i] = tgt;
+        } else {
+          bandsSettled = false;
+        }
+      }
       const musicSettled =
         Math.abs(targetMusicStrength - m[3]) <= 0.002 &&
-        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003));
+        (m[3] <= 0.002 || (m[0] <= 0.003 && m[1] <= 0.003)) &&
+        bandsSettled;
 
       const atCur = adaptiveTintRef.current;
       const atTgt = adaptiveTintTargetRef.current;
@@ -1834,7 +1922,6 @@ export function NotchApp() {
       const toastH = toastHeightRef.current || 58;
       const baseSmoothK = baseOpticsRef.current.smoothK;
       let dynSmoothK = baseSmoothK;
-      const animStyle = settingsRef.current.notifAnimationStyle ?? "droplet";
 
       const showingBanner =
         renderedLiveRef.current === null && renderedToastRef.current !== null;

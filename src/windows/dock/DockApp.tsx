@@ -369,6 +369,15 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     wakeDockLoopRef.current();
   }, [clearPreviewTimers]);
 
+  const closePreviewAnimated = useCallback(() => {
+    clearPreviewTimers();
+    previewHoveredItemIdRef.current = null;
+    previewPopoverRef.current = null;
+    setHoveredPreviewHwnd(null);
+    setPreviewPopover(null);
+    wakeDockLoopRef.current();
+  }, [clearPreviewTimers]);
+
   const schedulePreviewClose = useCallback(() => {
     if (previewOpenTimerRef.current !== null) {
       window.clearTimeout(previewOpenTimerRef.current);
@@ -813,6 +822,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       }
     );
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
+      settingsRef.current = ev.payload;
       setSettings(ev.payload);
       applyAccentColor(ev.payload.accentColor);
       if (ev.payload.glassOptics) {
@@ -1139,7 +1149,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         .then((previews) => {
           if (previewPopoverRef.current?.item.id !== previewAppId) return;
           if (!Array.isArray(previews) || previews.length === 0) {
-            hidePreviewImmediately();
+            closePreviewAnimated();
             return;
           }
           setPreviewPopover((cur) =>
@@ -1149,7 +1159,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         .catch(() => {});
     }, 500);
     return () => window.clearInterval(id);
-  }, [previewAppId, hidePreviewImmediately]);
+  }, [previewAppId, hidePreviewImmediately, closePreviewAnimated]);
 
   useEffect(() => {
     const clearDrag = () => {
@@ -1179,7 +1189,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         setTrayCtxMenu(null);
         setStackCtxMenu(null);
         setActiveStack(null);
-        hidePreviewImmediately();
+        closePreviewAnimated();
         if (activePanelRef.current) {
           closePanel();
         }
@@ -1206,7 +1216,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [closePanel, hidePreviewImmediately]);
+  }, [closePanel, closePreviewAnimated]);
 
   const pinnedItems = useMemo(() => items.filter((i) => i.pinned), [items]);
   const runningUnpinned = useMemo(() => items.filter((i) => !i.pinned), [items]);
@@ -2756,7 +2766,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     setContextMenu(null);
     setActiveStack(null);
     setStackCtxMenu(null);
-    hidePreviewImmediately();
+    closePreviewAnimated();
     if (activePanelRef.current) {
       closePanel();
     }
@@ -2770,7 +2780,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
 
   const handleMiddleClose = (item: DockItemDto) => {
     setContextMenu(null);
-    hidePreviewImmediately();
+    closePreviewAnimated();
     if (!item.running || item.hwnds.length === 0) return;
     invoke<DockItemDto[]>("dock_close_item", { id: item.id })
       .then(setItems)
@@ -3159,7 +3169,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           winWidth={winSize.w}
           onCancelClose={cancelPreviewClose}
           onScheduleClose={schedulePreviewClose}
-          onHideImmediately={hidePreviewImmediately}
+          onRequestClose={closePreviewAnimated}
           onCloseWindow={(pv, hwnd) => {
             const targetAppId = pv.item.id;
             void invoke("close_window_hwnd", { hwnd })
@@ -3170,7 +3180,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
               )
               .then((nextPreviews) => {
                 if (!Array.isArray(nextPreviews) || nextPreviews.length === 0) {
-                  hidePreviewImmediately();
+                  closePreviewAnimated();
                 } else {
                   setPreviewPopover((cur) => {
                     if (!cur || cur.item.id !== targetAppId) return cur;
@@ -3452,7 +3462,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
                     if (entry.kind === "app") {
                       schedulePreviewOpen(entry.item, iconRefs.current[idx]);
                     } else {
-                      hidePreviewImmediately();
+                      closePreviewAnimated();
                     }
                   }}
                   onMouseLeave={() => {

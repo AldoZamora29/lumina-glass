@@ -134,7 +134,11 @@ export function useNotchNotifications({
   );
 
   const presentNotification = useCallback(
-    (item: NotificationItemDto, forcePreview: boolean) => {
+    (
+      item: NotificationItemDto,
+      forcePreview: boolean,
+      styleOverride?: "inline" | "toast"
+    ) => {
       setNotifPulseSeq((n) => n + 1);
       setNotifRinging(true);
       if (notifPulseTimerRef.current !== null) {
@@ -149,7 +153,7 @@ export function useNotchNotifications({
 
       if (forcePreview || !expandedRef.current || !showNotificationsRef.current) {
         onWakeSmartRef.current();
-        const style = settingsRef.current.notchNotificationStyle ?? "inline";
+        const style = styleOverride ?? settingsRef.current.notchNotificationStyle ?? "inline";
         if (style === "toast") {
           toastPausedRef.current = false;
           setToastHoveredState(false);
@@ -171,8 +175,11 @@ export function useNotchNotifications({
   );
 
   const triggerSimulatedNotification = useCallback(
-    (item: NotificationItemDto, options?: { forcePreview?: boolean }) => {
-      presentNotification(item, options?.forcePreview ?? true);
+    (
+      item: NotificationItemDto,
+      options?: { forcePreview?: boolean; styleOverride?: "inline" | "toast" }
+    ) => {
+      presentNotification(item, options?.forcePreview ?? true, options?.styleOverride);
     },
     [presentNotification]
   );

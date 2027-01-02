@@ -348,4 +348,25 @@ describe("Notch Live Activities queue & helpers", () => {
     expect(turnedOff.wasAgentActive).toBe(true);
     expect(turnedOff.nextQueue.active?.kind).toBe("virtual-desktop");
   });
+
+  it("forcePreempt places preview notifications ahead of higher-priority active banners", () => {
+    const notif: LiveActivityItem = {
+      key: "notif-preview-1",
+      kind: "notification",
+      createdAt: 100,
+      durationMs: 5000,
+      payload: {
+        id: "test-1",
+        appName: "Lumina Glass",
+        aumid: "",
+        title: "Test",
+        body: "Preview",
+        timestampMs: 100,
+      },
+    };
+    const withAgent = enqueueLiveActivity({ active: null, queue: [] }, makeAgent("working"));
+    const preempted = enqueueLiveActivity(withAgent, notif, { forcePreempt: true });
+    expect(preempted.active?.key).toBe("notif-preview-1");
+    expect(preempted.queue[0]?.kind).toBe("ai-agent");
+  });
 });

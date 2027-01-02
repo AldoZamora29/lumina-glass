@@ -350,7 +350,7 @@ pub fn run() {
             let reactive_settings = Arc::clone(&settings);
             spawn_audio_reactive_worker(
                 Arc::clone(&music_reactive_enabled),
-                audio.endpoint_dirty_flag(),
+                audio.endpoint_generation(),
                 move |sample| {
                     if is_app_shutting_down() {
                         return;
@@ -612,7 +612,10 @@ pub fn run() {
                                 AudioReactiveSample::ZERO,
                             );
                         } else {
-                            fs_reactive.store(cur.music_reactive_glass, Ordering::Release);
+                            fs_reactive.store(
+                                cur.music_reactive_glass && cur.performance_mode == "full",
+                                Ordering::Release,
+                            );
                         }
                     }
                     if cur.dock_duplicate_secondary {
@@ -725,8 +728,10 @@ pub fn run() {
                             let is_fs = ap_interaction.is_fullscreen();
 
                             // Auto Game Mode: pause audio-reactive glass during fullscreen.
+                            let mode_allows_reactive =
+                                cur.music_reactive_glass && cur.performance_mode == "full";
                             if cur.auto_game_mode_enabled {
-                                let desired_reactive = cur.music_reactive_glass && !is_fs;
+                                let desired_reactive = mode_allows_reactive && !is_fs;
                                 let prev_reactive =
                                     ap_reactive.swap(desired_reactive, Ordering::AcqRel);
                                 if prev_reactive && !desired_reactive {
@@ -737,7 +742,15 @@ pub fn run() {
                                     );
                                 }
                             } else {
-                                ap_reactive.store(cur.music_reactive_glass, Ordering::Release);
+                                let prev_reactive =
+                                    ap_reactive.swap(mode_allows_reactive, Ordering::AcqRel);
+                                if prev_reactive && !mode_allows_reactive {
+                                    emit_audio_reactive_to_overlays(
+                                        &ap_app,
+                                        &cur,
+                                        AudioReactiveSample::ZERO,
+                                    );
+                                }
                             }
 
                             // Auto Battery Optics: switch to minimal preset during energy saver.

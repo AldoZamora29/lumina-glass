@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.10.1](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.10.1%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.1-x64-setup.exe)
+[![Descargar v2.10.2](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.10.2%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.2-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,24 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.10.1)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.10.1-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.1-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.10.2)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.10.2-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.10.2-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.10.2
+
+- **Liquid Glass reactivo a la música (`audio_reactive.rs`, `audio.rs`, `lib.rs`, `NotchApp.tsx`, `DockApp.tsx`):**
+  - Se extrajo el subsistema reactivo a `src-tauri/src/system/audio_reactive.rs` y se reemplazó la bandera compartida `endpoint_dirty: Arc<AtomicBool>` por un contador monotónico `endpoint_generation: Arc<AtomicU64>` para eliminar la condición de carrera con `core-audio-worker` que dejaba atascada la captura WASAPI tras cambiar de dispositivo de audio.
+  - Se añadió verificación periódica del dispositivo predeterminado (`≥2 s` en reposo) y fallback automático a `IAudioMeterInformation` cuando el loopback silencioso se bloquea (`≥6` ticks con pico real `≥0.008` en el medidor).
+  - Se reforzó el guard `performance_mode == "full"` en `overlay:fullscreen` y `lumina-auto-profiles`, se sincronizó `settingsRef.current` al recibir `settings:changed` en Notch y Dock, y se suavizó `musicBandsRef` con `bandsSettled` en `NotchApp.tsx`.
+- **Estilos y efectos de notificación en prueba en vivo (`capabilities/default.json`, `screen_fx.rs`, `ScreenFxApp.tsx`, `system_cmds.rs`, `NotchNotificationsCard.tsx`, `notifDroplet.ts`, `useNotchLiveActivities.ts`, `useNotchNotifications.ts`, `NotchApp.tsx`):**
+  - Se agregó `"screen-fx"` a `src-tauri/capabilities/default.json` (antes Tauri v2 bloqueaba `listen("screen-fx:play")` y `mark_overlay_ready`), se cambió a `app.emit_to("screen-fx", ...)` y se esperó el registro del listener antes de reportar lista la ventana para que `edge-glow`, `top-ripple` y `corner-halo` se muestren siempre desde el primer disparo.
+  - `trigger_test_notification` ahora recibe `overrideConfig` directamente desde Ajustes (cero carrera con el debounce de 60 ms), incluye un icono de muestra (`TEST_NOTIF_SAMPLE_ICON_DATA_URL`) para distinguir `"Color de la app"` frente a `"Color de acento"`, prioriza la notificación de prueba (`forcePreempt`) sobre otros banners activos y reinicia la animación de entrada (`p = 0 → 1`) con física claramente diferenciada entre `droplet` y `classic`.
+- **Cierre fluido de previsualizaciones en el Dock (`previewMorph.ts`, `DockApp.tsx`, `DockPreviewPopover.tsx`):**
+  - Se rediseñó la cinemática de cierre para que la cápsula se comprima en una gota redondeada y se reabsorba dentro del borde superior del Dock (`CLOSE_SINK_PX = 18`) con puente metaball `smoothKBoost` en campana que vuelve a `0`, desvanecimiento exponencial con escala uniforme (sin deformar las tarjetas) y transición sin saltos desde mitad de un *morph*.
+  - Se conectó `closePreviewAnimated()` al hacer clic en una tarjeta, cerrar la última ventana (`X`), pulsar `Escape`, pasar a un icono no-app y activar/cerrar desde el Dock (manteniendo `hidePreviewImmediately()` solo para cambios instantáneos de panel/pantalla completa).
 
 ---
 
