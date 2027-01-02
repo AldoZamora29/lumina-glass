@@ -23,3 +23,7 @@ Desktop.ini
 .DS_Store
 .vscode/
 .idea/
+
+# Local Agent Customizations
+.agents/
+AGENTS.md
