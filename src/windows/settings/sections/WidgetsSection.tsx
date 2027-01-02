@@ -4,15 +4,20 @@ import { useMemo } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
 import type { DesktopWidgetConfig } from "../../desktop-widget/DesktopWidgetApp";
-import { SectionHeader } from "../components";
+import { SectionHeader, SettingsGroup } from "../components";
 import { getWidgetCatalog } from "../types";
 
 export interface WidgetsSectionProps {
   lang: ResolvedLanguage;
   widgets: DesktopWidgetConfig[];
+  highlightedGroupId?: string | null;
 }
 
-export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
+export function WidgetsSection({
+  lang,
+  widgets,
+  highlightedGroupId,
+}: WidgetsSectionProps) {
   const t = useMemo(() => createTranslator(SETTINGS_I18N, lang), [lang]);
   const widgetCatalog = useMemo(() => getWidgetCatalog(lang), [lang]);
 
@@ -25,7 +30,7 @@ export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
           widgets.length > 0 ? (
             <button
               type="button"
-              className="shelf-seg-btn"
+              className="shelf-seg-btn glass-press"
               onClick={() => void invoke("toggle_all_widgets").catch(() => {})}
             >
               <Eye size={11.5} /> {t("widgets.toggleAll")}
@@ -34,21 +39,33 @@ export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
         }
       />
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("widgets.catalogCard")}</div>
+      <SettingsGroup
+        id="widgets-catalog"
+        title={t("widgets.catalogCard")}
+        index={0}
+        highlighted={highlightedGroupId === "widgets-catalog"}
+      >
         <div className="settings-grid-2">
           {widgetCatalog.map((item) => {
             const pinned = widgets.find((w) => w.kind === item.kind);
             return (
               <div key={item.kind} className="settings-widget-card">
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
                   <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                     <div
                       style={{
-                        width: 32,
-                        height: 32,
+                        width: 34,
+                        height: 34,
                         borderRadius: 10,
                         background: "rgba(255,255,255,0.08)",
+                        border: "1px solid rgba(255,255,255,0.09)",
                         display: "flex",
                         alignItems: "center",
                         justifyContent: "center",
@@ -59,7 +76,7 @@ export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
                     </div>
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontSize: 12.5, fontWeight: 650 }}>{item.label}</div>
-                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.55)" }}>
+                      <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)" }}>
                         {pinned
                           ? pinned.visible
                             ? t("widgets.pinnedVisible")
@@ -186,7 +203,7 @@ export function WidgetsSection({ lang, widgets }: WidgetsSectionProps) {
             );
           })}
         </div>
-      </div>
+      </SettingsGroup>
     </div>
   );
 }

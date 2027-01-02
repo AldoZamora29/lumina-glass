@@ -15,14 +15,42 @@ const ES = {
   "shell.quitConfirmYes": "Sí, salir",
   "shell.cancel": "Cancelar",
   "shell.quitBtn": "Salir de Lumina Glass",
+  "shell.searchPlaceholder": "Buscar ajustes…",
+  "shell.searchAria": "Buscar en ajustes",
+  "shell.searchEmpty": "Sin resultados",
+  "shell.searchJumpHint": "Ir",
+  "shell.quickLangTooltip": "Cambiar idioma ({lang})",
+  "shell.perfBadgeLabel": "Perfil",
 
   // Sidebar Navigation
-  "nav.optics": "Óptica Glass",
+  "nav.groupGeneral": "General",
+  "nav.groupSurfaces": "Superficies",
+  "nav.groupSystem": "Sistema",
+  "nav.overview": "Inicio",
+  "nav.optics": "Estilo y Óptica",
   "nav.dock": "Dock y Launchpad",
-  "nav.notch": "Notch",
+  "nav.notch": "Isla Dinámica",
   "nav.edge": "Panel Lateral",
   "nav.widgets": "Widgets ({count})",
-  "nav.system": "Sistema y Diagnóstico",
+  "nav.widgetsPlain": "Widgets",
+  "nav.system": "Sistema y Rendimiento",
+
+  // Overview Dashboard
+  "overview.title": "Centro de Control de Lumina",
+  "overview.subtitle": "Controla tus superficies Liquid Glass, accesos rápidos y perfil de rendimiento.",
+  "overview.quickToggles": "Controles rápidos",
+  "overview.activeSetup": "Estado actual",
+  "overview.presetStat": "Material",
+  "overview.perfStat": "Rendimiento",
+  "overview.widgetsStat": "Widgets",
+  "overview.monitorsStat": "Pantallas",
+  "overview.shortcutsCard": "Presets de cristal en 1 clic",
+  "overview.perfQuickCard": "Perfil de rendimiento",
+  "overview.openOptics": "Abrir Óptica",
+  "overview.openDock": "Abrir Dock",
+  "overview.openNotch": "Abrir Notch",
+  "overview.openSystem": "Abrir Sistema",
+  "overview.customPreset": "Personalizado",
 
   // Status Toasts
   "toast.saveError": "Error al guardar: {error}",
@@ -124,6 +152,9 @@ const ES = {
   "optics.tintCard": "Color base del cristal",
   "optics.accentCard": "Color de acento global",
   "optics.pickCustomColor": "Elegir color personalizado",
+  "optics.basicCard": "Material base",
+  "optics.advancedCard": "Ajustes avanzados del shader",
+  "optics.reactivityCard": "Reactividad y color adaptativo",
 
   // Section 2: Dock
   "dock.title": "Dock y Launchpad",
@@ -195,6 +226,9 @@ const ES = {
   "dock.stacksEmpty": "Aún no hay carpetas fijadas como Stacks.",
   "dock.toggleStackView": "Cambiar vista",
   "dock.removeStack": "Quitar Stack",
+  "dock.quickLookCard": "Estilo y presentación",
+  "dock.interactionCard": "Interacción y bandeja",
+  "dock.monitorsCard": "Pantallas y replicación",
 
   // Section 3: Notch
   "notch.title": "Isla Dinámica (Notch)",
@@ -259,6 +293,10 @@ const ES = {
   "notch.tabWeather": "Clima",
   "notch.tabMetrics": "Sistema",
   "notch.tabShelf": "Shelf",
+  "notch.compactMediaCard": "Multimedia y Actividad en Vivo",
+  "notch.notificationsCard": "Notificaciones y Enfoque",
+  "notch.liveCard": "Actividades en vivo",
+  "notch.focusCard": "Concentración",
 
   // Section 4: Side HUD
   "edge.title": "Panel Lateral Derecho (Brillo y Volumen)",
@@ -402,6 +440,9 @@ const ES = {
   "system.resetAllPrompt": "¿Restablecer todo a valores de fábrica?",
   "system.resetAllYes": "Sí, restablecer",
   "system.resetAllBtn": "Restablecer todos los ajustes",
+  "system.performanceCard": "Rendimiento e Idioma",
+  "system.windowsCard": "Integración con Windows",
+  "system.toolsCard": "Herramientas y recuperación",
 } as const;
 
 const EN: Record<keyof typeof ES, string> = {
@@ -421,14 +462,42 @@ const EN: Record<keyof typeof ES, string> = {
   "shell.quitConfirmYes": "Yes, quit",
   "shell.cancel": "Cancel",
   "shell.quitBtn": "Quit Lumina Glass",
+  "shell.searchPlaceholder": "Search settings…",
+  "shell.searchAria": "Search settings",
+  "shell.searchEmpty": "No matches",
+  "shell.searchJumpHint": "Go",
+  "shell.quickLangTooltip": "Switch language ({lang})",
+  "shell.perfBadgeLabel": "Profile",
 
   // Sidebar Navigation
-  "nav.optics": "Glass Optics",
+  "nav.groupGeneral": "General",
+  "nav.groupSurfaces": "Surfaces",
+  "nav.groupSystem": "System",
+  "nav.overview": "Overview",
+  "nav.optics": "Style & Optics",
   "nav.dock": "Dock & Launchpad",
-  "nav.notch": "Notch",
+  "nav.notch": "Dynamic Island",
   "nav.edge": "Side Panel",
   "nav.widgets": "Widgets ({count})",
-  "nav.system": "System & Diagnostics",
+  "nav.widgetsPlain": "Widgets",
+  "nav.system": "System & Performance",
+
+  // Overview Dashboard
+  "overview.title": "Lumina Control Studio",
+  "overview.subtitle": "Manage your Liquid Glass surfaces, quick switches, and performance profile.",
+  "overview.quickToggles": "Quick switches",
+  "overview.activeSetup": "Current setup",
+  "overview.presetStat": "Material",
+  "overview.perfStat": "Performance",
+  "overview.widgetsStat": "Widgets",
+  "overview.monitorsStat": "Displays",
+  "overview.shortcutsCard": "1-click glass presets",
+  "overview.perfQuickCard": "Performance profile",
+  "overview.openOptics": "Open Optics",
+  "overview.openDock": "Open Dock",
+  "overview.openNotch": "Open Notch",
+  "overview.openSystem": "Open System",
+  "overview.customPreset": "Custom",
 
   // Status Toasts
   "toast.saveError": "Save error: {error}",
@@ -528,6 +597,9 @@ const EN: Record<keyof typeof ES, string> = {
   "optics.tintCard": "Base glass tint",
   "optics.accentCard": "Global accent color",
   "optics.pickCustomColor": "Choose custom color",
+  "optics.basicCard": "Base material",
+  "optics.advancedCard": "Advanced shader controls",
+  "optics.reactivityCard": "Reactivity & adaptive tint",
 
   // Section 2: Dock
   "dock.title": "Dock & Launchpad",
@@ -598,6 +670,9 @@ const EN: Record<keyof typeof ES, string> = {
   "dock.stacksEmpty": "No folders pinned as Stacks yet.",
   "dock.toggleStackView": "Switch view",
   "dock.removeStack": "Remove Stack",
+  "dock.quickLookCard": "Style & display",
+  "dock.interactionCard": "Interaction & tray",
+  "dock.monitorsCard": "Displays & mirroring",
 
   // Section 3: Notch
   "notch.title": "Dynamic Island (Notch)",
@@ -662,6 +737,10 @@ const EN: Record<keyof typeof ES, string> = {
   "notch.tabWeather": "Weather",
   "notch.tabMetrics": "System",
   "notch.tabShelf": "Shelf",
+  "notch.compactMediaCard": "Media & Live Activity",
+  "notch.notificationsCard": "Notifications & Focus",
+  "notch.liveCard": "Live Activities",
+  "notch.focusCard": "Focus",
 
   // Section 4: Side HUD
   "edge.title": "Right Side Panel (Brightness & Volume)",
@@ -803,6 +882,9 @@ const EN: Record<keyof typeof ES, string> = {
   "system.resetAllPrompt": "Reset everything to factory defaults?",
   "system.resetAllYes": "Yes, reset",
   "system.resetAllBtn": "Reset all settings",
+  "system.performanceCard": "Performance & Language",
+  "system.windowsCard": "Windows Integration",
+  "system.toolsCard": "Tools & Recovery",
 };
 
 export const SETTINGS_I18N = {

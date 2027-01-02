@@ -1,34 +1,188 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useSliderLiquidDeform } from "../../components/useSliderLiquidDeform";
 import "../../components/slider-liquid.css";
 
 export function SectionHeader({
   title,
   subtitle,
+  badge,
   action,
 }: {
   title: string;
   subtitle: string;
+  badge?: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <div
+      className="settings-section-header"
       style={{
         display: "flex",
         alignItems: "flex-start",
         justifyContent: "space-between",
-        gap: 12,
+        gap: 14,
+        marginBottom: 2,
       }}
     >
-      <div>
-        <h1 style={{ margin: 0, fontSize: 18, fontWeight: 700, letterSpacing: "-0.02em" }}>
-          {title}
-        </h1>
-        <p style={{ margin: "3px 0 0", fontSize: 12, color: "rgba(255,255,255,0.62)" }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 730, letterSpacing: "-0.025em" }}>
+            {title}
+          </h1>
+          {badge}
+        </div>
+        <p style={{ margin: "4px 0 0", fontSize: 12.2, color: "rgba(255,255,255,0.58)", lineHeight: 1.4 }}>
           {subtitle}
         </p>
       </div>
-      {action}
+      {action && <div style={{ flexShrink: 0 }}>{action}</div>}
+    </div>
+  );
+}
+
+export function SettingsGroup({
+  id,
+  title,
+  description,
+  action,
+  index = 0,
+  highlighted = false,
+  children,
+}: {
+  id?: string;
+  title?: string;
+  description?: string;
+  action?: ReactNode;
+  index?: number;
+  highlighted?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      data-settings-group={id}
+      className={`settings-group settings-cascade-item${highlighted ? " search-highlight" : ""}`}
+      style={{ ["--stagger-i" as string]: index } as CSSProperties}
+    >
+      {(title || action) && (
+        <div className="settings-group-header">
+          <div style={{ minWidth: 0 }}>
+            {title && <div className="settings-group-title">{title}</div>}
+            {description && <div className="settings-group-desc">{description}</div>}
+          </div>
+          {action && <div style={{ flexShrink: 0 }}>{action}</div>}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+export function SettingSegmented<T extends string>({
+  value,
+  options,
+  disabled = false,
+  fullWidth = false,
+  ariaLabel,
+  onChange,
+}: {
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  disabled?: boolean;
+  fullWidth?: boolean;
+  ariaLabel?: string;
+  onChange: (v: T) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [indicator, setIndicator] = useState({ left: 0, width: 0, ready: false });
+
+  useLayoutEffect(() => {
+    const idx = options.findIndex((o) => o.value === value);
+    const btn = idx >= 0 ? btnRefs.current[idx] : null;
+    if (!btn) return;
+    setIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+  }, [value, options]);
+
+  return (
+    <div
+      ref={containerRef}
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={`settings-segmented${fullWidth ? " is-full" : ""}`}
+      style={{
+        opacity: disabled ? 0.45 : 1,
+        pointerEvents: disabled ? "none" : "auto",
+      }}
+    >
+      <span
+        className="settings-segmented-indicator"
+        aria-hidden="true"
+        style={{
+          transform: `translate3d(${indicator.left}px, 0, 0)`,
+          width: indicator.width,
+          opacity: indicator.ready ? 1 : 0,
+        }}
+      />
+      {options.map((opt, idx) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            ref={(el) => {
+              btnRefs.current[idx] = el;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            disabled={disabled}
+            className={`settings-segmented-btn${active ? " active" : ""}`}
+            onClick={() => {
+              if (!disabled && opt.value !== value) onChange(opt.value);
+            }}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function SettingRow({
+  icon,
+  label,
+  desc,
+  disabled = false,
+  children,
+}: {
+  icon?: ReactNode;
+  label: string;
+  desc?: string;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      className="settings-control-row"
+      style={{
+        opacity: disabled ? 0.45 : 1,
+        pointerEvents: disabled ? "none" : "auto",
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: 1 }}>
+        {icon && <span style={{ display: "inline-flex", flexShrink: 0 }}>{icon}</span>}
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 12.4, fontWeight: 560, color: "rgba(255,255,255,0.92)" }}>
+            {label}
+          </div>
+          {desc && (
+            <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.5)", marginTop: 1 }}>
+              {desc}
+            </div>
+          )}
+        </div>
+      </div>
+      <div style={{ flexShrink: 0 }}>{children}</div>
     </div>
   );
 }
@@ -215,12 +369,14 @@ export function SettingToggle({
   desc,
   checked,
   disabled = false,
+  compact = false,
   onChange,
 }: {
   label: string;
   desc?: string;
   checked: boolean;
   disabled?: boolean;
+  compact?: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
@@ -229,7 +385,7 @@ export function SettingToggle({
       role="switch"
       aria-checked={checked}
       disabled={disabled}
-      className="settings-toggle-row"
+      className={`settings-toggle-row${compact ? " is-compact" : ""}`}
       onClick={() => {
         if (!disabled) onChange(!checked);
       }}
@@ -239,16 +395,33 @@ export function SettingToggle({
         border: "none",
         textAlign: "left",
         fontFamily: "inherit",
-        borderRadius: 8,
         opacity: disabled ? 0.45 : 1,
         cursor: disabled ? "default" : "pointer",
       }}
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
+        <div
+          style={{
+            fontSize: compact ? 12 : 12.5,
+            fontWeight: 560,
+            color: "rgba(255,255,255,0.92)",
+            lineHeight: 1.3,
+          }}
+        >
           {label}
         </div>
-        {desc && <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>{desc}</div>}
+        {desc && (
+          <div
+            style={{
+              fontSize: compact ? 10.2 : 10.5,
+              color: "rgba(255,255,255,0.5)",
+              marginTop: 1.5,
+              lineHeight: 1.32,
+            }}
+          >
+            {desc}
+          </div>
+        )}
       </div>
       <div
         aria-hidden="true"

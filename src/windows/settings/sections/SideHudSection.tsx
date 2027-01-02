@@ -4,12 +4,13 @@ import { useMemo, type Dispatch, type SetStateAction } from "react";
 import { createTranslator, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
 import type { AppSettings } from "../../../shared/settings";
-import { SectionHeader, SettingSlider, SettingToggle } from "../components";
+import { SectionHeader, SettingSlider, SettingToggle, SettingsGroup } from "../components";
 
 export interface SideHudSectionProps {
   lang: ResolvedLanguage;
   settings: AppSettings;
   sideHudOpen: boolean;
+  highlightedGroupId?: string | null;
   setSideHudOpen: Dispatch<SetStateAction<boolean>>;
   setField: <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => void;
 }
@@ -18,6 +19,7 @@ export function SideHudSection({
   lang,
   settings,
   sideHudOpen,
+  highlightedGroupId,
   setSideHudOpen,
   setField,
 }: SideHudSectionProps) {
@@ -45,15 +47,21 @@ export function SideHudSection({
         }
       />
 
-      <div className="settings-card">
-        <div className="settings-toggle-list">
+      <SettingsGroup
+        id="edge-general"
+        index={0}
+        highlighted={highlightedGroupId === "edge-general"}
+      >
+        <div className="settings-toggle-grid-2">
           <SettingToggle
+            compact
             label={t("edge.enabledLabel")}
             desc={t("edge.enabledDesc")}
             checked={settings.edgeEnabled}
             onChange={(v) => setField("edgeEnabled", v)}
           />
           <SettingToggle
+            compact
             label={t("edge.followCursorLabel")}
             desc={t("edge.followCursorDesc")}
             checked={Boolean(settings.sideHudFollowCursorMonitor)}
@@ -61,8 +69,15 @@ export function SideHudSection({
             onChange={(v) => setField("sideHudFollowCursorMonitor", v)}
           />
         </div>
+      </SettingsGroup>
 
-        <div className="settings-grid-2" style={{ marginTop: 14 }}>
+      <SettingsGroup
+        id="edge-zone"
+        title={t("edge.previewLabel")}
+        index={1}
+        highlighted={highlightedGroupId === "edge-zone"}
+      >
+        <div className="settings-grid-2">
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <SettingSlider
               label={t("edge.dwellLabel")}
@@ -124,17 +139,16 @@ export function SideHudSection({
             />
           </div>
 
-          {/* Screen Edge Band Preview */}
           <div
             style={{
               display: "flex",
               flexDirection: "column",
               alignItems: "center",
               justifyContent: "center",
-              gap: 10,
-              padding: 12,
-              borderRadius: 14,
-              background: "rgba(255,255,255,0.035)",
+              gap: 12,
+              padding: 16,
+              borderRadius: 15,
+              background: "rgba(255,255,255,0.032)",
               border: "1px solid rgba(255,255,255,0.08)",
               opacity: settings.edgeEnabled ? 1 : 0.45,
             }}
@@ -145,12 +159,12 @@ export function SideHudSection({
             <div
               style={{
                 position: "relative",
-                width: 210,
-                height: 122,
-                borderRadius: 10,
-                border: "2px solid rgba(255,255,255,0.22)",
+                width: 224,
+                height: 132,
+                borderRadius: 12,
+                border: "1.5px solid rgba(255,255,255,0.22)",
                 background:
-                  "linear-gradient(135deg, rgba(255,255,255,0.06), rgba(255,255,255,0.02))",
+                  "linear-gradient(135deg, rgba(255,255,255,0.065), rgba(255,255,255,0.02))",
                 overflow: "hidden",
               }}
             >
@@ -162,8 +176,9 @@ export function SideHudSection({
                   height: `${Math.max(10, bandBottomPct - bandTopPct)}%`,
                   width: Math.max(4, settings.edgeTriggerMarginPx),
                   background: settings.accentColor,
-                  boxShadow: `0 0 12px ${settings.accentColor}`,
+                  boxShadow: `0 0 14px ${settings.accentColor}`,
                   borderRadius: "4px 0 0 4px",
+                  transition: "top 120ms ease, height 120ms ease, width 120ms ease",
                 }}
               />
             </div>
@@ -176,7 +191,7 @@ export function SideHudSection({
             </div>
           </div>
         </div>
-      </div>
+      </SettingsGroup>
     </div>
   );
 }

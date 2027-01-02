@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.6.4](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.6.4%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.4-x64-setup.exe)
+[![Descargar v2.7.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.7.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.7.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,22 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.6.4)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.6.4-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.6.4-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.7.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.7.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.7.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.7.0
+
+- **Rediseño integral del Studio de Ajustes (Liquid Glass aéreo + barra lateral vertical):**
+  - Se conserva la orientación de la **barra lateral izquierda**, ahora organizada en 3 grupos (**General**, **Superficies** y **Sistema**) con nueva vista de **Inicio** (`OverviewSection.tsx`) que incluye resumen de estado, controles rápidos, presets en 1 clic y selector de perfil de rendimiento.
+  - Barra superior estilizada de `52 px` con **buscador rápido (`Ctrl+K`)** que salta y resalta cualquier grupo de ajustes sin importar acentos (`settingsSearch.ts`), selector rápido de idioma (`AUTO` / `ES` / `EN`) y botones circulares de cristal.
+  - Reorganización de **Óptica**, **Dock**, **Isla Dinámica**, **Panel Lateral**, **Widgets** y **Sistema** en tarjetas `SettingsGroup` translúcidas, rejillas pareadas de 2 columnas (sin muros verticales de switches), controles segmentados deslizables (`SettingSegmented`) y switches luminosos `38×22 px`, respetando el modo **Sólido** (sin `backdrop-filter: blur()`).
+- **Animaciones al estilo Glass Dock (`settingsMotion.ts`, `smoothScroll.ts`):**
+  - **Apertura y cierre fluidos:** expansión con escala uniforme (`0.93 → 1.00`, sin deformar el texto) desde `notch`, `dock` o `center` con radio de ventana `20 px` y disolución retráctil de `170 ms` al cerrar (`×` o `Escape`).
+  - **Píldora luminosa elástica en la barra lateral:** resorte en `requestAnimationFrame` con estiramiento vertical proporcional a la velocidad (0% CPU en reposo).
+  - **Transición direccional en cascada y scroll inercial:** cada sección entra en la dirección de navegación con efecto cascada y el desplazamiento por rueda usa interpolación exponencial a Hz nativos con máscaras de desvanecimiento superior/inferior.
 
 ---
 

@@ -4,11 +4,14 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppWindow,
   Cpu,
+  Globe,
+  Home,
   LayoutGrid,
   Minus,
   Monitor,
   PanelRight,
   Power,
+  Search,
   Sparkles,
   Square,
   X,
@@ -20,6 +23,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { BackdropSurface } from "../../engine/BackdropSurface";
@@ -30,22 +34,36 @@ import {
   type GlassCapsule,
   type GlassOptics,
 } from "../../engine/LiquidGlassCanvas";
-import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
+import { createTranslator, useResolvedLanguage, type AppLanguage } from "../../shared/i18n";
 import { SETTINGS_I18N } from "../../shared/i18n/settings";
 import {
   DEFAULT_APP_SETTINGS,
   applyAccentColor,
+  resolvePerformanceMode,
   type AppSettings,
   type DockStackConfig,
+  type PerformanceMode,
 } from "../../shared/settings";
 import type { DesktopWidgetConfig } from "../desktop-widget/DesktopWidgetApp";
 import type { AudioStateDto, DockItemDto } from "../dock/DockApp";
 import { DockSection } from "./sections/DockSection";
 import { NotchSection } from "./sections/NotchSection";
 import { OpticsSection } from "./sections/OpticsSection";
+import { OverviewSection } from "./sections/OverviewSection";
 import { SideHudSection } from "./sections/SideHudSection";
 import { SystemSection } from "./sections/SystemSection";
 import { WidgetsSection } from "./sections/WidgetsSection";
+import {
+  computeSettingsCloseFrame,
+  computeSettingsOpenFrame,
+  createNavPillSpring,
+  stepNavPillSpring,
+} from "./settingsMotion";
+import {
+  buildSettingsSearchCatalog,
+  searchSettingsCatalog,
+} from "./settingsSearch";
+import { useSmoothWheelScroll } from "./smoothScroll";
 import {
   VALID_SECTIONS,
   applyShellEmergeStyle,
@@ -62,6 +80,24 @@ import {
   type UpdateCheckResultDto,
   type UpdateProgressDto,
 } from "./types";
+import "./settings-studio.css";
+
+const SECTION_ORDER: SettingsSection[] = [
+  "overview",
+  "optics",
+  "dock",
+  "notch",
+  "edge",
+  "widgets",
+  "system",
+];
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 export function SettingsApp({
   initialTab,
@@ -74,6 +110,13 @@ export function SettingsApp({
   const startsFromEdge = parsedInitialOrigin === "notch" || parsedInitialOrigin === "dock";
 
   const [section, setSection] = useState<SettingsSection>(() => parseInitialSection(initialTab));
+  const [navDir, setNavDir] = useState<1 | -1>(1);
+  const [sectionSeq, setSectionSeq] = useState(0);
+  const [highlightedGroupId, setHighlightedGroupId] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
+
   const [optics, setOptics] = useState<GlassOptics>(() => loadSavedOptics());
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [widgets, setWidgets] = useState<DesktopWidgetConfig[]>([]);
@@ -93,29 +136,51 @@ export function SettingsApp({
   const [stackViewModeDraft, setStackViewModeDraft] = useState<"grid" | "list">("grid");
   const [profileBusy, setProfileBusy] = useState(false);
   const [exportingDiag, setExportingDiag] = useState(false);
-  const [appVersion, setAppVersion] = useState("2.1.0");
+  const [appVersion, setAppVersion] = useState("2.7.0");
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResultDto | null>(null);
   const [updateProgress, setUpdateProgress] = useState<UpdateProgressDto | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+
   const importFileRef = useRef<HTMLInputElement | null>(null);
-  const [navIndicator, setNavIndicator] = useState({ top: 0, height: 0, ready: false });
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLElement | null>(null);
+  const navPillRef = useRef<HTMLDivElement | null>(null);
+  const navPillSpringRef = useRef(createNavPillSpring());
+  const navPillRafRef = useRef<number>(0);
   const navBtnRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
+  const sectionRef = useRef<SettingsSection>(section);
+  sectionRef.current = section;
+  const highlightTimerRef = useRef<number | null>(null);
+  const pendingScrollGroupRef = useRef<string | null>(null);
+  const closingRef = useRef(false);
 
   const lang = useResolvedLanguage(settings.language);
   const t = useMemo(() => createTranslator(SETTINGS_I18N, lang), [lang]);
   const tRef = useRef(t);
   tRef.current = t;
 
+  const { topFade, bottomFade, scrollToElement } = useSmoothWheelScroll(contentRef, {
+    speed: settings.animationSpeed || 1,
+    resetKey: sectionSeq,
+  });
+
+  const searchCatalog = useMemo(() => buildSettingsSearchCatalog(lang), [lang]);
+  const searchResults = useMemo(
+    () => searchSettingsCatalog(searchCatalog, searchQuery, 8),
+    [searchCatalog, searchQuery]
+  );
+
   const originRef = useRef<SettingsOrigin>(parsedInitialOrigin);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const emergeRef = useRef({
-    pW: startsFromEdge ? 0 : 1,
+    pW: startsFromEdge ? 0 : 0.72,
     vW: 0,
-    pY: startsFromEdge ? 0 : 1,
+    pY: startsFromEdge ? 0 : 0.72,
     vY: 0,
-    contentAlpha: startsFromEdge ? 0 : 1,
+    contentAlpha: startsFromEdge ? 0 : 0.4,
     active: false,
   });
   const emergeRafRef = useRef<number>(0);
@@ -123,11 +188,11 @@ export function SettingsApp({
 
   const capsulesRef = useRef<GlassCapsule[]>([
     (() => {
-      const initW = typeof window !== "undefined" ? window.innerWidth : 1020;
-      const initH = typeof window !== "undefined" ? window.innerHeight : 700;
+      const initW = typeof window !== "undefined" ? window.innerWidth : 940;
+      const initH = typeof window !== "undefined" ? window.innerHeight : 660;
       return startsFromEdge
         ? getOriginCapsule(parsedInitialOrigin, initW, initH)
-        : { x: 0, y: 0, w: initW, h: initH, radius: 10 };
+        : computeSettingsOpenFrame("center", 0.72, initW, initH, false).capsule;
     })(),
   ]);
   const opticsRef = useRef<GlassOptics>({ ...optics });
@@ -143,6 +208,8 @@ export function SettingsApp({
   confirmResetAllRef.current = confirmResetAll;
   const confirmQuitAppRef = useRef(confirmQuitApp);
   confirmQuitAppRef.current = confirmQuitApp;
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
   const statusTimerRef = useRef<number | null>(null);
   const opticsPersistTimerRef = useRef<number | null>(null);
   const settingsDebounceTimerRef = useRef<number | null>(null);
@@ -167,6 +234,126 @@ export function SettingsApp({
     invoke<AppMemoryStats>("get_app_memory_stats").then(setMemStats).catch(() => {});
   }, []);
 
+  const triggerGroupHighlight = useCallback(
+    (groupId: string) => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      setHighlightedGroupId(groupId);
+      const targetEl = contentRef.current?.querySelector<HTMLElement>(
+        `[data-settings-group="${groupId}"]`
+      );
+      if (targetEl) {
+        scrollToElement(targetEl);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        highlightTimerRef.current = null;
+        setHighlightedGroupId((cur) => (cur === groupId ? null : cur));
+      }, 950);
+    },
+    [scrollToElement]
+  );
+
+  const navigateToSection = useCallback(
+    (next: SettingsSection, groupId?: string) => {
+      const prev = sectionRef.current;
+      const prevIdx = SECTION_ORDER.indexOf(prev);
+      const nextIdx = SECTION_ORDER.indexOf(next);
+      const dir: 1 | -1 = nextIdx >= prevIdx ? 1 : -1;
+
+      if (next !== prev) {
+        setNavDir(dir);
+        setSection(next);
+        sectionRef.current = next;
+        setSectionSeq((s) => s + 1);
+      }
+
+      if (groupId) {
+        if (next === prev) {
+          triggerGroupHighlight(groupId);
+        } else {
+          pendingScrollGroupRef.current = groupId;
+        }
+      }
+    },
+    [triggerGroupHighlight]
+  );
+
+  useEffect(() => {
+    const groupId = pendingScrollGroupRef.current;
+    if (!groupId) return;
+    pendingScrollGroupRef.current = null;
+    const rafId = requestAnimationFrame(() => {
+      triggerGroupHighlight(groupId);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [section, sectionSeq, triggerGroupHighlight]);
+
+  const animateNavPillTo = useCallback((targetY: number, targetH: number) => {
+    const pill = navPillRef.current;
+    if (!pill) return;
+
+    if (navPillRafRef.current !== 0) {
+      cancelAnimationFrame(navPillRafRef.current);
+      navPillRafRef.current = 0;
+    }
+
+    if (prefersReducedMotion()) {
+      const s = navPillSpringRef.current;
+      s.y = targetY;
+      s.h = targetH;
+      s.vy = 0;
+      s.vh = 0;
+      s.initialized = true;
+      pill.style.transform = `translate3d(0, ${targetY.toFixed(2)}px, 0) scale(1, 1)`;
+      pill.style.height = `${targetH.toFixed(1)}px`;
+      pill.style.opacity = "1";
+      return;
+    }
+
+    let lastMs = performance.now();
+    const tick = (nowMs: number) => {
+      navPillRafRef.current = 0;
+      const el = navPillRef.current;
+      if (!el) return;
+      const dt = (nowMs - lastMs) / 1000;
+      lastMs = nowMs;
+      const frame = stepNavPillSpring(
+        navPillSpringRef.current,
+        targetY,
+        targetH,
+        dt,
+        settingsRef.current.animationSpeed || 1
+      );
+      el.style.transform = frame.transform;
+      el.style.height = `${frame.height.toFixed(1)}px`;
+      el.style.opacity = "1";
+      if (!frame.settled) {
+        navPillRafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const initial = stepNavPillSpring(
+      navPillSpringRef.current,
+      targetY,
+      targetH,
+      0.016,
+      settingsRef.current.animationSpeed || 1
+    );
+    pill.style.transform = initial.transform;
+    pill.style.height = `${initial.height.toFixed(1)}px`;
+    pill.style.opacity = "1";
+    if (!initial.settled) {
+      navPillRafRef.current = requestAnimationFrame(tick);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const btn = navBtnRefs.current[section];
+    if (!btn) return;
+    animateNavPillTo(btn.offsetTop, btn.offsetHeight);
+  }, [section, widgets.length, lang, animateNavPillTo]);
+
   useLayoutEffect(() => {
     if (Math.min(emergeRef.current.pW, emergeRef.current.pY) < 1 && !emergeRef.current.active) {
       applyShellEmergeStyle(
@@ -179,7 +366,61 @@ export function SettingsApp({
     }
   }, []);
 
+  const handleCloseWindow = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+
+    if (emergeRafRef.current !== 0) {
+      cancelAnimationFrame(emergeRafRef.current);
+      emergeRafRef.current = 0;
+    }
+
+    if (prefersReducedMotion()) {
+      void getCurrentWindow().close().catch(() => {
+        closingRef.current = false;
+      });
+      return;
+    }
+
+    const DURATION_MS = 170;
+    const startMs = performance.now();
+    animatingRef.current = true;
+
+    const tick = (nowMs: number) => {
+      const progress = Math.min(1, Math.max(0, (nowMs - startMs) / DURATION_MS));
+      const frame = computeSettingsCloseFrame(
+        progress,
+        window.innerWidth,
+        window.innerHeight,
+        isMaximizedRef.current
+      );
+      capsulesRef.current = [frame.capsule];
+      if (shellRef.current) {
+        shellRef.current.style.transformOrigin = "50% 50%";
+        shellRef.current.style.willChange = "transform, opacity";
+        shellRef.current.style.transform = `translate3d(0, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
+        shellRef.current.style.opacity = frame.opacity.toFixed(3);
+      }
+      requestRenderRef.current?.();
+      if (progress < 1) {
+        emergeRafRef.current = requestAnimationFrame(tick);
+      } else {
+        emergeRafRef.current = 0;
+        animatingRef.current = false;
+        void getCurrentWindow().close().catch(() => {
+          closingRef.current = false;
+        });
+      }
+    };
+
+    emergeRafRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  const handleCloseRef = useRef(handleCloseWindow);
+  handleCloseRef.current = handleCloseWindow;
+
   const startEmergeSpring = useCallback((startP: number, nextOrigin?: SettingsOrigin) => {
+    closingRef.current = false;
     if (nextOrigin) {
       originRef.current = nextOrigin;
     }
@@ -193,60 +434,63 @@ export function SettingsApp({
     }
 
     const origin = originRef.current;
+    if (prefersReducedMotion()) {
+      emergeRef.current = { pW: 1, vW: 0, pY: 1, vY: 0, contentAlpha: 1, active: false };
+      capsulesRef.current = [
+        {
+          x: 0,
+          y: 0,
+          w: window.innerWidth,
+          h: window.innerHeight,
+          radius: isMaximizedRef.current ? 0 : 20,
+        },
+      ];
+      if (shellRef.current) {
+        shellRef.current.style.transform = "none";
+        shellRef.current.style.opacity = "1";
+        shellRef.current.style.willChange = "auto";
+      }
+      animatingRef.current = false;
+      requestRenderRef.current?.();
+      return;
+    }
+
     const clampedStart = Math.max(0, Math.min(1, startP));
     const kickV = clampedStart < 1;
-    const initialAlpha =
-      clampedStart >= 1
-        ? 1
-        : clampedStart > 0.34
-        ? Math.min(1, (clampedStart - 0.34) / 0.45)
-        : 0;
     emergeRef.current = {
       pW: clampedStart,
-      vW: kickV ? 1.8 : 0,
+      vW: kickV ? 2.6 : 0,
       pY: clampedStart,
-      vY: kickV ? 3.6 : 0,
-      contentAlpha: initialAlpha,
+      vY: kickV ? 2.6 : 0,
+      contentAlpha: clampedStart >= 1 ? 1 : Math.min(1, Math.max(0, (clampedStart - 0.14) / 0.52)),
       active: true,
     };
     animatingRef.current = true;
 
-    const applyFrame = (pW: number, pY: number, contentAlpha: number) => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const targetR = isMaximizedRef.current ? 0 : 10;
-      const from = getOriginCapsule(origin, w, h);
-      const tW = Math.max(0, Math.min(1, pW));
-      const tY = Math.max(0, Math.min(1, pY));
-      const rawX = from.x + (0 - from.x) * tW;
-      const rawW = from.w + (w - from.w) * tW;
-      const rawY = from.y + (0 - from.y) * tY;
-      const rawH = from.h + (h - from.h) * tY;
-      const capX = Math.max(0, Math.min(w, rawX));
-      const capY = Math.max(0, Math.min(h, rawY));
-      const capW = Math.max(0, Math.min(w - capX, rawW));
-      const capH = Math.max(0, Math.min(h - capY, rawH));
-      const tR = Math.min(tW, tY);
-      capsulesRef.current = [
-        {
-          x: capX,
-          y: capY,
-          w: capW,
-          h: capH,
-          radius: from.radius + (targetR - from.radius) * tR,
-        },
-      ];
-      applyShellEmergeStyle(shellRef.current, origin, pW, pY, contentAlpha);
+    const applyFrame = (p: number) => {
+      const frame = computeSettingsOpenFrame(
+        origin,
+        p,
+        window.innerWidth,
+        window.innerHeight,
+        isMaximizedRef.current
+      );
+      capsulesRef.current = [frame.capsule];
+      if (shellRef.current) {
+        shellRef.current.style.transformOrigin =
+          origin === "notch" ? "50% 0%" : origin === "dock" ? "50% 100%" : "50% 50%";
+        shellRef.current.style.willChange = "transform, opacity";
+        shellRef.current.style.transform = `translate3d(0, ${frame.translateY.toFixed(2)}px, 0) scale(${frame.scale.toFixed(4)})`;
+        shellRef.current.style.opacity = frame.opacity.toFixed(3);
+      }
       requestRenderRef.current?.();
     };
 
-    applyFrame(clampedStart, clampedStart, initialAlpha);
+    applyFrame(clampedStart);
 
     let lastMs = performance.now();
-    const yStiff = 360;
-    const yDamp = 20;
-    const wStiff = 310;
-    const wDamp = 19;
+    const stiffness = 380;
+    const damping = 26;
 
     const step = (nowMs: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) / 1000));
@@ -254,34 +498,17 @@ export function SettingsApp({
 
       const subSteps = Math.max(1, Math.ceil(dt / 0.004));
       const hStep = dt / subSteps;
-      const yDampFactor = Math.exp(-yDamp * hStep);
-      const wDampFactor = Math.exp(-wDamp * hStep);
+      const dampFactor = Math.exp(-damping * hStep);
 
       const cur = emergeRef.current;
       for (let i = 0; i < subSteps; i++) {
-        cur.vY = (cur.vY + (1 - cur.pY) * yStiff * hStep) * yDampFactor;
+        cur.vY = (cur.vY + (1 - cur.pY) * stiffness * hStep) * dampFactor;
         cur.pY += cur.vY * hStep;
-        cur.vW = (cur.vW + (1 - cur.pW) * wStiff * hStep) * wDampFactor;
-        cur.pW += cur.vW * hStep;
+        cur.pW = cur.pY;
+        cur.vW = cur.vY;
       }
 
-      const minP = Math.min(cur.pW, cur.pY);
-      if (minP > 0.34) {
-        const targetAlpha = Math.min(1, (minP - 0.34) / 0.45);
-        const nextAlpha =
-          cur.contentAlpha + (targetAlpha - cur.contentAlpha) * Math.min(1, dt * 16);
-        cur.contentAlpha = targetAlpha >= 0.999 && nextAlpha > 0.99 ? 1 : Math.min(1, nextAlpha);
-      } else {
-        cur.contentAlpha = 0;
-      }
-
-      if (
-        Math.abs(1 - cur.pW) < 0.002 &&
-        Math.abs(1 - cur.pY) < 0.002 &&
-        Math.abs(cur.vW) < 0.02 &&
-        Math.abs(cur.vY) < 0.02 &&
-        cur.contentAlpha >= 0.999
-      ) {
+      if (Math.abs(1 - cur.pY) < 0.002 && Math.abs(cur.vY) < 0.02) {
         emergeRef.current = {
           pW: 1,
           vW: 0,
@@ -296,7 +523,7 @@ export function SettingsApp({
             y: 0,
             w: window.innerWidth,
             h: window.innerHeight,
-            radius: isMaximizedRef.current ? 0 : 10,
+            radius: isMaximizedRef.current ? 0 : 20,
           },
         ];
         if (shellRef.current) {
@@ -310,7 +537,7 @@ export function SettingsApp({
         return;
       }
 
-      applyFrame(cur.pW, cur.pY, cur.contentAlpha);
+      applyFrame(cur.pY);
       emergeRafRef.current = requestAnimationFrame(step);
     };
 
@@ -332,7 +559,7 @@ export function SettingsApp({
                 y: 0,
                 w: window.innerWidth,
                 h: window.innerHeight,
-                radius: maxed ? 0 : 10,
+                radius: maxed ? 0 : 20,
               },
             ];
           } else if (!emergeRef.current.active) {
@@ -350,12 +577,8 @@ export function SettingsApp({
                 y: 0,
                 w: window.innerWidth,
                 h: window.innerHeight,
-                radius: isMaximizedRef.current ? 0 : 10,
+                radius: isMaximizedRef.current ? 0 : 20,
               },
-            ];
-          } else if (!emergeRef.current.active) {
-            capsulesRef.current = [
-              getOriginCapsule(originRef.current, window.innerWidth, window.innerHeight),
             ];
           }
           requestRenderRef.current?.();
@@ -371,7 +594,7 @@ export function SettingsApp({
         if (!emergeRef.current.active && curMin < 1) {
           startEmergeSpring(curMin, originRef.current);
         }
-      }, 3000);
+      }, 2200);
     }
 
     const unlistenReveal = listen<{ origin?: string }>("settings:reveal", (ev) => {
@@ -381,7 +604,7 @@ export function SettingsApp({
           ? rawOrigin
           : originRef.current;
       const curMin = Math.min(emergeRef.current.pW, emergeRef.current.pY);
-      const startP = emergeRef.current.active ? curMin : curMin >= 0.95 ? 0.78 : 0;
+      const startP = emergeRef.current.active ? curMin : curMin >= 0.95 ? 0.72 : 0;
       startEmergeSpring(startP, nextOrigin);
     });
 
@@ -448,7 +671,7 @@ export function SettingsApp({
     });
     const unlistenNav = listen<string>("settings:navigate", (ev) => {
       if ((VALID_SECTIONS as string[]).includes(ev.payload)) {
-        setSection(ev.payload as SettingsSection);
+        navigateToSection(ev.payload as SettingsSection);
       }
     });
     const unlistenUpdaterStatus = listen<UpdateCheckResultDto>("updater:status", (ev) => {
@@ -464,7 +687,19 @@ export function SettingsApp({
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+        return;
+      }
       if (e.key === "Escape") {
+        if (searchOpenRef.current) {
+          e.preventDefault();
+          setSearchOpen(false);
+          setSearchQuery("");
+          return;
+        }
         if (confirmResetAllRef.current) {
           e.preventDefault();
           setConfirmResetAll(false);
@@ -475,16 +710,23 @@ export function SettingsApp({
           setConfirmQuitApp(false);
           return;
         }
-        void getCurrentWindow().close().catch(() => {});
+        handleCloseRef.current();
+      }
+    };
+    const onPointerDownDoc = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("mousedown", onPointerDownDoc);
 
     return () => {
       if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
       if (opticsPersistTimerRef.current !== null) window.clearTimeout(opticsPersistTimerRef.current);
       if (settingsDebounceTimerRef.current !== null) window.clearTimeout(settingsDebounceTimerRef.current);
       if (diagRefreshTimerRef.current !== null) window.clearTimeout(diagRefreshTimerRef.current);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
       if (emergeFallbackTimerRef.current !== null) {
         window.clearTimeout(emergeFallbackTimerRef.current);
         emergeFallbackTimerRef.current = null;
@@ -492,6 +734,10 @@ export function SettingsApp({
       if (emergeRafRef.current !== 0) {
         cancelAnimationFrame(emergeRafRef.current);
         emergeRafRef.current = 0;
+      }
+      if (navPillRafRef.current !== 0) {
+        cancelAnimationFrame(navPillRafRef.current);
+        navPillRafRef.current = 0;
       }
       void unlistenReveal.then((f) => f());
       void unlistenSettings.then((f) => f());
@@ -504,9 +750,10 @@ export function SettingsApp({
       void unlistenUpdaterStatus.then((f) => f());
       void unlistenUpdaterProgress.then((f) => f());
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("mousedown", onPointerDownDoc);
       window.removeEventListener("resize", syncGlassBounds);
     };
-  }, [refreshSystemProbe, startEmergeSpring]);
+  }, [navigateToSection, refreshSystemProbe, startEmergeSpring]);
 
   useEffect(() => {
     if (section === "system") {
@@ -514,15 +761,9 @@ export function SettingsApp({
     }
   }, [section, refreshSystemProbe]);
 
-  useLayoutEffect(() => {
-    const btn = navBtnRefs.current[section];
-    if (!btn) return;
-    setNavIndicator({
-      top: btn.offsetTop,
-      height: btn.offsetHeight,
-      ready: true,
-    });
-  }, [section, widgets.length, lang]);
+  useEffect(() => {
+    setSearchActiveIdx(0);
+  }, [searchQuery]);
 
   const dispatchSettingsSave = useCallback(
     (payload: AppSettings) => {
@@ -601,6 +842,24 @@ export function SettingsApp({
 
   const setField = <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => {
     commitSettings({ ...settingsRef.current, [key]: val });
+  };
+
+  const cycleLanguage = () => {
+    const order: AppLanguage[] = ["auto", "es", "en"];
+    const cur = (settingsRef.current.language ?? "auto") as AppLanguage;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setField("language", next);
+  };
+
+  const handleSetPerfMode = (mode: PerformanceMode) => {
+    commitSettings(
+      {
+        ...settingsRef.current,
+        performanceMode: mode,
+        powerSaverMode: mode !== "full",
+      },
+      true
+    );
   };
 
   const pinnedDockApps = useMemo(() => dockItems.filter((i) => i.pinned), [dockItems]);
@@ -723,25 +982,56 @@ export function SettingsApp({
     [optics]
   );
 
-  const navItems: Array<{ id: SettingsSection; label: string; icon: ReactNode }> = [
-    { id: "optics", label: t("nav.optics"), icon: <Sparkles size={15} /> },
-    { id: "dock", label: t("nav.dock"), icon: <AppWindow size={15} /> },
-    { id: "notch", label: t("nav.notch"), icon: <Monitor size={15} /> },
-    { id: "edge", label: t("nav.edge"), icon: <PanelRight size={15} /> },
-    { id: "widgets", label: t("nav.widgets", { count: widgets.length }), icon: <LayoutGrid size={15} /> },
-    { id: "system", label: t("nav.system"), icon: <Cpu size={15} /> },
+  const navGroups: Array<{
+    key: string;
+    label: string;
+    items: Array<{ id: SettingsSection; label: string; icon: ReactNode; count?: number }>;
+  }> = [
+    {
+      key: "general",
+      label: t("nav.groupGeneral"),
+      items: [
+        { id: "overview", label: t("nav.overview"), icon: <Home size={15} /> },
+        { id: "optics", label: t("nav.optics"), icon: <Sparkles size={15} /> },
+      ],
+    },
+    {
+      key: "surfaces",
+      label: t("nav.groupSurfaces"),
+      items: [
+        { id: "dock", label: t("nav.dock"), icon: <AppWindow size={15} /> },
+        { id: "notch", label: t("nav.notch"), icon: <Monitor size={15} /> },
+        { id: "edge", label: t("nav.edge"), icon: <PanelRight size={15} /> },
+        {
+          id: "widgets",
+          label: t("nav.widgetsPlain"),
+          icon: <LayoutGrid size={15} />,
+          count: widgets.length,
+        },
+      ],
+    },
+    {
+      key: "system",
+      label: t("nav.groupSystem"),
+      items: [
+        { id: "system", label: t("nav.system"), icon: <Cpu size={15} /> },
+      ],
+    },
   ];
 
+  const perfMode = resolvePerformanceMode(settings);
+  const perfBadgeText =
+    perfMode === "solid"
+      ? t("system.perfSolidTitle")
+      : perfMode === "eco"
+      ? t("system.perfEcoTitle")
+      : t("system.perfFullTitle");
+
+  const langCodeLabel =
+    settings.language === "es" ? "ES" : settings.language === "en" ? "EN" : "AUTO";
+
   return (
-    <div
-      style={{
-        position: "relative",
-        width: "100vw",
-        height: "100vh",
-        overflow: "hidden",
-        borderRadius: isMaximized ? 0 : 10,
-      }}
-    >
+    <div className={`settings-studio-root${isMaximized ? " is-maximized" : ""}`}>
       <BackdropSurface
         windowId="settings"
         active={true}
@@ -752,33 +1042,24 @@ export function SettingsApp({
         animatingRef={animatingRef}
         requestRenderRef={requestRenderRef}
       />
-      <div
-        ref={shellRef}
-        className="settings-shell"
-        style={{
-          position: "relative",
-          zIndex: 1,
-          borderRadius: isMaximized ? 0 : 10,
-          background: "transparent",
-        }}
-      >
-        {/* Custom Draggable Title Bar */}
+
+      <div ref={shellRef} className="settings-shell">
+        {/* Streamlined 52px Draggable Titlebar */}
         <header className="settings-titlebar" data-tauri-drag-region>
           <div className="settings-brand" data-tauri-drag-region>
+            <span className="settings-brand-orb" style={{ pointerEvents: "none" }} />
             <span
-              className="settings-brand-dot"
               style={{
-                background: "rgba(255, 255, 255, 0.85)",
-                boxShadow: "0 0 10px rgba(255, 255, 255, 0.45)",
+                fontWeight: 720,
+                fontSize: 13.5,
+                letterSpacing: "-0.015em",
                 pointerEvents: "none",
               }}
-            />
-            <span style={{ fontWeight: 700, fontSize: 13, letterSpacing: "-0.01em", pointerEvents: "none" }}>
+            >
               Lumina Glass
             </span>
-            <span style={{ color: "rgba(255,255,255,0.42)", fontSize: 12, pointerEvents: "none" }}>·</span>
-            <span style={{ color: "rgba(255,255,255,0.72)", fontSize: 12, fontWeight: 500, pointerEvents: "none" }}>
-              {t("shell.subtitle")}
+            <span className="settings-version-pill tabular-nums" style={{ pointerEvents: "none" }}>
+              v{appVersion}
             </span>
             <span
               key={statusMsg || "idle"}
@@ -799,85 +1080,226 @@ export function SettingsApp({
             </span>
           </div>
 
-          <div className="settings-win-controls">
+          <div className="settings-titlebar-actions">
+            {/* Quick Search */}
+            <div ref={searchWrapRef} className="settings-search-wrap">
+              <div className={`settings-search-pill${searchOpen ? " is-open" : ""}`}>
+                <Search size={12.5} color="rgba(255,255,255,0.62)" style={{ flexShrink: 0 }} />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  className="settings-search-input"
+                  value={searchQuery}
+                  placeholder={t("shell.searchPlaceholder")}
+                  aria-label={t("shell.searchAria")}
+                  onFocus={() => setSearchOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setSearchActiveIdx((i) =>
+                        searchResults.length > 0 ? (i + 1) % searchResults.length : 0
+                      );
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setSearchActiveIdx((i) =>
+                        searchResults.length > 0
+                          ? (i - 1 + searchResults.length) % searchResults.length
+                          : 0
+                      );
+                    } else if (e.key === "Enter" && searchResults[searchActiveIdx]) {
+                      e.preventDefault();
+                      const hit = searchResults[searchActiveIdx];
+                      setSearchOpen(false);
+                      setSearchQuery("");
+                      navigateToSection(hit.section, hit.groupId);
+                    }
+                  }}
+                />
+                {!searchQuery && <span className="settings-search-kbd">Ctrl+K</span>}
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label={t("shell.cancel")}
+                    onClick={() => setSearchQuery("")}
+                    style={{
+                      border: "none",
+                      background: "transparent",
+                      color: "rgba(255,255,255,0.6)",
+                      padding: 0,
+                      display: "inline-flex",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+
+              {searchOpen && searchQuery.trim().length > 0 && (
+                <div className="settings-search-popover">
+                  {searchResults.length === 0 ? (
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        fontSize: 11.5,
+                        color: "rgba(255,255,255,0.52)",
+                        textAlign: "center",
+                      }}
+                    >
+                      {t("shell.searchEmpty")}
+                    </div>
+                  ) : (
+                    searchResults.map((hit, idx) => (
+                      <button
+                        key={hit.id}
+                        type="button"
+                        className={`settings-search-result${idx === searchActiveIdx ? " active" : ""}`}
+                        onMouseEnter={() => setSearchActiveIdx(idx)}
+                        onClick={() => {
+                          setSearchOpen(false);
+                          setSearchQuery("");
+                          navigateToSection(hit.section, hit.groupId);
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 620,
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {hit.title}
+                          </div>
+                          <div style={{ fontSize: 10, color: "rgba(255,255,255,0.5)" }}>
+                            {hit.subtitle}
+                          </div>
+                        </div>
+                        <span style={{ fontSize: 10, fontWeight: 650, color: "var(--accent)", flexShrink: 0 }}>
+                          {t("shell.searchJumpHint")}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Quick Language Cycle Pill */}
             <button
               type="button"
-              className="settings-win-btn"
-              title={t("shell.winMinimize")}
-              aria-label={t("shell.winMinimizeAria")}
-              onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+              className="settings-lang-pill"
+              title={t("shell.quickLangTooltip", { lang: langCodeLabel })}
+              onClick={cycleLanguage}
             >
-              <Minus size={13} />
+              <Globe size={11.5} />
+              <span>{langCodeLabel}</span>
             </button>
-            <button
-              type="button"
-              className="settings-win-btn"
-              title={t("shell.winMaximize")}
-              aria-label={t("shell.winMaximizeAria")}
-              onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
-            >
-              <Square size={11} />
-            </button>
-            <button
-              type="button"
-              className="settings-win-btn close"
-              title={t("shell.winClose")}
-              aria-label={t("shell.winCloseAria")}
-              onClick={() => void getCurrentWindow().close().catch(() => {})}
-            >
-              <X size={13} />
-            </button>
+
+            {/* Circular Glass Window Controls */}
+            <div className="settings-win-controls">
+              <button
+                type="button"
+                className="settings-win-btn"
+                title={t("shell.winMinimize")}
+                aria-label={t("shell.winMinimizeAria")}
+                onClick={() => void getCurrentWindow().minimize().catch(() => {})}
+              >
+                <Minus size={12.5} />
+              </button>
+              <button
+                type="button"
+                className="settings-win-btn"
+                title={t("shell.winMaximize")}
+                aria-label={t("shell.winMaximizeAria")}
+                onClick={() => void getCurrentWindow().toggleMaximize().catch(() => {})}
+              >
+                <Square size={10.5} />
+              </button>
+              <button
+                type="button"
+                className="settings-win-btn close"
+                title={t("shell.winClose")}
+                aria-label={t("shell.winCloseAria")}
+                onClick={handleCloseWindow}
+              >
+                <X size={12.5} />
+              </button>
+            </div>
           </div>
         </header>
 
         {/* Main Split Body */}
         <div className="settings-body">
-          {/* Left Navigation Sidebar */}
+          {/* Left Vertical Navigation Sidebar */}
           <aside className="settings-sidebar">
-            <div style={{ position: "relative", display: "flex", flexDirection: "column", gap: 4 }}>
+            <nav className="settings-nav-track" aria-label={t("shell.subtitle")}>
               <div
-                className="settings-nav-indicator"
+                ref={navPillRef}
+                className="settings-nav-pill-glow"
                 aria-hidden="true"
-                style={{
-                  transform: `translateY(${navIndicator.top}px)`,
-                  height: navIndicator.height,
-                  opacity: navIndicator.ready ? 1 : 0,
-                }}
               />
-              {navItems.map((item) => (
-                <button
-                  key={item.id}
-                  ref={(el) => {
-                    navBtnRefs.current[item.id] = el;
-                  }}
-                  type="button"
-                  className={`settings-nav-btn ${section === item.id ? "active" : ""}`}
-                  style={{ position: "relative", zIndex: 1 }}
-                  onClick={() => setSection(item.id)}
-                >
-                  <span className="settings-nav-icon">{item.icon}</span>
-                  <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
-                  {item.id === "system" && updateInfo?.updateAvailable && (
-                    <span
-                      className="update-dot-pulse"
-                      title={t("shell.updateTooltip", { version: updateInfo.latestVersion })}
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: "50%",
-                        background: "var(--accent)",
-                        boxShadow: "0 0 8px var(--accent-glow)",
-                        flexShrink: 0,
-                      }}
-                    />
-                  )}
-                </button>
+              {navGroups.map((group) => (
+                <div key={group.key} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <div className="settings-nav-group-label">{group.label}</div>
+                  {group.items.map((item) => {
+                    const active = section === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          navBtnRefs.current[item.id] = el;
+                        }}
+                        type="button"
+                        className={`settings-nav-btn${active ? " active" : ""}`}
+                        onClick={() => navigateToSection(item.id)}
+                      >
+                        <span className="settings-nav-icon">{item.icon}</span>
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {item.label}
+                        </span>
+                        {typeof item.count === "number" && (
+                          <span className="settings-nav-count tabular-nums">{item.count}</span>
+                        )}
+                        {item.id === "system" && updateInfo?.updateAvailable && (
+                          <span
+                            className="update-dot-pulse"
+                            title={t("shell.updateTooltip", { version: updateInfo.latestVersion })}
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: "50%",
+                              background: active ? "#08121e" : "var(--accent)",
+                              boxShadow: active ? "none" : "0 0 8px var(--accent-glow)",
+                              flexShrink: 0,
+                            }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               ))}
-            </div>
+            </nav>
 
-            <div className="settings-sidebar-footer" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", lineHeight: 1.45 }}>
-                {t("shell.footerNote")}
+            <div className="settings-sidebar-footer">
+              <div className="settings-footer-perf">
+                <span>{t("shell.perfBadgeLabel")}</span>
+                <span className="settings-footer-perf-pill">{perfBadgeText}</span>
               </div>
               {confirmQuitApp ? (
                 <div
@@ -898,9 +1320,7 @@ export function SettingsApp({
                         borderColor: "rgba(248,113,113,0.6)",
                         color: "#fee2e2",
                       }}
-                      onClick={() => {
-                        void invoke("quit_app").catch(() => {});
-                      }}
+                      onClick={() => void invoke("quit_app").catch(() => {})}
                     >
                       {t("shell.quitConfirmYes")}
                     </button>
@@ -923,7 +1343,7 @@ export function SettingsApp({
                     justifyContent: "center",
                     color: "#fca5a5",
                     background: "rgba(239,68,68,0.12)",
-                    borderColor: "rgba(248,113,113,0.3)",
+                    borderColor: "rgba(248,113,113,0.28)",
                   }}
                   onClick={() => setConfirmQuitApp(true)}
                 >
@@ -933,117 +1353,162 @@ export function SettingsApp({
             </div>
           </aside>
 
-          {/* Right Scrollable Content */}
-          <main className="settings-content glass-scroll">
-            <div key={section} className="settings-section-enter">
-              {section === "optics" && (
-                <OpticsSection
-                  lang={lang}
-                  optics={optics}
-                  settings={settings}
-                  settingsRef={settingsRef}
-                  activePresetId={activePresetId}
-                  applyOptics={applyOptics}
-                  updateOpticField={updateOpticField}
-                  setField={setField}
-                  commitSettings={commitSettings}
-                  flashStatus={flashStatus}
-                />
-              )}
+          {/* Right Scrollable Content with Dynamic Edge Fades & Directional Waterfall */}
+          <div
+            className={`settings-scroll-viewport${topFade ? " has-top-fade" : ""}${
+              bottomFade ? " has-bottom-fade" : ""
+            }`}
+          >
+            <main ref={contentRef} className="settings-content glass-scroll">
+              <div
+                key={`${section}-${sectionSeq}`}
+                className="settings-section-stage"
+                style={{ ["--nav-dir" as string]: navDir } as CSSProperties}
+              >
+                {section === "overview" && (
+                  <OverviewSection
+                    lang={lang}
+                    settings={settings}
+                    appVersion={appVersion}
+                    activePresetId={activePresetId}
+                    widgetCount={widgets.length}
+                    monitorCount={monitors.length}
+                    highlightedGroupId={highlightedGroupId}
+                    onNavigate={navigateToSection}
+                    onApplyPreset={(nextOptics, name) => {
+                      applyOptics(nextOptics);
+                      flashStatus(t("toast.presetApplied", { name }));
+                    }}
+                    onSetPerfMode={handleSetPerfMode}
+                    onToggleDock={(v) =>
+                      commitSettings({
+                        ...settingsRef.current,
+                        dockEnabled: v,
+                        dockHideTaskbar: v ? settingsRef.current.dockHideTaskbar : false,
+                      })
+                    }
+                    setField={setField}
+                  />
+                )}
 
-              {section === "dock" && (
-                <DockSection
-                  lang={lang}
-                  settings={settings}
-                  settingsRef={settingsRef}
-                  lastCommittedRef={lastCommittedRef}
-                  monitors={monitors}
-                  pinnedDockApps={pinnedDockApps}
-                  stackPathDraft={stackPathDraft}
-                  setStackPathDraft={setStackPathDraft}
-                  stackViewModeDraft={stackViewModeDraft}
-                  setStackViewModeDraft={setStackViewModeDraft}
-                  setDockItems={setDockItems}
-                  setSettings={setSettings}
-                  commitSettings={commitSettings}
-                  setField={setField}
-                  movePinnedApp={movePinnedApp}
-                  addDockStack={addDockStack}
-                  toggleStackViewMode={toggleStackViewMode}
-                  removeDockStack={removeDockStack}
-                  flashStatus={flashStatus}
-                />
-              )}
+                {section === "optics" && (
+                  <OpticsSection
+                    lang={lang}
+                    optics={optics}
+                    settings={settings}
+                    settingsRef={settingsRef}
+                    activePresetId={activePresetId}
+                    highlightedGroupId={highlightedGroupId}
+                    applyOptics={applyOptics}
+                    updateOpticField={updateOpticField}
+                    setField={setField}
+                    commitSettings={commitSettings}
+                    flashStatus={flashStatus}
+                  />
+                )}
 
-              {section === "notch" && (
-                <NotchSection
-                  lang={lang}
-                  settings={settings}
-                  monitors={monitors}
-                  setField={setField}
-                />
-              )}
+                {section === "dock" && (
+                  <DockSection
+                    lang={lang}
+                    settings={settings}
+                    settingsRef={settingsRef}
+                    lastCommittedRef={lastCommittedRef}
+                    monitors={monitors}
+                    pinnedDockApps={pinnedDockApps}
+                    stackPathDraft={stackPathDraft}
+                    highlightedGroupId={highlightedGroupId}
+                    setStackPathDraft={setStackPathDraft}
+                    stackViewModeDraft={stackViewModeDraft}
+                    setStackViewModeDraft={setStackViewModeDraft}
+                    setDockItems={setDockItems}
+                    setSettings={setSettings}
+                    commitSettings={commitSettings}
+                    setField={setField}
+                    movePinnedApp={movePinnedApp}
+                    addDockStack={addDockStack}
+                    toggleStackViewMode={toggleStackViewMode}
+                    removeDockStack={removeDockStack}
+                    flashStatus={flashStatus}
+                  />
+                )}
 
-              {section === "edge" && (
-                <SideHudSection
-                  lang={lang}
-                  settings={settings}
-                  sideHudOpen={sideHudOpen}
-                  setSideHudOpen={setSideHudOpen}
-                  setField={setField}
-                />
-              )}
+                {section === "notch" && (
+                  <NotchSection
+                    lang={lang}
+                    settings={settings}
+                    monitors={monitors}
+                    highlightedGroupId={highlightedGroupId}
+                    setField={setField}
+                  />
+                )}
 
-              {section === "widgets" && (
-                <WidgetsSection lang={lang} widgets={widgets} />
-              )}
+                {section === "edge" && (
+                  <SideHudSection
+                    lang={lang}
+                    settings={settings}
+                    sideHudOpen={sideHudOpen}
+                    highlightedGroupId={highlightedGroupId}
+                    setSideHudOpen={setSideHudOpen}
+                    setField={setField}
+                  />
+                )}
 
-              {section === "system" && (
-                <SystemSection
-                  lang={lang}
-                  settings={settings}
-                  settingsRef={settingsRef}
-                  lastCommittedRef={lastCommittedRef}
-                  diagRefreshTimerRef={diagRefreshTimerRef}
-                  importFileRef={importFileRef}
-                  diag={diag}
-                  memStats={memStats}
-                  setMemStats={setMemStats}
-                  trimming={trimming}
-                  setTrimming={setTrimming}
-                  brightness={brightness}
-                  audio={audio}
-                  appVersion={appVersion}
-                  updateInfo={updateInfo}
-                  setUpdateInfo={setUpdateInfo}
-                  updateProgress={updateProgress}
-                  setUpdateProgress={setUpdateProgress}
-                  checkingUpdates={checkingUpdates}
-                  setCheckingUpdates={setCheckingUpdates}
-                  installingUpdate={installingUpdate}
-                  setInstallingUpdate={setInstallingUpdate}
-                  updateError={updateError}
-                  setUpdateError={setUpdateError}
-                  profileBusy={profileBusy}
-                  exportingDiag={exportingDiag}
-                  setExportingDiag={setExportingDiag}
-                  confirmResetAll={confirmResetAll}
-                  setConfirmResetAll={setConfirmResetAll}
-                  confirmQuitApp={confirmQuitApp}
-                  setConfirmQuitApp={setConfirmQuitApp}
-                  setSettings={setSettings}
-                  setMonitors={setMonitors}
-                  refreshSystemProbe={refreshSystemProbe}
-                  handleExportProfile={handleExportProfile}
-                  handleImportProfileFile={handleImportProfileFile}
-                  applyOptics={applyOptics}
-                  commitSettings={commitSettings}
-                  setField={setField}
-                  flashStatus={flashStatus}
-                />
-              )}
-            </div>
-          </main>
+                {section === "widgets" && (
+                  <WidgetsSection
+                    lang={lang}
+                    widgets={widgets}
+                    highlightedGroupId={highlightedGroupId}
+                  />
+                )}
+
+                {section === "system" && (
+                  <SystemSection
+                    lang={lang}
+                    settings={settings}
+                    settingsRef={settingsRef}
+                    lastCommittedRef={lastCommittedRef}
+                    diagRefreshTimerRef={diagRefreshTimerRef}
+                    importFileRef={importFileRef}
+                    diag={diag}
+                    memStats={memStats}
+                    setMemStats={setMemStats}
+                    trimming={trimming}
+                    setTrimming={setTrimming}
+                    brightness={brightness}
+                    audio={audio}
+                    appVersion={appVersion}
+                    updateInfo={updateInfo}
+                    setUpdateInfo={setUpdateInfo}
+                    updateProgress={updateProgress}
+                    setUpdateProgress={setUpdateProgress}
+                    checkingUpdates={checkingUpdates}
+                    setCheckingUpdates={setCheckingUpdates}
+                    installingUpdate={installingUpdate}
+                    setInstallingUpdate={setInstallingUpdate}
+                    updateError={updateError}
+                    setUpdateError={setUpdateError}
+                    profileBusy={profileBusy}
+                    exportingDiag={exportingDiag}
+                    setExportingDiag={setExportingDiag}
+                    confirmResetAll={confirmResetAll}
+                    setConfirmResetAll={setConfirmResetAll}
+                    confirmQuitApp={confirmQuitApp}
+                    setConfirmQuitApp={setConfirmQuitApp}
+                    highlightedGroupId={highlightedGroupId}
+                    setSettings={setSettings}
+                    setMonitors={setMonitors}
+                    refreshSystemProbe={refreshSystemProbe}
+                    handleExportProfile={handleExportProfile}
+                    handleImportProfileFile={handleImportProfileFile}
+                    applyOptics={applyOptics}
+                    commitSettings={commitSettings}
+                    setField={setField}
+                    flashStatus={flashStatus}
+                  />
+                )}
+              </div>
+            </main>
+          </div>
         </div>
       </div>
     </div>

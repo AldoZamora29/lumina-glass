@@ -13,7 +13,14 @@ import { createTranslator, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
 import type { AppSettings } from "../../../shared/settings";
 import type { DockItemDto } from "../../dock/DockApp";
-import { SectionHeader, SettingSlider, SettingToggle } from "../components";
+import {
+  SectionHeader,
+  SettingRow,
+  SettingSegmented,
+  SettingSlider,
+  SettingToggle,
+  SettingsGroup,
+} from "../components";
 import type { MonitorInfoDto } from "../types";
 
 export interface DockSectionProps {
@@ -24,6 +31,7 @@ export interface DockSectionProps {
   monitors: MonitorInfoDto[];
   pinnedDockApps: DockItemDto[];
   stackPathDraft: string;
+  highlightedGroupId?: string | null;
   setStackPathDraft: Dispatch<SetStateAction<string>>;
   stackViewModeDraft: "grid" | "list";
   setStackViewModeDraft: Dispatch<SetStateAction<"grid" | "list">>;
@@ -46,6 +54,7 @@ export function DockSection({
   monitors,
   pinnedDockApps,
   stackPathDraft,
+  highlightedGroupId,
   setStackPathDraft,
   stackViewModeDraft,
   setStackViewModeDraft,
@@ -69,7 +78,7 @@ export function DockSection({
         action={
           <button
             type="button"
-            className="shelf-seg-btn"
+            className="shelf-seg-btn glass-press"
             onClick={() => {
               void invoke<AppSettings>("restore_windows_taskbar")
                 .then((saved) => {
@@ -86,116 +95,46 @@ export function DockSection({
         }
       />
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("dock.behaviorCard")}</div>
-        <div className="settings-toggle-list">
-          <SettingToggle
-            label={t("dock.enabledLabel")}
-            desc={t("dock.enabledDesc")}
-            checked={settings.dockEnabled}
-            onChange={(v) =>
-              commitSettings({
-                ...settings,
-                dockEnabled: v,
-                dockHideTaskbar: v ? settings.dockHideTaskbar : false,
-              })
-            }
-          />
-          <SettingToggle
-            label={t("dock.hideTaskbarLabel")}
-            desc={t("dock.hideTaskbarDesc")}
-            checked={settings.dockHideTaskbar}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("dockHideTaskbar", v)}
-          />
-          <SettingToggle
-            label={t("dock.magLabel")}
-            desc={t("dock.magDesc")}
-            checked={settings.dockMagnification}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("dockMagnification", v)}
-          />
-          <SettingToggle
-            label={t("dock.liquidDeformLabel")}
-            desc={t("dock.liquidDeformDesc")}
-            checked={settings.dockLiquidDeform}
-            disabled={!settings.dockEnabled || !settings.dockMagnification}
-            onChange={(v) => setField("dockLiquidDeform", v)}
-          />
-          <SettingToggle
-            label={t("dock.winKeyLabel")}
-            desc={t("dock.winKeyDesc")}
-            checked={settings.dockInterceptWinKey}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("dockInterceptWinKey", v)}
-          />
-          <SettingToggle
-            label={t("dock.trayLabel")}
-            desc={t("dock.trayDesc")}
-            checked={settings.dockShowStatusTray}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("dockShowStatusTray", v)}
-          />
-          <SettingToggle
-            label={t("dock.clock24hLabel")}
-            desc={t("dock.clock24hDesc")}
-            checked={settings.dockClock24h}
-            disabled={!settings.dockEnabled && !settings.notchEnabled}
-            onChange={(v) => setField("dockClock24h", v)}
-          />
-          <SettingToggle
-            label={t("dock.launchpadMetricsLabel")}
-            desc={t("dock.launchpadMetricsDesc")}
-            checked={settings.launchpadShowMetrics}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("launchpadShowMetrics", v)}
-          />
+      {/* Visual Style & Display Mode */}
+      <SettingsGroup
+        id="dock-style"
+        title={t("dock.quickLookCard")}
+        index={0}
+        highlighted={highlightedGroupId === "dock-style"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="settings-toggle-grid-2">
+            <SettingToggle
+              compact
+              label={t("dock.enabledLabel")}
+              desc={t("dock.enabledDesc")}
+              checked={settings.dockEnabled}
+              onChange={(v) =>
+                commitSettings({
+                  ...settings,
+                  dockEnabled: v,
+                  dockHideTaskbar: v ? settings.dockHideTaskbar : false,
+                })
+              }
+            />
+            <SettingToggle
+              compact
+              label={t("dock.hideTaskbarLabel")}
+              desc={t("dock.hideTaskbarDesc")}
+              checked={settings.dockHideTaskbar}
+              disabled={!settings.dockEnabled}
+              onChange={(v) => setField("dockHideTaskbar", v)}
+            />
+          </div>
+
           <div
             style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              padding: "6px 8px",
+              display: "grid",
+              gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+              gap: 8,
               opacity: settings.dockEnabled ? 1 : 0.45,
             }}
           >
-            <div>
-              <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
-                {t("dock.monitorLabel")}
-              </div>
-              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
-                {t("dock.monitorDesc")}
-              </div>
-            </div>
-            <select
-              className="settings-select"
-              disabled={!settings.dockEnabled}
-              value={settings.dockMonitorIndex ?? -1}
-              onChange={(e) => setField("dockMonitorIndex", Number(e.target.value))}
-            >
-              <option value={-1}>{t("dock.monitorPrimary")}</option>
-              {monitors.map((m) => (
-                <option key={`${m.index}-${m.deviceName}`} value={m.index}>
-                  {m.label || t("dock.monitorFallback", { index: m.index + 1 })} ({m.w}×{m.h})
-                </option>
-              ))}
-            </select>
-          </div>
-          <SettingToggle
-            label={t("dock.duplicateSecondaryLabel")}
-            desc={t("dock.duplicateSecondaryDesc")}
-            checked={Boolean(settings.dockDuplicateSecondary)}
-            disabled={!settings.dockEnabled}
-            onChange={(v) => setField("dockDuplicateSecondary", v)}
-          />
-        </div>
-      </div>
-
-      <div className="settings-card">
-        <div className="settings-card-title">{t("dock.visualStyleCard")}</div>
-        <div style={{ opacity: settings.dockEnabled ? 1 : 0.45 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
             {(
               [
                 {
@@ -224,81 +163,123 @@ export function DockSection({
                 }`}
                 onClick={() => setField("dockVisualStyle", styleOpt.id)}
               >
-                <div style={{ fontSize: 12.5, fontWeight: 650, marginBottom: 2 }}>
+                <div style={{ fontSize: 12.2, fontWeight: 650, marginBottom: 2 }}>
                   {styleOpt.title}
                 </div>
-                <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.58)", lineHeight: 1.35 }}>
+                <div style={{ fontSize: 10.2, color: "rgba(255,255,255,0.58)", lineHeight: 1.32 }}>
                   {styleOpt.desc}
                 </div>
               </button>
             ))}
           </div>
-        </div>
-      </div>
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("dock.displayModeCard")}</div>
-        <div style={{ opacity: settings.dockEnabled ? 1 : 0.45 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            {(
-              [
-                {
-                  id: "fixed",
-                  title: t("dock.modeFixedTitle"),
-                  desc: t("dock.modeFixedDesc"),
-                },
-                {
-                  id: "smart",
-                  title: t("dock.modeSmartTitle"),
-                  desc: t("dock.modeSmartDesc"),
-                },
-              ] as const
-            ).map((mode) => (
-              <button
-                key={mode.id}
-                type="button"
-                disabled={!settings.dockEnabled}
-                className={`settings-preset-card ${
-                  settings.dockDisplayMode === mode.id ? "active" : ""
-                }`}
-                onClick={() =>
-                  commitSettings({
-                    ...settingsRef.current,
-                    dockDisplayMode: mode.id,
-                    dockAutoHide: mode.id === "smart",
-                  })
-                }
-              >
-                <div style={{ fontSize: 12.5, fontWeight: 650, marginBottom: 2 }}>
-                  {mode.title}
-                </div>
-                <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.58)", lineHeight: 1.35 }}>
-                  {mode.desc}
-                </div>
-              </button>
-            ))}
-          </div>
-          {settings.dockDisplayMode === "smart" && (
-            <div className="settings-confirm-enter" style={{ marginTop: 12 }}>
-              <SettingSlider
-                label={t("dock.smartDelayLabel")}
-                hint={t("dock.smartDelayHint")}
-                value={settings.dockSmartHideDelayMs}
-                min={300}
-                max={15000}
-                step={100}
-                digits={0}
-                suffix=" ms"
-                disabled={!settings.dockEnabled}
-                onChange={(v) => setField("dockSmartHideDelayMs", Math.round(v))}
-              />
+          <div style={{ opacity: settings.dockEnabled ? 1 : 0.45 }}>
+            <div style={{ fontSize: 11, fontWeight: 650, color: "rgba(255,255,255,0.68)", marginBottom: 6 }}>
+              {t("dock.displayModeCard")}
             </div>
-          )}
+            <SettingSegmented<"fixed" | "smart">
+              fullWidth
+              ariaLabel={t("dock.displayModeCard")}
+              disabled={!settings.dockEnabled}
+              value={settings.dockDisplayMode === "smart" ? "smart" : "fixed"}
+              onChange={(mode) =>
+                commitSettings({
+                  ...settingsRef.current,
+                  dockDisplayMode: mode,
+                  dockAutoHide: mode === "smart",
+                })
+              }
+              options={[
+                { value: "fixed", label: t("dock.modeFixedTitle") },
+                { value: "smart", label: t("dock.modeSmartTitle") },
+              ]}
+            />
+            {settings.dockDisplayMode === "smart" && (
+              <div className="settings-confirm-enter" style={{ marginTop: 10 }}>
+                <SettingSlider
+                  label={t("dock.smartDelayLabel")}
+                  hint={t("dock.smartDelayHint")}
+                  value={settings.dockSmartHideDelayMs}
+                  min={300}
+                  max={15000}
+                  step={100}
+                  digits={0}
+                  suffix=" ms"
+                  disabled={!settings.dockEnabled}
+                  onChange={(v) => setField("dockSmartHideDelayMs", Math.round(v))}
+                />
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      </SettingsGroup>
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("dock.dimensionsCard")}</div>
+      {/* Interaction & Tray */}
+      <SettingsGroup
+        id="dock-behavior"
+        title={t("dock.interactionCard")}
+        index={1}
+        highlighted={highlightedGroupId === "dock-behavior"}
+      >
+        <div className="settings-toggle-grid-2">
+          <SettingToggle
+            compact
+            label={t("dock.magLabel")}
+            desc={t("dock.magDesc")}
+            checked={settings.dockMagnification}
+            disabled={!settings.dockEnabled}
+            onChange={(v) => setField("dockMagnification", v)}
+          />
+          <SettingToggle
+            compact
+            label={t("dock.liquidDeformLabel")}
+            desc={t("dock.liquidDeformDesc")}
+            checked={settings.dockLiquidDeform}
+            disabled={!settings.dockEnabled || !settings.dockMagnification}
+            onChange={(v) => setField("dockLiquidDeform", v)}
+          />
+          <SettingToggle
+            compact
+            label={t("dock.winKeyLabel")}
+            desc={t("dock.winKeyDesc")}
+            checked={settings.dockInterceptWinKey}
+            disabled={!settings.dockEnabled}
+            onChange={(v) => setField("dockInterceptWinKey", v)}
+          />
+          <SettingToggle
+            compact
+            label={t("dock.trayLabel")}
+            desc={t("dock.trayDesc")}
+            checked={settings.dockShowStatusTray}
+            disabled={!settings.dockEnabled}
+            onChange={(v) => setField("dockShowStatusTray", v)}
+          />
+          <SettingToggle
+            compact
+            label={t("dock.clock24hLabel")}
+            desc={t("dock.clock24hDesc")}
+            checked={settings.dockClock24h}
+            disabled={!settings.dockEnabled && !settings.notchEnabled}
+            onChange={(v) => setField("dockClock24h", v)}
+          />
+          <SettingToggle
+            compact
+            label={t("dock.launchpadMetricsLabel")}
+            desc={t("dock.launchpadMetricsDesc")}
+            checked={settings.launchpadShowMetrics}
+            disabled={!settings.dockEnabled}
+            onChange={(v) => setField("launchpadShowMetrics", v)}
+          />
+        </div>
+      </SettingsGroup>
+
+      {/* Dimensions & Animation */}
+      <SettingsGroup
+        id="dock-dimensions"
+        title={t("dock.dimensionsCard")}
+        index={2}
+        highlighted={highlightedGroupId === "dock-dimensions"}
+      >
         <div className="settings-grid-2">
           <SettingSlider
             label={t("dock.iconSizeLabel")}
@@ -353,13 +334,53 @@ export function DockSection({
             onChange={(v) => setField("animationSpeed", v)}
           />
         </div>
-      </div>
+      </SettingsGroup>
+
+      {/* Monitors */}
+      <SettingsGroup
+        id="dock-monitors"
+        title={t("dock.monitorsCard")}
+        index={3}
+        highlighted={highlightedGroupId === "dock-monitors"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <SettingRow
+            label={t("dock.monitorLabel")}
+            desc={t("dock.monitorDesc")}
+            disabled={!settings.dockEnabled}
+          >
+            <select
+              className="settings-select"
+              disabled={!settings.dockEnabled}
+              value={settings.dockMonitorIndex ?? -1}
+              onChange={(e) => setField("dockMonitorIndex", Number(e.target.value))}
+            >
+              <option value={-1}>{t("dock.monitorPrimary")}</option>
+              {monitors.map((m) => (
+                <option key={`${m.index}-${m.deviceName}`} value={m.index}>
+                  {m.label || t("dock.monitorFallback", { index: m.index + 1 })} ({m.w}×{m.h})
+                </option>
+              ))}
+            </select>
+          </SettingRow>
+          <SettingToggle
+            compact
+            label={t("dock.duplicateSecondaryLabel")}
+            desc={t("dock.duplicateSecondaryDesc")}
+            checked={Boolean(settings.dockDuplicateSecondary)}
+            disabled={!settings.dockEnabled}
+            onChange={(v) => setField("dockDuplicateSecondary", v)}
+          />
+        </div>
+      </SettingsGroup>
 
       {/* Pinned Dock Apps Manager */}
-      <div className="settings-card">
-        <div className="settings-card-title">
-          {t("dock.pinnedCard", { count: pinnedDockApps.length })}
-        </div>
+      <SettingsGroup
+        id="dock-pins"
+        title={t("dock.pinnedCard", { count: pinnedDockApps.length })}
+        index={4}
+        highlighted={highlightedGroupId === "dock-pins"}
+      >
         {pinnedDockApps.length === 0 ? (
           <div style={{ fontSize: 12, color: "rgba(255,255,255,0.55)" }}>
             {t("dock.pinnedEmpty")}
@@ -369,8 +390,7 @@ export function DockSection({
             {pinnedDockApps.map((item, idx) => (
               <div
                 key={item.id}
-                className="settings-pin-row stagger-item"
-                style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
+                className="settings-pin-row"
               >
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   {item.iconDataUrl ? (
@@ -435,16 +455,16 @@ export function DockSection({
             ))}
           </div>
         )}
-      </div>
+      </SettingsGroup>
 
       {/* Dock Stacks Manager */}
-      <div className="settings-card">
-        <div className="settings-card-title">
-          {t("dock.stacksCard", { count: (settings.dockStacks ?? []).length })}
-        </div>
-        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.54)", marginBottom: 10 }}>
-          {t("dock.stacksDesc")}
-        </div>
+      <SettingsGroup
+        id="dock-stacks"
+        title={t("dock.stacksCard", { count: (settings.dockStacks ?? []).length })}
+        description={t("dock.stacksDesc")}
+        index={5}
+        highlighted={highlightedGroupId === "dock-stacks"}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -460,22 +480,15 @@ export function DockSection({
             onChange={(e) => setStackPathDraft(e.target.value)}
             style={{ flex: 1, minWidth: 220 }}
           />
-          <div style={{ display: "flex", gap: 4 }}>
-            <button
-              type="button"
-              className={`shelf-seg-btn ${stackViewModeDraft === "grid" ? "active" : ""}`}
-              onClick={() => setStackViewModeDraft("grid")}
-            >
-              {t("dock.viewGrid")}
-            </button>
-            <button
-              type="button"
-              className={`shelf-seg-btn ${stackViewModeDraft === "list" ? "active" : ""}`}
-              onClick={() => setStackViewModeDraft("list")}
-            >
-              {t("dock.viewList")}
-            </button>
-          </div>
+          <SettingSegmented<"grid" | "list">
+            ariaLabel={t("dock.toggleStackView")}
+            value={stackViewModeDraft}
+            onChange={setStackViewModeDraft}
+            options={[
+              { value: "grid", label: t("dock.viewGrid") },
+              { value: "list", label: t("dock.viewList") },
+            ]}
+          />
           <button
             type="submit"
             className="shelf-seg-btn active"
@@ -491,12 +504,8 @@ export function DockSection({
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {(settings.dockStacks ?? []).map((st, idx) => (
-              <div
-                key={st.id}
-                className="settings-pin-row stagger-item"
-                style={{ ["--stagger-i" as string]: Math.min(idx, 10) }}
-              >
+            {(settings.dockStacks ?? []).map((st) => (
+              <div key={st.id} className="settings-pin-row">
                 <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                   <Folder size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
                   <div style={{ minWidth: 0 }}>
@@ -539,7 +548,7 @@ export function DockSection({
             ))}
           </div>
         )}
-      </div>
+      </SettingsGroup>
     </div>
   );
 }

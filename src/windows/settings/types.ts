@@ -17,7 +17,14 @@ import type { Diagnostics } from "../notch/MetricsTab";
 
 export type { Diagnostics };
 
-export type SettingsSection = "optics" | "dock" | "notch" | "edge" | "widgets" | "system";
+export type SettingsSection =
+  | "overview"
+  | "optics"
+  | "dock"
+  | "notch"
+  | "edge"
+  | "widgets"
+  | "system";
 export type SettingsOrigin = "notch" | "dock" | "center";
 
 export interface BrightnessProbe {
@@ -82,12 +89,12 @@ export function parseOrigin(origin?: string | null): SettingsOrigin {
 
 export function getOriginCapsule(origin: SettingsOrigin, w: number, h: number): GlassCapsule {
   if (origin === "notch") {
-    return { x: (w - 190) / 2, y: 6, w: 190, h: 42, radius: 22 };
+    return { x: (w - 200) / 2, y: 6, w: 200, h: 42, radius: 24 };
   }
   if (origin === "dock") {
-    return { x: (w - 220) / 2, y: h - 52, w: 220, h: 46, radius: 22 };
+    return { x: (w - 224) / 2, y: h - 52, w: 224, h: 46, radius: 24 };
   }
-  return { x: (w - 260) / 2, y: (h - 180) / 2, w: 260, h: 180, radius: 28 };
+  return { x: (w - 340) / 2, y: (h - 240) / 2, w: 340, h: 240, radius: 28 };
 }
 
 export function applyShellEmergeStyle(
@@ -98,18 +105,20 @@ export function applyShellEmergeStyle(
   contentAlpha: number
 ) {
   if (!el) return;
-  const cW = Math.max(0, Math.min(1, pW));
-  const cY = Math.max(0, Math.min(1, pY));
-  const overW = pW > 1 ? Math.min(0.015, (pW - 1) * 0.65) : 0;
-  const overY = pY > 1 ? Math.min(0.015, (pY - 1) * 0.65) : 0;
-  const scaleX = (origin === "center" ? 0.84 + 0.16 * cW : 0.74 + 0.26 * cW) + overW;
-  const scaleY = (origin === "center" ? 0.88 + 0.12 * cY : 0.66 + 0.34 * cY) + overY;
+  const p = Math.max(0, Math.min(1, Math.min(pW, pY)));
+  const maxP = Math.max(pW, pY);
+  const overshoot = maxP > 1 ? Math.min(0.012, (maxP - 1) * 0.55) : 0;
+  const scale = 0.93 + 0.07 * p + overshoot;
   const translateY =
-    origin === "notch" ? (1 - cY) * -20 : origin === "dock" ? (1 - cY) * 20 : 0;
+    origin === "notch"
+      ? -16 * (1 - p)
+      : origin === "dock"
+      ? 18 * (1 - p)
+      : 12 * (1 - p);
   el.style.transformOrigin =
     origin === "notch" ? "50% 0%" : origin === "dock" ? "50% 100%" : "50% 50%";
   el.style.willChange = "transform, opacity";
-  el.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scaleX.toFixed(4)}, ${scaleY.toFixed(4)})`;
+  el.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`;
   el.style.opacity = Math.max(0, Math.min(1, contentAlpha)).toFixed(3);
 }
 
@@ -123,6 +132,7 @@ export function extractFolderName(rawPath: string, fallback = "Carpeta"): string
 export const HOURS_24 = Array.from({ length: 24 }, (_, h) => h);
 
 export const VALID_SECTIONS: SettingsSection[] = [
+  "overview",
   "optics",
   "dock",
   "notch",
@@ -135,7 +145,7 @@ export function parseInitialSection(tab: string | null): SettingsSection {
   if (tab && (VALID_SECTIONS as string[]).includes(tab)) {
     return tab as SettingsSection;
   }
-  return "optics";
+  return "overview";
 }
 
 export interface SwatchDef {

@@ -8,7 +8,14 @@ import {
 import { createTranslator, type ResolvedLanguage } from "../../../shared/i18n";
 import { SETTINGS_I18N } from "../../../shared/i18n/settings";
 import { DEFAULT_APP_SETTINGS, type AppSettings } from "../../../shared/settings";
-import { SectionHeader, SettingSlider, SettingToggle } from "../components";
+import {
+  SectionHeader,
+  SettingRow,
+  SettingSegmented,
+  SettingSlider,
+  SettingToggle,
+  SettingsGroup,
+} from "../components";
 import {
   HOURS_24,
   getAccentSwatches,
@@ -22,6 +29,7 @@ export interface OpticsSectionProps {
   settings: AppSettings;
   settingsRef: MutableRefObject<AppSettings>;
   activePresetId: string | null;
+  highlightedGroupId?: string | null;
   applyOptics: (next: GlassOptics, persist?: boolean) => void;
   updateOpticField: <K extends keyof GlassOptics>(key: K, val: GlassOptics[K]) => void;
   setField: <K extends keyof AppSettings>(key: K, val: AppSettings[K]) => void;
@@ -35,6 +43,7 @@ export function OpticsSection({
   settings,
   settingsRef,
   activePresetId,
+  highlightedGroupId,
   applyOptics,
   updateOpticField,
   setField,
@@ -44,6 +53,7 @@ export function OpticsSection({
   const t = useMemo(() => createTranslator(SETTINGS_I18N, lang), [lang]);
   const accentSwatches = useMemo(() => getAccentSwatches(lang), [lang]);
   const tintSwatches = useMemo(() => getTintSwatches(lang), [lang]);
+  const isSolid = settings.performanceMode === "solid";
 
   return (
     <div className="settings-stack">
@@ -53,7 +63,7 @@ export function OpticsSection({
         action={
           <button
             type="button"
-            className="shelf-seg-btn"
+            className="shelf-seg-btn glass-press"
             onClick={() => {
               const resetOptics = { ...DEFAULT_OPTICS };
               applyOptics(resetOptics, false);
@@ -75,59 +85,65 @@ export function OpticsSection({
         }
       />
 
-      {/* Live Glass Preview Banner */}
-      <div
-        className="settings-preview-banner"
-        style={{
-          background: `radial-gradient(circle at 18% 30%, ${settings.accentColor}44, transparent 52%), radial-gradient(circle at 82% 70%, #a855f744, transparent 55%), linear-gradient(135deg, #101829, #1c132b)`,
-        }}
+      {/* Preview + Material Presets */}
+      <SettingsGroup
+        id="optics-preview"
+        title={t("optics.presetsCard")}
+        index={0}
+        highlighted={highlightedGroupId === "optics-preview"}
       >
         <div
-          className="settings-preview-pill"
+          className="settings-preview-banner"
           style={{
-            background: `${optics.tintHex}${Math.round(
-              Math.min(0.92, Math.max(0.2, optics.tintAlpha)) * 255
-            )
-              .toString(16)
-              .padStart(2, "0")}`,
-            backdropFilter: `blur(${(optics.blur * 11).toFixed(1)}px) saturate(${(
-              optics.saturation * 100
-            ).toFixed(0)}%)`,
-            boxShadow: `inset 0 1px 0 rgba(255,255,255,${Math.min(
-              0.55,
-              0.14 * optics.rimStrength
-            ).toFixed(2)}), 0 12px ${Math.round(28 * optics.shadowStrength)}px rgba(0,0,0,0.55)`,
-            borderColor: `rgba(255,255,255,${Math.min(
-              0.45,
-              0.14 + 0.1 * optics.rimStrength
-            ).toFixed(2)})`,
+            marginBottom: 12,
+            background: `radial-gradient(circle at 18% 30%, ${settings.accentColor}44, transparent 52%), radial-gradient(circle at 82% 70%, #a855f744, transparent 55%), linear-gradient(135deg, #101829, #1c132b)`,
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span
-              style={{
-                width: 10,
-                height: 10,
-                borderRadius: "50%",
-                background: settings.accentColor,
-                boxShadow: `0 0 10px ${settings.accentColor}`,
-              }}
-            />
-            <span style={{ fontSize: 13, fontWeight: 650 }}>{t("optics.previewTitle")}</span>
-          </div>
-          <div style={{ fontSize: 11, color: "rgba(255,255,255,0.68)" }} className="tabular-nums">
-            {t("optics.previewStats", {
-              blur: optics.blur.toFixed(2),
-              refraction: optics.refraction.toFixed(2),
-              chromatic: optics.chromatic.toFixed(2),
-            })}
+          <div
+            className="settings-preview-pill"
+            style={{
+              background: `${optics.tintHex}${Math.round(
+                Math.min(0.92, Math.max(0.2, optics.tintAlpha)) * 255
+              )
+                .toString(16)
+                .padStart(2, "0")}`,
+              backdropFilter: isSolid
+                ? undefined
+                : `blur(${(optics.blur * 11).toFixed(1)}px) saturate(${(
+                    optics.saturation * 100
+                  ).toFixed(0)}%)`,
+              boxShadow: `inset 0 1px 0 rgba(255,255,255,${Math.min(
+                0.55,
+                0.14 * optics.rimStrength
+              ).toFixed(2)}), 0 12px ${Math.round(28 * optics.shadowStrength)}px rgba(0,0,0,0.55)`,
+              borderColor: `rgba(255,255,255,${Math.min(
+                0.45,
+                0.14 + 0.1 * optics.rimStrength
+              ).toFixed(2)})`,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: "50%",
+                  background: settings.accentColor,
+                  boxShadow: `0 0 10px ${settings.accentColor}`,
+                }}
+              />
+              <span style={{ fontSize: 13, fontWeight: 650 }}>{t("optics.previewTitle")}</span>
+            </div>
+            <div style={{ fontSize: 11, color: "rgba(255,255,255,0.68)" }} className="tabular-nums">
+              {t("optics.previewStats", {
+                blur: optics.blur.toFixed(2),
+                refraction: optics.refraction.toFixed(2),
+                chromatic: optics.chromatic.toFixed(2),
+              })}
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Material Presets */}
-      <div className="settings-card">
-        <div className="settings-card-title">{t("optics.presetsCard")}</div>
         <div className="settings-preset-grid">
           {OPTICS_PRESETS.map((preset) => {
             const loc = getLocalizedOpticsPreset(preset, lang);
@@ -151,11 +167,80 @@ export function OpticsSection({
             );
           })}
         </div>
+      </SettingsGroup>
+
+      {/* Base Tint & Global Accent */}
+      <div
+        data-settings-group="optics-colors"
+        className={`settings-grid-2 settings-cascade-item${
+          highlightedGroupId === "optics-colors" ? " search-highlight" : ""
+        }`}
+        style={{ ["--stagger-i" as string]: 1 }}
+      >
+        <div className="settings-group">
+          <div className="settings-group-header">
+            <div className="settings-group-title">{t("optics.tintCard")}</div>
+          </div>
+          <div className="settings-swatch-row">
+            {tintSwatches.map((sw) => (
+              <button
+                key={sw.hex}
+                type="button"
+                title={sw.name}
+                className={`settings-swatch ${
+                  optics.tintHex.toLowerCase() === sw.hex ? "active" : ""
+                }`}
+                style={{ background: sw.hex }}
+                onClick={() => updateOpticField("tintHex", sw.hex)}
+              />
+            ))}
+            <label className="settings-color-picker" title={t("optics.pickCustomColor")}>
+              <input
+                type="color"
+                value={optics.tintHex}
+                onChange={(e) => updateOpticField("tintHex", e.target.value)}
+              />
+              <span>{optics.tintHex}</span>
+            </label>
+          </div>
+        </div>
+
+        <div className="settings-group">
+          <div className="settings-group-header">
+            <div className="settings-group-title">{t("optics.accentCard")}</div>
+          </div>
+          <div className="settings-swatch-row">
+            {accentSwatches.map((sw) => (
+              <button
+                key={sw.hex}
+                type="button"
+                title={sw.name}
+                className={`settings-swatch ${
+                  settings.accentColor.toLowerCase() === sw.hex ? "active" : ""
+                }`}
+                style={{ background: sw.hex }}
+                onClick={() => setField("accentColor", sw.hex)}
+              />
+            ))}
+            <label className="settings-color-picker" title={t("optics.pickCustomColor")}>
+              <input
+                type="color"
+                value={settings.accentColor}
+                onChange={(e) => setField("accentColor", e.target.value)}
+              />
+              <span>{settings.accentColor}</span>
+            </label>
+          </div>
+        </div>
       </div>
 
       {/* Shader Sliders */}
-      <div className="settings-card">
-        <div className="settings-card-title">{t("optics.shaderCard")}</div>
+      <SettingsGroup
+        id="optics-shader"
+        title={t("optics.shaderCard")}
+        index={2}
+        highlighted={highlightedGroupId === "optics-shader"}
+      >
         <div className="settings-grid-2">
           <SettingSlider
             label={t("optics.blurLabel")}
@@ -231,6 +316,23 @@ export function OpticsSection({
             step={0.05}
             onChange={(v) => updateOpticField("shadowStrength", v)}
           />
+        </div>
+      </SettingsGroup>
+
+      {/* Reactivity & Adaptive Glass */}
+      <SettingsGroup
+        id="optics-reactivity"
+        title={t("optics.reactivityCard")}
+        index={3}
+        highlighted={highlightedGroupId === "optics-reactivity"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          <SettingToggle
+            label={t("optics.musicReactiveLabel")}
+            desc={t("optics.musicReactiveDesc")}
+            checked={settings.musicReactiveGlass}
+            onChange={(v) => setField("musicReactiveGlass", v)}
+          />
           <SettingSlider
             label={t("optics.mediaBgLabel")}
             hint={t("optics.mediaBgHint")}
@@ -242,48 +344,32 @@ export function OpticsSection({
             suffix="%"
             onChange={(v) => setField("mediaArtBgOpacity", Math.round(v) / 100)}
           />
+          <SettingRow
+            label={t("optics.adaptiveLabel")}
+            desc={t("optics.adaptiveDesc")}
+          >
+            <SettingSegmented<AppSettings["adaptiveGlassColor"]>
+              ariaLabel={t("optics.adaptiveLabel")}
+              value={(settings.adaptiveGlassColor ?? "off") as AppSettings["adaptiveGlassColor"]}
+              onChange={(val) => setField("adaptiveGlassColor", val)}
+              options={[
+                { value: "off", label: t("optics.adaptiveOff") },
+                { value: "media", label: t("optics.adaptiveMedia") },
+                { value: "wallpaper", label: t("optics.adaptiveWallpaper") },
+              ]}
+            />
+          </SettingRow>
         </div>
-        <div className="settings-toggle-list" style={{ marginTop: 12 }}>
-          <SettingToggle
-            label={t("optics.musicReactiveLabel")}
-            desc={t("optics.musicReactiveDesc")}
-            checked={settings.musicReactiveGlass}
-            onChange={(v) => setField("musicReactiveGlass", v)}
-          />
-        </div>
-
-        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid rgba(255,255,255,0.08)" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 600, color: "rgba(255,255,255,0.9)" }}>
-                {t("optics.adaptiveLabel")}
-              </div>
-              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
-                {t("optics.adaptiveDesc")}
-              </div>
-            </div>
-            <select
-              className="settings-select"
-              value={settings.adaptiveGlassColor ?? "off"}
-              onChange={(e) =>
-                setField(
-                  "adaptiveGlassColor",
-                  e.target.value as AppSettings["adaptiveGlassColor"]
-                )
-              }
-            >
-              <option value="off">{t("optics.adaptiveOff")}</option>
-              <option value="media">{t("optics.adaptiveMedia")}</option>
-              <option value="wallpaper">{t("optics.adaptiveWallpaper")}</option>
-            </select>
-          </div>
-        </div>
-      </div>
+      </SettingsGroup>
 
       {/* Automatic Profiles */}
-      <div className="settings-card">
-        <div className="settings-card-title">{t("optics.autoProfilesCard")}</div>
-        <div className="settings-toggle-list">
+      <SettingsGroup
+        id="optics-profiles"
+        title={t("optics.autoProfilesCard")}
+        index={4}
+        highlighted={highlightedGroupId === "optics-profiles"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <SettingToggle
             label={t("optics.scheduleLabel")}
             desc={t("optics.scheduleDesc")}
@@ -294,8 +380,8 @@ export function OpticsSection({
             <div
               className="settings-grid-2 settings-confirm-enter"
               style={{
-                padding: "8px 10px",
-                borderRadius: 10,
+                padding: "10px 12px",
+                borderRadius: 12,
                 background: "rgba(255,255,255,0.035)",
                 border: "1px solid rgba(255,255,255,0.08)",
               }}
@@ -366,75 +452,24 @@ export function OpticsSection({
               </label>
             </div>
           )}
-          <SettingToggle
-            label={t("optics.gameModeLabel")}
-            desc={t("optics.gameModeDesc")}
-            checked={Boolean(settings.autoGameModeEnabled)}
-            onChange={(v) => setField("autoGameModeEnabled", v)}
-          />
-          <SettingToggle
-            label={t("optics.batteryOpticsLabel")}
-            desc={t("optics.batteryOpticsDesc")}
-            checked={Boolean(settings.autoBatteryOpticsEnabled)}
-            onChange={(v) => setField("autoBatteryOpticsEnabled", v)}
-          />
-        </div>
-      </div>
-
-      {/* Colors */}
-      <div className="settings-grid-2">
-        <div className="settings-card">
-          <div className="settings-card-title">{t("optics.tintCard")}</div>
-          <div className="settings-swatch-row">
-            {tintSwatches.map((sw) => (
-              <button
-                key={sw.hex}
-                type="button"
-                title={sw.name}
-                className={`settings-swatch ${
-                  optics.tintHex.toLowerCase() === sw.hex ? "active" : ""
-                }`}
-                style={{ background: sw.hex }}
-                onClick={() => updateOpticField("tintHex", sw.hex)}
-              />
-            ))}
-            <label className="settings-color-picker" title={t("optics.pickCustomColor")}>
-              <input
-                type="color"
-                value={optics.tintHex}
-                onChange={(e) => updateOpticField("tintHex", e.target.value)}
-              />
-              <span>{optics.tintHex}</span>
-            </label>
+          <div className="settings-toggle-grid-2">
+            <SettingToggle
+              compact
+              label={t("optics.gameModeLabel")}
+              desc={t("optics.gameModeDesc")}
+              checked={Boolean(settings.autoGameModeEnabled)}
+              onChange={(v) => setField("autoGameModeEnabled", v)}
+            />
+            <SettingToggle
+              compact
+              label={t("optics.batteryOpticsLabel")}
+              desc={t("optics.batteryOpticsDesc")}
+              checked={Boolean(settings.autoBatteryOpticsEnabled)}
+              onChange={(v) => setField("autoBatteryOpticsEnabled", v)}
+            />
           </div>
         </div>
-
-        <div className="settings-card">
-          <div className="settings-card-title">{t("optics.accentCard")}</div>
-          <div className="settings-swatch-row">
-            {accentSwatches.map((sw) => (
-              <button
-                key={sw.hex}
-                type="button"
-                title={sw.name}
-                className={`settings-swatch ${
-                  settings.accentColor.toLowerCase() === sw.hex ? "active" : ""
-                }`}
-                style={{ background: sw.hex }}
-                onClick={() => setField("accentColor", sw.hex)}
-              />
-            ))}
-            <label className="settings-color-picker" title={t("optics.pickCustomColor")}>
-              <input
-                type="color"
-                value={settings.accentColor}
-                onChange={(e) => setField("accentColor", e.target.value)}
-              />
-              <span>{settings.accentColor}</span>
-            </label>
-          </div>
-        </div>
-      </div>
+      </SettingsGroup>
     </div>
   );
 }

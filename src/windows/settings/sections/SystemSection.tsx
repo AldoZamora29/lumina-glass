@@ -24,7 +24,14 @@ import {
   type PerformanceMode,
 } from "../../../shared/settings";
 import type { AudioStateDto } from "../../dock/DockApp";
-import { DiagItem, SectionHeader, SettingToggle } from "../components";
+import {
+  DiagItem,
+  SectionHeader,
+  SettingRow,
+  SettingSegmented,
+  SettingToggle,
+  SettingsGroup,
+} from "../components";
 import type {
   AppMemoryStats,
   BrightnessProbe,
@@ -66,6 +73,7 @@ export interface SystemSectionProps {
   setConfirmResetAll: Dispatch<SetStateAction<boolean>>;
   confirmQuitApp: boolean;
   setConfirmQuitApp: Dispatch<SetStateAction<boolean>>;
+  highlightedGroupId?: string | null;
   setSettings: Dispatch<SetStateAction<AppSettings>>;
   setMonitors: Dispatch<SetStateAction<MonitorInfoDto[]>>;
   refreshSystemProbe: () => void;
@@ -109,6 +117,7 @@ export function SystemSection({
   setConfirmResetAll,
   confirmQuitApp,
   setConfirmQuitApp,
+  highlightedGroupId,
   setSettings,
   setMonitors,
   refreshSystemProbe,
@@ -173,93 +182,24 @@ export function SystemSection({
     }, 250);
   };
 
-  const langOptions: Array<{ value: AppLanguage; label: string }> = [
-    { value: "auto", label: t("system.langAuto") },
-    { value: "es", label: t("system.langEs") },
-    { value: "en", label: t("system.langEn") },
-  ];
-
   return (
     <div className="settings-stack">
       <SectionHeader title={t("system.title")} subtitle={t("system.subtitle")} />
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("system.generalCard")}</div>
-        <div className="settings-toggle-list">
-          {/* Interface Language Segmented Selector */}
-          <div
-            className="settings-toggle-row"
-            style={{
-              width: "100%",
-              gap: 12,
-              flexWrap: "wrap",
-              borderRadius: 8,
-            }}
-          >
-            <div style={{ minWidth: 0, display: "flex", alignItems: "center", gap: 8 }}>
-              <Globe size={14} color="var(--accent)" style={{ flexShrink: 0 }} />
-              <div>
-                <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
-                  {t("system.languageLabel")}
-                </div>
-                <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
-                  {t("system.languageDesc")}
-                </div>
-              </div>
+      {/* Performance Profile & Language */}
+      <SettingsGroup
+        id="system-performance"
+        title={t("system.performanceCard")}
+        index={0}
+        highlighted={highlightedGroupId === "system-performance"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 12.4, fontWeight: 600, color: "rgba(255,255,255,0.92)" }}>
+              {t("system.perfModeLabel")}
             </div>
-            <div
-              role="radiogroup"
-              aria-label={t("system.languageLabel")}
-              style={{
-                display: "inline-flex",
-                gap: 4,
-                padding: 3,
-                borderRadius: 9,
-                background: "rgba(255,255,255,0.05)",
-                border: "1px solid rgba(255,255,255,0.09)",
-              }}
-            >
-              {langOptions.map((opt) => {
-                const active = (settings.language ?? "auto") === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    className={`shelf-seg-btn ${active ? "active" : ""}`}
-                    style={{
-                      padding: "4px 10px",
-                      fontSize: 11.5,
-                      borderColor: active ? "var(--accent-border)" : "transparent",
-                    }}
-                    onClick={() => setField("language", opt.value)}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Performance Profile 3-way Selector */}
-          <div
-            className="settings-toggle-row"
-            style={{
-              width: "100%",
-              flexDirection: "column",
-              alignItems: "stretch",
-              gap: 10,
-              borderRadius: 10,
-            }}
-          >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
-                {t("system.perfModeLabel")}
-              </div>
-              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
-                {t("system.perfModeDesc")}
-              </div>
+            <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1, marginBottom: 10 }}>
+              {t("system.perfModeDesc")}
             </div>
             <div
               role="radiogroup"
@@ -278,24 +218,21 @@ export function SystemSection({
                     type="button"
                     role="radio"
                     aria-checked={active}
-                    className={`shelf-seg-btn ${active ? "active" : ""}`}
+                    className={`settings-preset-card${active ? " active" : ""}`}
                     style={{
                       display: "flex",
                       flexDirection: "column",
                       alignItems: "flex-start",
                       textAlign: "left",
-                      padding: "9px 10px",
+                      padding: "10px 11px",
                       gap: 3,
-                      borderRadius: 10,
-                      borderColor: active ? "var(--accent-border)" : "rgba(255,255,255,0.09)",
-                      background: active ? "var(--accent-soft)" : "rgba(255,255,255,0.04)",
                     }}
                     onClick={() => handleSelectPerfMode(opt.value)}
                   >
                     <span
                       style={{
-                        fontSize: 12,
-                        fontWeight: 650,
+                        fontSize: 12.2,
+                        fontWeight: 670,
                         color: active ? "#fff" : "rgba(255,255,255,0.9)",
                       }}
                     >
@@ -303,10 +240,9 @@ export function SystemSection({
                     </span>
                     <span
                       style={{
-                        fontSize: 10,
-                        lineHeight: 1.3,
+                        fontSize: 10.2,
+                        lineHeight: 1.32,
                         color: active ? "rgba(255,255,255,0.78)" : "rgba(255,255,255,0.52)",
-                        whiteSpace: "normal",
                       }}
                     >
                       {opt.desc}
@@ -318,88 +254,104 @@ export function SystemSection({
             {systemRamGb > 0 && systemRamGb <= 8.5 && currentPerfMode === "full" && (
               <div
                 style={{
+                  marginTop: 8,
                   fontSize: 10.5,
                   color: "#fde68a",
                   background: "rgba(250, 204, 21, 0.08)",
                   border: "1px solid rgba(250, 204, 21, 0.25)",
-                  borderRadius: 8,
-                  padding: "6px 9px",
+                  borderRadius: 9,
+                  padding: "6px 10px",
                 }}
               >
                 {t("system.perfLowRamHint", { ram: Math.round(systemRamGb) })}
               </div>
             )}
           </div>
-          <SettingToggle
-            label={t("system.hideFullscreenLabel")}
-            desc={t("system.hideFullscreenDesc")}
-            checked={settings.hideInFullscreen}
-            onChange={(v) => setField("hideInFullscreen", v)}
-          />
-          <SettingToggle
-            label={t("system.startupLabel")}
-            desc={t("system.startupDesc")}
-            checked={settings.launchAtStartup}
-            onChange={(v) => setField("launchAtStartup", v)}
-          />
-          <div
-            className="settings-toggle-row"
-            style={{ width: "100%", gap: 12, flexWrap: "wrap", borderRadius: 8 }}
+
+          <SettingRow
+            icon={<Globe size={14} color="var(--accent)" />}
+            label={t("system.languageLabel")}
+            desc={t("system.languageDesc")}
           >
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 550, color: "rgba(255,255,255,0.92)" }}>
-                {t("system.onboardingTitle")}
-              </div>
-              <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.52)", marginTop: 1 }}>
-                {t("system.onboardingDesc")}
-              </div>
-            </div>
+            <SettingSegmented<AppLanguage>
+              ariaLabel={t("system.languageLabel")}
+              value={(settings.language ?? "auto") as AppLanguage}
+              onChange={(val) => setField("language", val)}
+              options={[
+                { value: "auto", label: t("system.langAuto") },
+                { value: "es", label: t("system.langEs") },
+                { value: "en", label: t("system.langEn") },
+              ]}
+            />
+          </SettingRow>
+        </div>
+      </SettingsGroup>
+
+      {/* Windows Integration & Spotlight */}
+      <SettingsGroup
+        id="system-windows"
+        title={t("system.windowsCard")}
+        index={1}
+        highlighted={highlightedGroupId === "system-windows"}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="settings-toggle-grid-2">
+            <SettingToggle
+              compact
+              label={t("system.hideFullscreenLabel")}
+              desc={t("system.hideFullscreenDesc")}
+              checked={settings.hideInFullscreen}
+              onChange={(v) => setField("hideInFullscreen", v)}
+            />
+            <SettingToggle
+              compact
+              label={t("system.startupLabel")}
+              desc={t("system.startupDesc")}
+              checked={settings.launchAtStartup}
+              onChange={(v) => setField("launchAtStartup", v)}
+            />
+            <SettingToggle
+              compact
+              label={t("system.spotlightLabel")}
+              desc={t("system.spotlightDesc")}
+              checked={Boolean(settings.spotlightEnabled)}
+              onChange={(v) => setField("spotlightEnabled", v)}
+            />
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", paddingLeft: 4 }}>
             <button
               type="button"
-              className="shelf-seg-btn"
-              onClick={() => {
-                void invoke("open_onboarding_window").catch(() => {});
-              }}
+              className="shelf-seg-btn active glass-press"
+              onClick={() => void invoke("toggle_spotlight").catch(() => {})}
+            >
+              <Search size={12} /> {t("system.spotlightOpenBtn")}
+            </button>
+            <button
+              type="button"
+              className="shelf-seg-btn glass-press"
+              onClick={() => void invoke("open_onboarding_window").catch(() => {})}
             >
               <Sparkles size={12} /> {t("system.openOnboardingBtn")}
             </button>
           </div>
         </div>
-      </div>
+      </SettingsGroup>
 
-      <div className="settings-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            marginBottom: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <div className="settings-card-title" style={{ marginBottom: 0 }}>
-            {t("system.updatesCard")}
-          </div>
+      {/* Updates */}
+      <SettingsGroup
+        id="system-updates"
+        title={t("system.updatesCard")}
+        index={2}
+        highlighted={highlightedGroupId === "system-updates"}
+        action={
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span
-              style={{
-                fontSize: 10.5,
-                fontWeight: 600,
-                padding: "2px 8px",
-                borderRadius: 999,
-                background: "rgba(255,255,255,0.08)",
-                border: "1px solid rgba(255,255,255,0.14)",
-                color: "rgba(255,255,255,0.82)",
-              }}
-            >
-              v{appVersion}
-            </span>
+            <span className="settings-version-pill tabular-nums">v{appVersion}</span>
             {updateInfo && (
               <span
                 style={{
-                  fontSize: 10.5,
-                  fontWeight: 600,
+                  fontSize: 10,
+                  fontWeight: 650,
                   padding: "2px 8px",
                   borderRadius: 999,
                   background: updateInfo.updateAvailable
@@ -417,224 +369,202 @@ export function SystemSection({
               </span>
             )}
           </div>
-        </div>
-
-        <div className="settings-toggle-list" style={{ marginBottom: 12 }}>
+        }
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           <SettingToggle
+            compact
             label={t("system.autoCheckLabel")}
             desc={t("system.autoCheckDesc")}
             checked={settings.autoCheckUpdates}
             onChange={(v) => setField("autoCheckUpdates", v)}
           />
-        </div>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="shelf-seg-btn"
-            disabled={checkingUpdates || installingUpdate}
-            onClick={() => {
-              setCheckingUpdates(true);
-              setUpdateError(null);
-              void invoke<UpdateCheckResultDto>("check_for_updates")
-                .then((res) => {
-                  setUpdateInfo(res);
-                  flashStatus(
-                    res.updateAvailable
-                      ? t("toast.updateAvailable", { version: res.latestVersion })
-                      : t("toast.upToDate", { version: res.currentVersion })
-                  );
-                })
-                .catch((err) => {
-                  setUpdateError(String(err));
-                })
-                .finally(() => setCheckingUpdates(false));
-            }}
-          >
-            <RefreshCw
-              size={12}
-              className={checkingUpdates ? "spin-anim" : undefined}
-            />
-            {checkingUpdates ? t("system.checkingBtn") : t("system.checkBtn")}
-          </button>
-
-          {updateInfo && !updateInfo.updateAvailable && !updateError && (
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 5,
-                fontSize: 11.5,
-                color: "#86efac",
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", paddingLeft: 4 }}>
+            <button
+              type="button"
+              className="shelf-seg-btn glass-press"
+              disabled={checkingUpdates || installingUpdate}
+              onClick={() => {
+                setCheckingUpdates(true);
+                setUpdateError(null);
+                void invoke<UpdateCheckResultDto>("check_for_updates")
+                  .then((res) => {
+                    setUpdateInfo(res);
+                    flashStatus(
+                      res.updateAvailable
+                        ? t("toast.updateAvailable", { version: res.latestVersion })
+                        : t("toast.upToDate", { version: res.currentVersion })
+                    );
+                  })
+                  .catch((err) => {
+                    setUpdateError(String(err));
+                  })
+                  .finally(() => setCheckingUpdates(false));
               }}
             >
-              <CheckCircle2 size={13} />{" "}
-              {t("system.upToDateLabel", { version: updateInfo.currentVersion })}
-            </span>
+              <RefreshCw
+                size={12}
+                className={checkingUpdates ? "spin-anim" : undefined}
+              />
+              {checkingUpdates ? t("system.checkingBtn") : t("system.checkBtn")}
+            </button>
+
+            {updateInfo && !updateInfo.updateAvailable && !updateError && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 11.5,
+                  color: "#86efac",
+                }}
+              >
+                <CheckCircle2 size={13} />{" "}
+                {t("system.upToDateLabel", { version: updateInfo.currentVersion })}
+              </span>
+            )}
+          </div>
+
+          {updateInfo?.updateAvailable && (
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 12,
+                background: "rgba(255,255,255,0.055)",
+                border: "1px solid var(--accent-border)",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 700, color: "#fff" }}>
+                  {t("system.newVersionTitle", { version: updateInfo.latestVersion })}
+                </div>
+                {updateInfo.sizeBytes > 0 && (
+                  <span style={{ fontSize: 11, color: "rgba(255,255,255,0.62)" }}>
+                    {t("system.sizeVerified", {
+                      mb: (updateInfo.sizeBytes / (1024 * 1024)).toFixed(2),
+                    })}
+                  </span>
+                )}
+              </div>
+              {updateInfo.notes && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                    color: "rgba(255,255,255,0.7)",
+                    maxHeight: 68,
+                    overflow: "hidden",
+                    whiteSpace: "pre-line",
+                  }}
+                >
+                  {updateInfo.notes.slice(0, 260)}
+                  {updateInfo.notes.length > 260 ? "…" : ""}
+                </div>
+              )}
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="shelf-seg-btn active"
+                  disabled={installingUpdate}
+                  onClick={() => {
+                    setInstallingUpdate(true);
+                    setUpdateError(null);
+                    setUpdateProgress({
+                      stage: "downloading",
+                      downloadedBytes: 0,
+                      totalBytes: updateInfo.sizeBytes,
+                      percent: 0,
+                      message: t("system.startingDownload"),
+                    });
+                    void invoke("download_and_install_update").catch((err) => {
+                      setInstallingUpdate(false);
+                      setUpdateProgress(null);
+                      setUpdateError(String(err));
+                    });
+                  }}
+                >
+                  <Download size={12} />
+                  {installingUpdate ? t("system.installingBtn") : t("system.installBtn")}
+                </button>
+                <button
+                  type="button"
+                  className="shelf-seg-btn"
+                  onClick={() => {
+                    void invoke("open_release_page", {
+                      url: updateInfo.releaseUrl,
+                    }).catch(() => {});
+                  }}
+                >
+                  <ExternalLink size={12} /> {t("system.viewGitHub")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {updateProgress && (installingUpdate || updateProgress.stage !== "ready") && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  fontSize: 11,
+                  color: "rgba(255,255,255,0.75)",
+                }}
+              >
+                <span>{updateProgress.message}</span>
+                <span>
+                  {updateProgress.totalBytes > 0
+                    ? `${(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(2)} / ${(updateProgress.totalBytes / (1024 * 1024)).toFixed(2)} MB`
+                    : `${Math.round(updateProgress.percent)}%`}
+                </span>
+              </div>
+              <div
+                style={{
+                  height: 6,
+                  borderRadius: 999,
+                  background: "rgba(255,255,255,0.12)",
+                  overflow: "hidden",
+                }}
+              >
+                <div
+                  style={{
+                    height: "100%",
+                    width: `${Math.max(2, Math.min(100, updateProgress.percent))}%`,
+                    borderRadius: 999,
+                    background: "var(--accent)",
+                    transition: "width 140ms ease",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {updateError && (
+            <div style={{ fontSize: 11, color: "#fca5a5" }}>{updateError}</div>
           )}
         </div>
+      </SettingsGroup>
 
-        {updateInfo?.updateAvailable && (
-          <div
-            style={{
-              marginTop: 12,
-              padding: 12,
-              borderRadius: 12,
-              background: "rgba(255,255,255,0.06)",
-              border: "1px solid var(--accent-border)",
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-            }}
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: "#fff" }}>
-                {t("system.newVersionTitle", { version: updateInfo.latestVersion })}
-              </div>
-              {updateInfo.sizeBytes > 0 && (
-                <span style={{ fontSize: 11, color: "rgba(255,255,255,0.62)" }}>
-                  {t("system.sizeVerified", {
-                    mb: (updateInfo.sizeBytes / (1024 * 1024)).toFixed(2),
-                  })}
-                </span>
-              )}
-            </div>
-            {updateInfo.notes && (
-              <div
-                style={{
-                  fontSize: 11,
-                  lineHeight: 1.45,
-                  color: "rgba(255,255,255,0.7)",
-                  maxHeight: 68,
-                  overflow: "hidden",
-                  whiteSpace: "pre-line",
-                }}
-              >
-                {updateInfo.notes.slice(0, 260)}
-                {updateInfo.notes.length > 260 ? "…" : ""}
-              </div>
-            )}
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <button
-                type="button"
-                className="shelf-seg-btn active"
-                disabled={installingUpdate}
-                onClick={() => {
-                  setInstallingUpdate(true);
-                  setUpdateError(null);
-                  setUpdateProgress({
-                    stage: "downloading",
-                    downloadedBytes: 0,
-                    totalBytes: updateInfo.sizeBytes,
-                    percent: 0,
-                    message: t("system.startingDownload"),
-                  });
-                  void invoke("download_and_install_update").catch((err) => {
-                    setInstallingUpdate(false);
-                    setUpdateProgress(null);
-                    setUpdateError(String(err));
-                  });
-                }}
-              >
-                <Download size={12} />
-                {installingUpdate ? t("system.installingBtn") : t("system.installBtn")}
-              </button>
-              <button
-                type="button"
-                className="shelf-seg-btn"
-                onClick={() => {
-                  void invoke("open_release_page", {
-                    url: updateInfo.releaseUrl,
-                  }).catch(() => {});
-                }}
-              >
-                <ExternalLink size={12} /> {t("system.viewGitHub")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {updateProgress && (installingUpdate || updateProgress.stage !== "ready") && (
-          <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 5 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                fontSize: 11,
-                color: "rgba(255,255,255,0.75)",
-              }}
-            >
-              <span>{updateProgress.message}</span>
-              <span>
-                {updateProgress.totalBytes > 0
-                  ? `${(updateProgress.downloadedBytes / (1024 * 1024)).toFixed(2)} / ${(updateProgress.totalBytes / (1024 * 1024)).toFixed(2)} MB`
-                  : `${Math.round(updateProgress.percent)}%`}
-              </span>
-            </div>
-            <div
-              style={{
-                height: 6,
-                borderRadius: 999,
-                background: "rgba(255,255,255,0.12)",
-                overflow: "hidden",
-              }}
-            >
-              <div
-                style={{
-                  height: "100%",
-                  width: `${Math.max(2, Math.min(100, updateProgress.percent))}%`,
-                  borderRadius: 999,
-                  background: "var(--accent)",
-                  transition: "width 140ms ease",
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {updateError && (
-          <div style={{ marginTop: 8, fontSize: 11, color: "#fca5a5" }}>
-            {updateError}
-          </div>
-        )}
-      </div>
-
-      <div className="settings-card">
-        <div className="settings-card-title">{t("system.spotlightCard")}</div>
-        <div className="settings-toggle-list">
-          <SettingToggle
-            label={t("system.spotlightLabel")}
-            desc={t("system.spotlightDesc")}
-            checked={Boolean(settings.spotlightEnabled)}
-            onChange={(v) => setField("spotlightEnabled", v)}
-          />
-        </div>
-        <div style={{ marginTop: 10 }}>
-          <button
-            type="button"
-            className="shelf-seg-btn active"
-            onClick={() => {
-              void invoke("toggle_spotlight").catch(() => {});
-            }}
-          >
-            <Search size={12} /> {t("system.spotlightOpenBtn")}
-          </button>
-        </div>
-      </div>
-
-      <div className="settings-card">
-        <div className="settings-card-title">{t("system.backupCard")}</div>
-        <div style={{ fontSize: 11, color: "rgba(255,255,255,0.56)", marginBottom: 10 }}>
-          {t("system.backupDesc")}
-        </div>
+      {/* Profile Backup */}
+      <SettingsGroup
+        id="system-backup"
+        title={t("system.backupCard")}
+        description={t("system.backupDesc")}
+        index={3}
+        highlighted={highlightedGroupId === "system-backup"}
+      >
         <input
           ref={importFileRef}
           type="file"
@@ -648,7 +578,7 @@ export function SystemSection({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
-            className="shelf-seg-btn active"
+            className="shelf-seg-btn active glass-press"
             disabled={profileBusy}
             onClick={() => void handleExportProfile()}
           >
@@ -656,28 +586,23 @@ export function SystemSection({
           </button>
           <button
             type="button"
-            className="shelf-seg-btn"
+            className="shelf-seg-btn glass-press"
             disabled={profileBusy}
             onClick={() => importFileRef.current?.click()}
           >
             <Upload size={12} /> {t("system.importProfileBtn")}
           </button>
         </div>
-      </div>
+      </SettingsGroup>
 
-      <div className="settings-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 10,
-          }}
-        >
-          <div className="settings-card-title" style={{ marginBottom: 0 }}>
-            {t("system.diagCard")}
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      {/* Diagnostics */}
+      <SettingsGroup
+        id="system-diagnostics"
+        title={t("system.diagCard")}
+        index={4}
+        highlighted={highlightedGroupId === "system-diagnostics"}
+        action={
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
             <button
               type="button"
               className="shelf-seg-btn"
@@ -738,15 +663,13 @@ export function SystemSection({
             <button
               type="button"
               className="shelf-seg-btn"
-              onClick={() => {
-                void invoke("open_logs_folder").catch(() => {});
-              }}
+              onClick={() => void invoke("open_logs_folder").catch(() => {})}
             >
               <Folder size={11.5} /> {t("system.openLogsBtn")}
             </button>
           </div>
-        </div>
-
+        }
+      >
         <div className="settings-diag-grid">
           <DiagItem
             label={t("system.diagBackend")}
@@ -796,10 +719,15 @@ export function SystemSection({
             }
           />
         </div>
-      </div>
+      </SettingsGroup>
 
-      <div className="settings-card">
-        <div className="settings-card-title">{t("system.maintenanceCard")}</div>
+      {/* Maintenance & Recovery */}
+      <SettingsGroup
+        id="system-maintenance"
+        title={t("system.maintenanceCard")}
+        index={5}
+        highlighted={highlightedGroupId === "system-maintenance"}
+      >
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <button
             type="button"
@@ -834,9 +762,7 @@ export function SystemSection({
                   borderColor: "rgba(248,113,113,0.6)",
                   color: "#fee2e2",
                 }}
-                onClick={() => {
-                  void invoke("quit_app").catch(() => {});
-                }}
+                onClick={() => void invoke("quit_app").catch(() => {})}
               >
                 {t("shell.quitConfirmYes")}
               </button>
@@ -910,7 +836,7 @@ export function SystemSection({
             </button>
           )}
         </div>
-      </div>
+      </SettingsGroup>
     </div>
   );
 }
