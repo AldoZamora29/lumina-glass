@@ -27,6 +27,47 @@ export type SettingsSection =
   | "system";
 export type SettingsOrigin = "notch" | "dock" | "center";
 
+export interface SettingsSourceCapsule {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  radius: number;
+  topFillet?: number;
+}
+
+export function parseInitialSourceCapsule(
+  params: URLSearchParams
+): SettingsSourceCapsule | null {
+  const sx = Number(params.get("sx"));
+  const sy = Number(params.get("sy"));
+  const sw = Number(params.get("sw"));
+  const sh = Number(params.get("sh"));
+  const sr = Number(params.get("sr"));
+  const rawSf = params.get("sf");
+  const sf = rawSf === null ? 0 : Number(rawSf);
+  if (
+    !Number.isFinite(sx) ||
+    !Number.isFinite(sy) ||
+    !Number.isFinite(sw) ||
+    !Number.isFinite(sh) ||
+    !Number.isFinite(sr) ||
+    !Number.isFinite(sf) ||
+    sw <= 1 ||
+    sh <= 1
+  ) {
+    return null;
+  }
+  return {
+    x: sx,
+    y: sy,
+    w: sw,
+    h: sh,
+    radius: Math.max(0, Math.min(40, sr)),
+    topFillet: Math.max(0, Math.min(24, sf)),
+  };
+}
+
 export interface BrightnessProbe {
   level: number;
   supported: boolean;

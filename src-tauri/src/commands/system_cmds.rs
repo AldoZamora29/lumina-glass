@@ -3,7 +3,7 @@ use crate::app_state::{
     sync_dnd_for_timer_transition, trigger_prepare_screenshot_capture, trim_process_working_set,
     AppMemoryStats, AppState,
 };
-use crate::commands::settings_win::{spawn_settings_glide_animation, SETTINGS_REVEAL_ORIGIN};
+use crate::commands::settings_win::reveal_ready_settings_window;
 use crate::glass::GlassDiagnostics;
 use crate::system::audio::{AppAudioSessionDto, AudioDevicesMenuDto, AudioState, MicState};
 use crate::system::brightness::BrightnessState;
@@ -45,13 +45,13 @@ use crate::window_mgr::fullscreen::is_top_occupied_on_primary;
 use crate::window_mgr::overlay::{
     focus_overlay_window, get_primary_monitor_rect, is_app_shutting_down,
     list_monitors as list_monitors_impl, reposition_all_overlays, restore_focus_if_current,
-    set_settings_force_toolwindow, set_window_allow_focus, set_window_cloaked,
+    set_window_allow_focus, set_window_cloaked,
 };
 use crate::window_mgr::spotlight::{
     hide_spotlight_window, search_local_files, toggle_spotlight_window, SpotlightFileHit,
 };
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tauri::ipc::Response;
 use tauri::{Emitter, Manager, State, WebviewWindow};
@@ -122,14 +122,7 @@ pub async fn mark_overlay_ready(
         }
         "settings" => {
             if let Some(win) = app.get_webview_window("settings") {
-                let orig = *SETTINGS_REVEAL_ORIGIN
-                    .get_or_init(|| Mutex::new("center"))
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                set_settings_force_toolwindow(&win, false);
-                set_window_cloaked(&win, false);
-                let _ = win.set_focus();
-                spawn_settings_glide_animation(win, app.clone(), orig);
+                reveal_ready_settings_window(win, app.clone());
             }
         }
         "spotlight" if crate::window_mgr::spotlight::is_spotlight_open() => {
@@ -565,13 +558,24 @@ pub fn hide_side_hud(app: tauri::AppHandle, state: State<AppState>) {
     let _ = app.emit("side-hud:visibility", false);
     if let Some(hud) = app.get_webview_window("side-hud") {
         let _ = hud.set_ignore_cursor_events(true);
-        if !state.side_hud_osd_active.load(Ordering::Acquire) {
+    }
+    let app_clone = app.clone();
+    let interaction = Arc::clone(&state.interaction);
+    let osd_active = Arc::clone(&state.side_hud_osd_active);
+    let backdrop = Arc::clone(&state.backdrop);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(480));
+        if is_app_shutting_down()
+            || interaction.snapshot().side_hud_open
+            || osd_active.load(Ordering::Acquire)
+        {
+            return;
+        }
+        if let Some(hud) = app_clone.get_webview_window("side-hud") {
             set_window_cloaked(&hud, true);
         }
-    }
-    if !state.side_hud_osd_active.load(Ordering::Acquire) {
-        state.backdrop.set_region_active("side-hud", false);
-    }
+        backdrop.set_region_active("side-hud", false);
+    });
 }
 
 #[tauri::command]

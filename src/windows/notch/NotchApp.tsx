@@ -39,6 +39,13 @@ import {
   type SystemMetrics,
 } from "./MetricsTab";
 import { MusicTab } from "./MusicTab";
+import {
+  SETTINGS_HANDOFF_FADE_MS,
+  SETTINGS_HANDOFF_TIMEOUT_MS,
+  computeHandoffFadeAlpha,
+  requestSettingsWindowWithMorph,
+  type SettingsMorphHandoffEvent,
+} from "../settings/settingsMorphClient";
 import { NotchCompactView, useNotchCompactHeader } from "./NotchCompactView";
 import { NotchControlTab, type SystemStatusDto } from "./NotchControlTab";
 import { NotchExpandedHeader } from "./NotchExpandedHeader";
@@ -409,6 +416,16 @@ export function NotchApp() {
   const expandedShellRef = useRef<HTMLDivElement | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
   const smartHideTimerRef = useRef<number | null>(null);
+  const settingsHandoffRef = useRef<{ startMs: number; timerId: number | null } | null>(null);
+
+  const clearSettingsHandoff = useCallback(() => {
+    const cur = settingsHandoffRef.current;
+    if (!cur) return;
+    if (cur.timerId !== null) {
+      window.clearTimeout(cur.timerId);
+    }
+    settingsHandoffRef.current = null;
+  }, []);
 
   const clearCollapseTimer = useCallback(() => {
     if (collapseTimerRef.current !== null) {
@@ -445,6 +462,7 @@ export function NotchApp() {
   }, [clearCollapseTimer]);
 
   const collapseImmediately = useCallback(() => {
+    clearSettingsHandoff();
     clearCollapseTimer();
     editingInputRef.current = false;
     void setNotchKeyboardFocus(false);
@@ -453,7 +471,76 @@ export function NotchApp() {
     expandedRef.current = false;
     setExpanded(false);
     setShowNotifications(false);
-  }, [clearCollapseTimer, setNotchKeyboardFocus]);
+  }, [clearCollapseTimer, clearSettingsHandoff, setNotchKeyboardFocus]);
+
+  const completeInstantSettingsHandoff = useCallback(() => {
+    clearSettingsHandoff();
+    clearCollapseTimer();
+    editingInputRef.current = false;
+    void setNotchKeyboardFocus(false);
+    isHoveredRef.current = false;
+    setIsHovered(false);
+    expandedRef.current = false;
+    renderedExpandedRef.current = false;
+    setExpanded(false);
+    setRenderedExpanded(false);
+    setShowNotifications(false);
+    const em = expandMorphRef.current;
+    em.pW = 0;
+    em.pY = 0;
+    em.vW = 0;
+    em.vY = 0;
+    em.contentAlpha = 0;
+    em.phase = "closed";
+    if (expandedShellRef.current) {
+      expandedShellRef.current.style.visibility = "hidden";
+      expandedShellRef.current.style.opacity = "0";
+      expandedShellRef.current.style.pointerEvents = "none";
+      expandedShellRef.current.style.willChange = "auto";
+    }
+    const cur = morphRef.current;
+    cur.op = 0;
+    cur.y = -Math.max(36, cur.h) * 0.85;
+    velRef.current.y = 0;
+    velRef.current.op = 0;
+    wakeSpringRef.current?.();
+  }, [clearCollapseTimer, clearSettingsHandoff, setNotchKeyboardFocus]);
+
+  const handleOpenSettingsFromNotch = useCallback(() => {
+    clearSettingsHandoff();
+    clearCollapseTimer();
+    editingInputRef.current = false;
+    void setNotchKeyboardFocus(false);
+    const fallback = isMacNotchRef.current ? MAC_EXPANDED : ISLAND_EXPANDED;
+    const liveCap = capsulesRef.current[0];
+    const hasLive = Boolean(liveCap && liveCap.w > 120 && liveCap.h > 80);
+    const sourceRect = {
+      sourceWindow: "notch",
+      x: hasLive && liveCap ? liveCap.x : (WIN_W - fallback.w) / 2,
+      y: hasLive && liveCap ? liveCap.y : fallback.y,
+      w: hasLive && liveCap ? liveCap.w : fallback.w,
+      h: hasLive && liveCap ? liveCap.h : fallback.h,
+      radius: hasLive && liveCap ? liveCap.radius : fallback.r,
+      topFillet: hasLive && liveCap ? liveCap.topFillet ?? 0 : fallback.f,
+    };
+    const timerId = window.setTimeout(() => {
+      if (settingsHandoffRef.current?.timerId === timerId) {
+        collapseImmediately();
+      }
+    }, SETTINGS_HANDOFF_TIMEOUT_MS);
+    settingsHandoffRef.current = {
+      startMs: performance.now(),
+      timerId,
+    };
+    wakeSpringRef.current?.();
+    void requestSettingsWindowWithMorph({
+      section: "notch",
+      origin: "notch",
+      sourceRect,
+    }).catch(() => {
+      collapseImmediately();
+    });
+  }, [clearCollapseTimer, clearSettingsHandoff, collapseImmediately, setNotchKeyboardFocus]);
 
   const openExpanded = useCallback((options?: { notifications?: boolean }) => {
     clearCollapseTimer();
@@ -776,6 +863,20 @@ export function NotchApp() {
         pushNotchHitRectRef.current?.();
       }
     });
+    const unlistenSettingsMorphHandoff = listen<SettingsMorphHandoffEvent>(
+      "settings:morph-handoff",
+      (ev) => {
+        if (cancelled) return;
+        const target = ev.payload?.sourceWindow;
+        if (target && target !== "notch") return;
+        if (!settingsHandoffRef.current) return;
+        if (ev.payload?.instant) {
+          completeInstantSettingsHandoff();
+        } else {
+          collapseImmediately();
+        }
+      }
+    );
 
     const unlistenDragDrop = getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
@@ -932,6 +1033,7 @@ export function NotchApp() {
       unlistenTimer,
       unlistenEdgeWake,
       unlistenNotchReposition,
+      unlistenSettingsMorphHandoff,
       unlistenDragDrop,
     ];
 
@@ -943,6 +1045,7 @@ export function NotchApp() {
         void p.then((f) => f()).catch(() => {});
       }
       clearCollapseTimer();
+      clearSettingsHandoff();
       if (smartHideTimerRef.current !== null) {
         window.clearTimeout(smartHideTimerRef.current);
         smartHideTimerRef.current = null;
@@ -952,7 +1055,9 @@ export function NotchApp() {
     addPathsToShelf,
     applyTimerState,
     clearCollapseTimer,
+    clearSettingsHandoff,
     collapseImmediately,
+    completeInstantSettingsHandoff,
     handleMouseLeave,
     scheduleCollapse,
   ]);
@@ -1466,8 +1571,22 @@ export function NotchApp() {
       }
 
       // Expanded shell DOM: fixed 484×310 layout, pure GPU transform+scale+opacity during morph
+      const notchHandoff = settingsHandoffRef.current;
+      let handoffFading = false;
       if (expandedShellRef.current) {
-        if (em.phase === "closed") {
+        if (notchHandoff && em.phase !== "closed") {
+          const elapsedMs = nowMs - notchHandoff.startMs;
+          const fadeAlpha = computeHandoffFadeAlpha(elapsedMs);
+          handoffFading = elapsedMs < SETTINGS_HANDOFF_FADE_MS;
+          const subtleScale = 0.985 + 0.015 * fadeAlpha;
+          const drawX = capX + capW * (1 - subtleScale) * 0.5;
+          const drawY = capY + capH * (1 - subtleScale) * 0.5;
+          expandedShellRef.current.style.visibility = "visible";
+          expandedShellRef.current.style.willChange = "transform, opacity";
+          expandedShellRef.current.style.transform = `translate3d(${drawX.toFixed(1)}px, ${drawY.toFixed(1)}px, 0) scale(${((capW / expBase.w) * subtleScale).toFixed(4)}, ${((capH / expBase.h) * subtleScale).toFixed(4)})`;
+          expandedShellRef.current.style.opacity = fadeAlpha.toFixed(3);
+          expandedShellRef.current.style.pointerEvents = "none";
+        } else if (em.phase === "closed") {
           expandedShellRef.current.style.visibility = "hidden";
           expandedShellRef.current.style.opacity = "0";
           expandedShellRef.current.style.pointerEvents = "none";
@@ -1523,7 +1642,7 @@ export function NotchApp() {
 
       capsulesRef.current = nextCapsules;
 
-      if (settled) {
+      if (settled && !handoffFading) {
         animatingRef.current = false;
         requestRenderRef.current?.();
         if (!isExpandedTarget && em.phase === "closed") {
@@ -1926,10 +2045,7 @@ export function NotchApp() {
               collapseImmediately();
               void invoke("toggle_spotlight").catch(() => {});
             }}
-            onOpenSettings={() => {
-              collapseImmediately();
-              void invoke("open_settings_window", { section: "notch", origin: "notch" }).catch(() => {});
-            }}
+            onOpenSettings={handleOpenSettingsFromNotch}
           >
             {showNotifications ? (
               <NotchNotificationsTab

@@ -2,7 +2,7 @@
 
 Suite de escritorio de nueva generación para **Windows 11** con renderizado **Liquid Glass** en tiempo real (WebGL2 + desenfoque Dual-Kawase + refracción Snell + dispersión cromática RGB + deformación reactiva a la música) e interfaz bilingüe **Español / Inglés**.
 
-[![Descargar v2.7.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.7.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.7.0-x64-setup.exe)
+[![Descargar v2.8.0](https://img.shields.io/badge/Descargar-Lumina%20Glass%20v2.8.0%20(.exe)-0ea5e9?style=for-the-badge&logo=windows)](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.0-x64-setup.exe)
 [![Ver Releases](https://img.shields.io/badge/GitHub-Releases-1f2937?style=for-the-badge&logo=github)](https://github.com/AldoZamora29/lumina-glass/releases/latest)
 [![Licencia GPLv3](https://img.shields.io/badge/Licencia-GPLv3-blue?style=for-the-badge)](LICENSE)
 
@@ -10,9 +10,22 @@ Suite de escritorio de nueva generación para **Windows 11** con renderizado **L
 
 ## Descargar e instalar
 
-1. Ve a la sección [**Releases (v2.7.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.7.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.7.0-x64-setup.exe).
+1. Ve a la sección [**Releases (v2.8.0)**](https://github.com/AldoZamora29/lumina-glass/releases/latest) o haz clic en [**Descargar `Lumina-Glass-2.8.0-x64-setup.exe`**](https://github.com/AldoZamora29/lumina-glass/releases/latest/download/Lumina-Glass-2.8.0-x64-setup.exe).
 2. Ejecuta el instalador NSIS (instalación por usuario, sin permisos de administrador, selector de idioma **Español / Inglés**).
 3. Inicia **Lumina Glass** desde el menú Inicio.
+
+---
+
+## Novedades de la versión 2.8.0
+
+- **Morphing dinámico al estilo Glass Dock al abrir Ajustes (`settings_win.rs`, `settingsMotion.ts`, `settingsMorphClient.ts`):**
+  - Al pulsar Ajustes desde **Launchpad** (menú Inicio), el **Centro de Control del Dock** o el **Notch**, el panel de origen ya no se colapsa antes de tiempo ni Ajustes aparece de la nada: la cápsula de cristal líquida sostiene su geometría exacta, desvanece suavemente su contenido interior (`95 ms`), fusiona las dos cápsulas de Launchpad y transfiere el testigo en el instante exacto en que Ajustes se revela.
+  - La ventana de Ajustes (`940 × 660`) se posiciona sobre el monitor y rectángulo exacto del origen (`resolve_source_rect_on_monitor`, soporte multimonitor) y se desliza en **2D (X e Y)** con una curva de resorte analítica compartida entre Rust (`DwmFlush`) y WebGL2 + `clipPath` sincronizado (`evalSettingsMorphProgress`), liberando además el *fillet* superior cuando proviene del Notch en modo Mac.
+  - Incluye fallback limpio en modo *reduced motion* y cuando la ventana de Ajustes ya estaba visible.
+- **Ocultación y aparición líquida en gota para los sliders del borde derecho (`sideHudDroplet.ts`, `SideHudApp.tsx`):**
+  - Al ocultarse el HUD derecho de brillo y volumen, el panel deja de deslizarse rígidamente: ahora se contrae verticalmente con tensión superficial, redondea sus esquinas en forma de gota y es absorbido hacia el borde derecho mediante una **segunda cápsula de menisco** fusionada dinámicamente por `sminPoly` (`smoothK` elevado hasta `32` en `full`/`eco`).
+  - El contenido de los sliders se desvanece anticipadamente (`transformOrigin: "100% 50%"`) y la aparición invierte la física haciendo brotar la gota desde el borde. En modo **Sólido** se usa una sola cápsula en gota (sin menisco separado) y con `prefers-reduced-motion` hace cambio instantáneo.
+  - Se amplió la gracia de ocultación/cloak en `edge_watcher.rs` y `hide_side_hud` (`280 ms` → `480 ms`) manteniendo `set_ignore_cursor_events(true)` inmediato para que la animación líquida se complete siempre antes de pausar el renderizado.
 
 ---
 

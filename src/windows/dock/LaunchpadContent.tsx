@@ -59,6 +59,7 @@ interface LaunchpadContentProps {
   dockItems: DockItemDto[];
   onDockItemsChange: (items: DockItemDto[]) => void;
   onRefreshApps?: () => void;
+  onOpenSettings?: (section: string | null) => void;
   onClose: () => void;
 }
 
@@ -244,6 +245,7 @@ export function LaunchpadContent({
   dockItems,
   onDockItemsChange,
   onRefreshApps,
+  onOpenSettings,
   onClose,
 }: LaunchpadContentProps) {
   const resolvedLang = lang ?? resolveLanguage("auto");
@@ -685,8 +687,12 @@ export function LaunchpadContent({
             onClick={(e) => {
               e.stopPropagation();
               dismissConfirm();
-              void invoke("open_settings_window", { section: "dock", origin: "dock" }).catch(() => {});
-              onClose();
+              if (onOpenSettings) {
+                onOpenSettings("dock");
+              } else {
+                void invoke("open_settings_window", { section: "dock", origin: "dock" }).catch(() => {});
+                onClose();
+              }
             }}
           >
             <Settings size={16} />

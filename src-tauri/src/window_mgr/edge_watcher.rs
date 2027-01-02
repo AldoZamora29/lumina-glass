@@ -845,7 +845,7 @@ pub fn spawn_edge_watcher(
                             }
                             let _ = app.emit("side-hud:visibility", false);
                             pending_disable_cursor_at =
-                                Some(Instant::now() + Duration::from_millis(280));
+                                Some(Instant::now() + Duration::from_millis(480));
                         } else if let Some(hud) = app.get_webview_window("side-hud") {
                             let _ = hud.set_ignore_cursor_events(true);
                         }
@@ -957,9 +957,12 @@ pub fn spawn_edge_watcher(
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
                                     .side_hud_open = false;
+                                if let Some(hud) = app.get_webview_window("side-hud") {
+                                    let _ = hud.set_ignore_cursor_events(true);
+                                }
                                 let _ = app.emit("side-hud:visibility", false);
                                 pending_disable_cursor_at =
-                                    Some(Instant::now() + Duration::from_millis(280));
+                                    Some(Instant::now() + Duration::from_millis(480));
                             }
                         }
                     }

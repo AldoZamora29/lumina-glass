@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { computeHandoffFadeAlpha } from "./settingsMorphClient";
 import {
   computeSettingsCloseFrame,
+  computeSettingsMorphFrame,
   computeSettingsOpenFrame,
   createNavPillSpring,
+  evalSettingsMorphProgress,
   stepNavPillSpring,
 } from "./settingsMotion";
 import { createSmoothScrollState, stepSmoothScroll } from "./smoothScroll";
+import { parseInitialSourceCapsule } from "./types";
 
 describe("Settings Studio motion & smooth scroll helpers", () => {
   it("initializes and elastically settles the vertical nav pill spring", () => {
@@ -83,5 +87,71 @@ describe("Settings Studio motion & smooth scroll helpers", () => {
     const clamped = stepSmoothScroll(state, 500, 0.016, 1);
     expect(state.target).toBe(500);
     expect(clamped.next).toBeLessThanOrEqual(500);
+  });
+
+  it("matches Rust morph spring curve with exact endpoints and subtle overshoot", () => {
+    expect(evalSettingsMorphProgress(0)).toBe(0);
+    expect(evalSettingsMorphProgress(1)).toBe(1);
+    const mid = evalSettingsMorphProgress(0.54);
+    expect(mid).toBeGreaterThan(1);
+    expect(mid).toBeLessThan(1.06);
+  });
+
+  it("morphs source capsule into full Settings window with matching clipPath and fillet release", () => {
+    const source = { x: 46, y: 120, w: 484, h: 310, radius: 22, topFillet: 12 };
+    const start = computeSettingsMorphFrame("notch", source, 0, 940, 660, false);
+    expect(start.capsule).toMatchObject({
+      x: 46,
+      y: 120,
+      w: 484,
+      h: 310,
+      radius: 22,
+      topFillet: 12,
+    });
+    expect(start.opacity).toBe(0);
+    expect(start.clipPath).toContain("inset(");
+
+    const mid = computeSettingsMorphFrame("notch", source, 0.55, 940, 660, false);
+    expect(mid.capsule.w).toBeGreaterThan(484);
+    expect(mid.capsule.w).toBeLessThan(940);
+    expect(mid.capsule.topFillet ?? 0).toBe(0);
+    expect(mid.opacity).toBeGreaterThan(0);
+
+    const end = computeSettingsMorphFrame("notch", source, 1, 940, 660, false);
+    expect(end.capsule).toEqual({ x: 0, y: 0, w: 940, h: 660, radius: 20 });
+    expect(end.opacity).toBe(1);
+    expect(end.clipPath).toBe("none");
+    expect(end.scale).toBeCloseTo(1, 4);
+
+    // Null sourceCapsule delegates cleanly to origin open frame
+    const fallback = computeSettingsMorphFrame("dock", null, 0, 940, 660, false);
+    expect(fallback.translateY).toBeGreaterThan(0);
+  });
+
+  it("parses initial source capsule URL params and rejects invalid dimensions", () => {
+    const valid = parseInitialSourceCapsule(
+      new URLSearchParams("sx=46.5&sy=120&sw=484&sh=310&sr=22&sf=12")
+    );
+    expect(valid).toEqual({
+      x: 46.5,
+      y: 120,
+      w: 484,
+      h: 310,
+      radius: 22,
+      topFillet: 12,
+    });
+
+    expect(parseInitialSourceCapsule(new URLSearchParams("sx=0&sy=0&sw=0&sh=300&sr=20"))).toBeNull();
+    expect(parseInitialSourceCapsule(new URLSearchParams("sx=NaN&sy=0&sw=300&sh=300&sr=20"))).toBeNull();
+    expect(parseInitialSourceCapsule(new URLSearchParams("tab=dock"))).toBeNull();
+  });
+
+  it("fades handoff source content smoothly from 1 to 0", () => {
+    expect(computeHandoffFadeAlpha(0)).toBe(1);
+    const mid = computeHandoffFadeAlpha(47.5);
+    expect(mid).toBeGreaterThan(0);
+    expect(mid).toBeLessThan(0.5);
+    expect(computeHandoffFadeAlpha(95)).toBe(0);
+    expect(computeHandoffFadeAlpha(500)).toBe(0);
   });
 });

@@ -11,6 +11,7 @@ import { DockApp } from "./windows/dock/DockApp";
 import { NotchApp } from "./windows/notch/NotchApp";
 import { OnboardingApp } from "./windows/onboarding/OnboardingApp";
 import { SettingsApp } from "./windows/settings/SettingsApp";
+import { parseInitialSourceCapsule } from "./windows/settings/types";
 import { SideHudApp } from "./windows/side-hud/SideHudApp";
 import { SpotlightApp } from "./windows/spotlight/SpotlightApp";
 
@@ -97,6 +98,7 @@ const widgetId = params.get("id") ?? "widget-clock";
 const widgetKind = params.get("kind") ?? "clock";
 const settingsTab = params.get("tab");
 const settingsOrigin = params.get("origin");
+const settingsSourceCapsule = parseInitialSourceCapsule(params);
 const isSecondary = params.get("secondary") === "1";
 const rawMonitorIndex = Number(params.get("monitor") ?? "-1");
 const monitorIndex = Number.isFinite(rawMonitorIndex) ? rawMonitorIndex : -1;
@@ -115,7 +117,11 @@ createRoot(document.getElementById("root")!).render(
       ) : windowType === "onboarding" ? (
         <OnboardingApp />
       ) : windowType === "settings" ? (
-        <SettingsApp initialTab={settingsTab} initialOrigin={settingsOrigin} />
+        <SettingsApp
+          initialTab={settingsTab}
+          initialOrigin={settingsOrigin}
+          initialSourceCapsule={settingsSourceCapsule}
+        />
       ) : (
         <NotchApp />
       )}

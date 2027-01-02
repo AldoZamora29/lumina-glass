@@ -87,6 +87,7 @@ interface ControlCenterContentProps {
   onToggleTimer: () => void;
   onResetTimer: () => void;
   mediaArtBgOpacity?: number;
+  onOpenSettings?: (section: string | null) => void;
   onClose: () => void;
 }
 
@@ -139,6 +140,7 @@ export function ControlCenterContent({
   onToggleTimer,
   onResetTimer,
   mediaArtBgOpacity = 0.25,
+  onOpenSettings,
   onClose,
 }: ControlCenterContentProps) {
   const resolvedLang = lang ?? resolveLanguage("auto");
@@ -1281,8 +1283,12 @@ export function ControlCenterContent({
             type="button"
             className="cc-tile-btn"
             onClick={() => {
-              void invoke("open_settings_window", { section: null, origin: "dock" }).catch(() => {});
-              onClose();
+              if (onOpenSettings) {
+                onOpenSettings(null);
+              } else {
+                void invoke("open_settings_window", { section: null, origin: "dock" }).catch(() => {});
+                onClose();
+              }
             }}
           >
             <Settings size={16} />

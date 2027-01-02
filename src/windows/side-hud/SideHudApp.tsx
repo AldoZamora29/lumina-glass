@@ -14,6 +14,19 @@ import { createTranslator, useResolvedLanguage } from "../../shared/i18n";
 import { APPS_I18N } from "../../shared/i18n/apps";
 import { DEFAULT_APP_SETTINGS, applyAccentColor, type AppSettings } from "../../shared/settings";
 import { VerticalGlassSlider } from "./VerticalGlassSlider";
+import {
+  SIDE_HUD_HIDDEN_X,
+  SIDE_HUD_H,
+  SIDE_HUD_RADIUS,
+  SIDE_HUD_RESTING_X,
+  SIDE_HUD_W,
+  SIDE_HUD_WIN_H,
+  SIDE_HUD_Y,
+  computeSideHudDropletFrame,
+  createSideHudDropletState,
+  kickSideHudDroplet,
+  stepSideHudDroplet,
+} from "./sideHudDroplet";
 
 interface AudioState {
   volume: number;
@@ -42,17 +55,24 @@ interface InputLangOsdPayload {
 }
 
 // Window dimensions: 228 x 310
-const WIN_H = 310;
-const HUD_W = 128;
-const HUD_H = 264;
-const HUD_RADIUS = 28;
-const SLIDERS_RESTING_X = 86; // 86 + 128 = 214 (14px right margin inside 228px window)
-const HUD_Y = 23;             // vertically centered inside 310px tall window
+const WIN_H = SIDE_HUD_WIN_H;
+const HUD_W = SIDE_HUD_W;
+const HUD_H = SIDE_HUD_H;
+const HUD_RADIUS = SIDE_HUD_RADIUS;
+const SLIDERS_RESTING_X = SIDE_HUD_RESTING_X;
+const HUD_Y = SIDE_HUD_Y;
 
 const OSD_W = 200;
 const OSD_RADIUS = 22;
 const OSD_RESTING_X = 14;     // 14 + 200 = 214 (14px right margin inside 228px window)
-const HIDDEN_X = 244;         // slid off to the right past 228px
+const HIDDEN_X = SIDE_HUD_HIDDEN_X;
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 function computeOsdHeight(profileCount: number): number {
   return Math.min(276, 42 + Math.max(1, profileCount) * 48 + 12);
@@ -80,6 +100,7 @@ async function invokeWithRetry<T>(cmd: string, isCancelled: () => boolean): Prom
 export function SideHudApp() {
   const [visible, setVisible] = useState(false);
   const [osdVisible, setOsdVisible] = useState(false);
+  const [surfaceActive, setSurfaceActive] = useState(false);
   const [langOsd, setLangOsd] = useState<InputLangOsdPayload | null>(null);
   const [langBadge, setLangBadge] = useState<InputLangProfile | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -111,11 +132,16 @@ export function SideHudApp() {
   const draggingBrightnessRef = useRef(false);
   const animXRef = useRef(HIDDEN_X);
   const velXRef = useRef(0);
+  const dropletStateRef = useRef(createSideHudDropletState());
+  const surfaceActiveRef = useRef(false);
+  const perfModeRef = useRef(settings.performanceMode);
+  perfModeRef.current = settings.performanceMode;
   const panelElRef = useRef<HTMLDivElement | null>(null);
   const osdPanelElRef = useRef<HTMLDivElement | null>(null);
 
   const capsulesRef = useRef<GlassCapsule[]>([]);
-  const opticsRef = useRef<GlassOptics>(loadSavedOptics());
+  const baseOpticsRef = useRef<GlassOptics>(loadSavedOptics());
+  const opticsRef = useRef<GlassOptics>({ ...baseOpticsRef.current });
   const animSpeedRef = useRef(1.0);
   const animatingRef = useRef(false);
   const requestRenderRef = useRef<(() => void) | null>(null);
@@ -163,7 +189,9 @@ export function SideHudApp() {
       applyAccentColor(ev.payload.accentColor);
       animSpeedRef.current = Math.max(0.6, Math.min(1.6, ev.payload.animationSpeed || 1));
       if (ev.payload.glassOptics) {
-        opticsRef.current = applyOpticsFromSettings(ev.payload.glassOptics);
+        const applied = applyOpticsFromSettings(ev.payload.glassOptics);
+        baseOpticsRef.current = applied;
+        opticsRef.current = { ...applied };
         requestRenderRef.current?.();
       }
     });
@@ -177,7 +205,9 @@ export function SideHudApp() {
           setSettings(s);
           applyAccentColor(s.accentColor);
           animSpeedRef.current = Math.max(0.6, Math.min(1.6, s.animationSpeed || 1));
-          opticsRef.current = applyOpticsFromSettings(s.glassOptics);
+          const applied = applyOpticsFromSettings(s.glassOptics);
+          baseOpticsRef.current = applied;
+          opticsRef.current = { ...applied };
           requestRenderRef.current?.();
         })
         .catch(() => {});
@@ -203,8 +233,11 @@ export function SideHudApp() {
         }
         setLangOsd(null);
         lastModeRef.current = "sliders";
+        surfaceActiveRef.current = true;
+        setSurfaceActive(true);
       }
       visibleRef.current = next;
+      kickSideHudDroplet(dropletStateRef.current, next);
       setVisible(next);
       startSpringRef.current?.();
       if (next) {
@@ -239,6 +272,8 @@ export function SideHudApp() {
       lastModeRef.current = "osd";
       osdActiveSentRef.current = true;
       osdVisibleRef.current = true;
+      surfaceActiveRef.current = true;
+      setSurfaceActive(true);
       setOsdVisible(true);
 
       if (osdHideTimerRef.current !== null) {
@@ -274,7 +309,8 @@ export function SideHudApp() {
     });
 
     const unlistenOptics = listen<GlassOptics>("glass:optics", (ev) => {
-      opticsRef.current = ev.payload;
+      baseOpticsRef.current = ev.payload;
+      opticsRef.current = { ...ev.payload };
       requestRenderRef.current?.();
     });
 
@@ -356,68 +392,98 @@ export function SideHudApp() {
       const isOsdOpen = !isSlidersOpen && osdVisibleRef.current;
       const mode = isSlidersOpen ? "sliders" : isOsdOpen ? "osd" : lastModeRef.current;
       const isOsdMode = mode === "osd";
-      const restingX = isOsdMode ? OSD_RESTING_X : SLIDERS_RESTING_X;
-      const targetX = isSlidersOpen || isOsdOpen ? restingX : HIDDEN_X;
-
       const speed = animSpeedRef.current;
-      const stiffness = 360 * speed;
-      const damping = 30 * Math.sqrt(speed);
-      const force = (targetX - animXRef.current) * stiffness;
-      velXRef.current = (velXRef.current + force * dt) * Math.exp(-damping * dt);
-      animXRef.current += velXRef.current * dt;
-
-      let settled = false;
-      if (Math.abs(targetX - animXRef.current) < 0.25 && Math.abs(velXRef.current) < 0.25) {
-        animXRef.current = targetX;
-        velXRef.current = 0;
-        settled = true;
-      }
-
-      const x = animXRef.current;
       const osdH = osdHRef.current;
       const osdY = Math.round((WIN_H - osdH) / 2);
 
-      if (x >= HIDDEN_X - 1) {
-        capsulesRef.current = [];
-      } else if (isOsdMode) {
-        capsulesRef.current = [{ x, y: osdY, w: OSD_W, h: osdH, radius: OSD_RADIUS }];
-      } else {
-        capsulesRef.current = [{ x, y: HUD_Y, w: HUD_W, h: HUD_H, radius: HUD_RADIUS }];
-      }
+      let settled = false;
+      let fullyHidden = false;
 
-      if (panelElRef.current) {
-        if (isOsdMode) {
+      if (isOsdMode) {
+        // Keep Language OSD slide animation untouched
+        const targetX = isOsdOpen ? OSD_RESTING_X : HIDDEN_X;
+        const stiffness = 360 * speed;
+        const damping = 30 * Math.sqrt(speed);
+        const force = (targetX - animXRef.current) * stiffness;
+        velXRef.current = (velXRef.current + force * dt) * Math.exp(-damping * dt);
+        animXRef.current += velXRef.current * dt;
+
+        if (Math.abs(targetX - animXRef.current) < 0.25 && Math.abs(velXRef.current) < 0.25) {
+          animXRef.current = targetX;
+          velXRef.current = 0;
+          settled = true;
+        }
+
+        const x = animXRef.current;
+        fullyHidden = x >= HIDDEN_X - 1;
+        opticsRef.current.smoothK = baseOpticsRef.current.smoothK;
+        capsulesRef.current = fullyHidden
+          ? []
+          : [{ x, y: osdY, w: OSD_W, h: osdH, radius: OSD_RADIUS }];
+
+        if (panelElRef.current) {
           panelElRef.current.style.opacity = "0";
+          panelElRef.current.style.transformOrigin = "100% 50%";
           panelElRef.current.style.transform = `translate3d(${HIDDEN_X}px, ${HUD_Y}px, 0)`;
           panelElRef.current.style.pointerEvents = "none";
-        } else {
-          const progress =
-            1 - Math.max(0, Math.min(1, (x - SLIDERS_RESTING_X) / (HIDDEN_X - SLIDERS_RESTING_X)));
-          panelElRef.current.style.transform = `translate3d(${x.toFixed(2)}px, ${HUD_Y}px, 0)`;
-          panelElRef.current.style.opacity = `${progress.toFixed(3)}`;
-          panelElRef.current.style.pointerEvents = isSlidersOpen ? "auto" : "none";
         }
-      }
-
-      if (osdPanelElRef.current) {
-        if (!isOsdMode) {
-          osdPanelElRef.current.style.opacity = "0";
-          osdPanelElRef.current.style.transform = `translate3d(${HIDDEN_X}px, ${osdY}px, 0)`;
-        } else {
+        if (osdPanelElRef.current) {
           const progress =
             1 - Math.max(0, Math.min(1, (x - OSD_RESTING_X) / (HIDDEN_X - OSD_RESTING_X)));
           osdPanelElRef.current.style.height = `${osdH}px`;
           osdPanelElRef.current.style.transform = `translate3d(${x.toFixed(2)}px, ${osdY}px, 0)`;
           osdPanelElRef.current.style.opacity = `${progress.toFixed(3)}`;
         }
+      } else {
+        // Liquid droplet retraction/emergence toward the right screen edge
+        const droplet = dropletStateRef.current;
+        const step = stepSideHudDroplet(
+          droplet,
+          isSlidersOpen,
+          dt,
+          speed,
+          prefersReducedMotion()
+        );
+        const includeMeniscus = perfModeRef.current !== "solid";
+        const frame = computeSideHudDropletFrame(
+          droplet,
+          baseOpticsRef.current.smoothK,
+          includeMeniscus
+        );
+        settled = step.settled;
+        fullyHidden = step.hidden;
+        capsulesRef.current = frame.capsules;
+        opticsRef.current.smoothK = frame.smoothK;
+        animXRef.current = fullyHidden
+          ? HIDDEN_X
+          : Math.round(SLIDERS_RESTING_X + (HIDDEN_X - SLIDERS_RESTING_X) * (1 - Math.min(1, droplet.pPos)));
+        velXRef.current = 0;
+
+        if (panelElRef.current) {
+          panelElRef.current.style.transformOrigin = frame.panelTransformOrigin;
+          panelElRef.current.style.transform = frame.panelTransform;
+          panelElRef.current.style.opacity = frame.panelOpacity.toFixed(3);
+          panelElRef.current.style.pointerEvents =
+            isSlidersOpen && frame.panelOpacity > 0.35 ? "auto" : "none";
+        }
+        if (osdPanelElRef.current) {
+          osdPanelElRef.current.style.opacity = "0";
+          osdPanelElRef.current.style.transform = `translate3d(${HIDDEN_X}px, ${osdY}px, 0)`;
+        }
       }
 
       if (settled) {
         animatingRef.current = false;
         requestRenderRef.current?.();
-        if (x >= HIDDEN_X - 1 && !visibleRef.current && !osdVisibleRef.current && osdActiveSentRef.current) {
-          osdActiveSentRef.current = false;
-          void invoke("set_side_hud_osd_active", { active: false }).catch(() => {});
+        if (fullyHidden && !visibleRef.current && !osdVisibleRef.current) {
+          if (surfaceActiveRef.current) {
+            surfaceActiveRef.current = false;
+            setSurfaceActive(false);
+          }
+          if (osdActiveSentRef.current) {
+            osdActiveSentRef.current = false;
+            void invoke("set_side_hud_osd_active", { active: false }).catch(() => {});
+          }
         }
       } else {
         animatingRef.current = true;
@@ -539,7 +605,7 @@ export function SideHudApp() {
     <div style={{ position: "relative", width: "100vw", height: "100vh", overflow: "hidden" }}>
       <BackdropSurface
         windowId="side-hud"
-        active={(visible || osdVisible) && !isFullscreen}
+        active={surfaceActive && !isFullscreen}
         capsulesRef={capsulesRef}
         opticsRef={opticsRef}
         performanceMode={settings.performanceMode}

@@ -31,6 +31,13 @@ import {
 } from "../../shared/settings";
 import type { MediaState } from "../notch/MusicTab";
 import type { ShelfFileInfo } from "../notch/ShelfTab";
+import {
+  SETTINGS_HANDOFF_FADE_MS,
+  SETTINGS_HANDOFF_TIMEOUT_MS,
+  computeHandoffFadeAlpha,
+  requestSettingsWindowWithMorph,
+  type SettingsMorphHandoffEvent,
+} from "../settings/settingsMorphClient";
 import { ControlCenterContent } from "./ControlCenterContent";
 import { DockContextMenu } from "./DockContextMenu";
 import { DockPreviewPopover } from "./DockPreviewPopover";
@@ -149,6 +156,11 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   const stackDragStartRef = useRef<{ x: number; y: number; path: string } | null>(null);
   const stackSuppressClickRef = useRef(false);
   const extraTimersRef = useRef<Set<number>>(new Set());
+  const settingsHandoffRef = useRef<{
+    panel: "launchpad" | "control-center";
+    startMs: number;
+    timerId: number | null;
+  } | null>(null);
 
   const [winSize, setWinSize] = useState(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 980,
@@ -245,6 +257,15 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       window.clearTimeout(smartHideTimerRef.current);
       smartHideTimerRef.current = null;
     }
+  }, []);
+
+  const clearSettingsHandoff = useCallback(() => {
+    const cur = settingsHandoffRef.current;
+    if (!cur) return;
+    if (cur.timerId !== null) {
+      window.clearTimeout(cur.timerId);
+    }
+    settingsHandoffRef.current = null;
   }, []);
 
   const morphRef = useRef({
@@ -378,6 +399,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     const wasFs = prevFullscreenRef.current;
     prevFullscreenRef.current = isFullscreen;
     if (isFullscreen && !wasFs) {
+      clearSettingsHandoff();
       setFsCanvasGrace(true);
       fsCanvasGraceRef.current = true;
       wakeDockLoopRef.current();
@@ -539,6 +561,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
   }, []);
 
   const closePanel = useCallback(() => {
+    clearSettingsHandoff();
     setTrayCtxMenu(null);
     const wasOpen = activePanelRef.current !== null;
     activePanelRef.current = null;
@@ -549,7 +572,44 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       }
       void invoke("set_dock_panel_hit_rect", { rect: null }).catch(() => {});
     }
-  }, [isSecondary]);
+  }, [clearSettingsHandoff, isSecondary]);
+
+  const completeInstantSettingsHandoff = useCallback(() => {
+    clearSettingsHandoff();
+    const mp = morphRef.current;
+    mp.pW = 0;
+    mp.pY = 0;
+    mp.vW = 0;
+    mp.vY = 0;
+    mp.w = 0;
+    mp.h = 0;
+    mp.lpSplit = 0;
+    mp.vLpSplit = 0;
+    mp.contentAlpha = 0;
+    mp.enterAlpha = 0;
+    mp.exitAlpha = 0;
+    mp.lastTarget = null;
+    mp.phase = "closed";
+    for (const el of [launchpadShellRef.current, ccShellRef.current]) {
+      if (!el) continue;
+      el.style.visibility = "hidden";
+      el.style.opacity = "0";
+      el.style.pointerEvents = "none";
+      el.style.willChange = "auto";
+    }
+    setTrayCtxMenu(null);
+    activePanelRef.current = null;
+    renderedPanelRef.current = null;
+    exitingPanelRef.current = null;
+    setActivePanel(null);
+    setRenderedPanel(null);
+    setExitingPanel(null);
+    if (!isSecondary) {
+      void invoke("set_dock_panel_active", { active: false }).catch(() => {});
+    }
+    void invoke("set_dock_panel_hit_rect", { rect: null }).catch(() => {});
+    wakeDockLoopRef.current();
+  }, [clearSettingsHandoff, isSecondary]);
 
   const ensureInstalledAppsLoaded = useCallback(() => {
     if (appsFetchedRef.current) return;
@@ -721,6 +781,20 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       : listen("dock:close-panel", () => {
           closePanel();
         });
+    const unlistenSettingsMorphHandoff = listen<SettingsMorphHandoffEvent>(
+      "settings:morph-handoff",
+      (ev) => {
+        if (cancelled) return;
+        const target = ev.payload?.sourceWindow;
+        if (target && target !== dockWindowId) return;
+        if (!settingsHandoffRef.current) return;
+        if (ev.payload?.instant) {
+          completeInstantSettingsHandoff();
+        } else {
+          closePanel();
+        }
+      }
+    );
     const unlistenSettings = listen<AppSettings>("settings:changed", (ev) => {
       setSettings(ev.payload);
       applyAccentColor(ev.payload.accentColor);
@@ -984,6 +1058,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
     return () => {
       cancelled = true;
       clearSmartHideTimer();
+      clearSettingsHandoff();
       if (dockRetryTimer !== null) {
         window.clearTimeout(dockRetryTimer);
         dockRetryTimer = null;
@@ -1002,6 +1077,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       void unlistenTimer.then((f) => f());
       void unlistenTogglePanel.then((f) => f());
       void unlistenClosePanel.then((f) => f());
+      void unlistenSettingsMorphHandoff.then((f) => f());
       void unlistenSettings.then((f) => f());
       void unlistenMedia.then((f) => f());
       void unlistenBottomOccupied.then((f) => f());
@@ -1012,7 +1088,18 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       void unlistenReposition.then((f) => f());
       void unlistenDrop.then((f) => f());
     };
-  }, [clearSmartHideTimer, togglePanel, closePanel, hidePreviewImmediately, isSecondary, showToast, updateAdaptiveTint]);
+  }, [
+    clearSettingsHandoff,
+    clearSmartHideTimer,
+    closePanel,
+    completeInstantSettingsHandoff,
+    dockWindowId,
+    hidePreviewImmediately,
+    isSecondary,
+    showToast,
+    togglePanel,
+    updateAdaptiveTint,
+  ]);
 
   useEffect(() => {
     updateAdaptiveTint(settings.adaptiveGlassColor);
@@ -1910,8 +1997,58 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
         const isLP = renPanel === "launchpad";
         const g = panelGeometry(renPanel, pillX, pillW);
         const settledFloatingK = Math.min(baseOpticsRef.current.smoothK, 14);
+        const handoff = settingsHandoffRef.current;
 
-        if (mp.phase === "morphing" && targetPanel) {
+        if (handoff && renPanel === handoff.panel) {
+          const elapsedMs = nowMs - handoff.startMs;
+          const fadeAlpha = computeHandoffFadeAlpha(elapsedMs);
+          if (mp.w <= 1 || mp.h <= 1) {
+            mp.x = g.tx;
+            mp.y = g.ty;
+            mp.w = g.tw;
+            mp.h = g.th;
+            mp.r = 26;
+          }
+          if (isLP && mp.lpSplit > 0.01) {
+            mp.lpSplit = Math.max(0, mp.lpSplit - dt / 0.085);
+            const lpBarH = Math.min(LP_PROFILE_BAR_H, mp.h * 0.25);
+            const barH = Math.max(16, lpBarH * Math.max(0.45, mp.lpSplit));
+            const lpGap = LP_PROFILE_GAP * mp.lpSplit;
+            const mainH = Math.max(24, mp.h - (barH + lpGap) * mp.lpSplit);
+            const barR = Math.min(barH * 0.5, mp.r + (barH * 0.5 - mp.r) * mp.lpSplit);
+            caps.push({ x: mp.x, y: mp.y, w: mp.w, h: mainH, radius: mp.r });
+            caps.push({
+              x: mp.x,
+              y: mp.y + mp.h - barH,
+              w: mp.w,
+              h: barH,
+              radius: barR,
+            });
+          } else {
+            mp.lpSplit = 0;
+            caps.push({ x: mp.x, y: mp.y, w: mp.w, h: mp.h, radius: mp.r });
+          }
+          dynamicSmoothK = settledFloatingK;
+          (Object.keys(shells) as Array<Exclude<PanelMode, null>>).forEach((k) => {
+            if (k !== renPanel) {
+              hideShell(shells[k]);
+            }
+          });
+          const activeShell = shells[renPanel];
+          if (activeShell) {
+            const subtleScale = 0.985 + 0.015 * fadeAlpha;
+            const cx = mp.x + mp.w * 0.5;
+            const cy = mp.y + mp.h * 0.5;
+            const left = cx - g.tw * subtleScale * 0.5;
+            const top = cy - g.th * subtleScale * 0.5;
+            activeShell.style.visibility = "visible";
+            activeShell.style.willChange = "transform, opacity";
+            activeShell.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0) scale(${subtleScale.toFixed(4)})`;
+            activeShell.style.opacity = fadeAlpha.toFixed(3);
+            activeShell.style.pointerEvents = "none";
+          }
+          morphSettled = elapsedMs >= SETTINGS_HANDOFF_FADE_MS && mp.lpSplit <= 0.01;
+        } else if (mp.phase === "morphing" && targetPanel) {
           const targetR = isTray ? 20 : 26;
           const targetLpSplit = isLP ? 1 : 0;
 
@@ -2793,6 +2930,43 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
       .catch(showToast);
   };
 
+  const handleOpenSettingsFromPanel = useCallback(
+    (panel: "launchpad" | "control-center", section: string | null) => {
+      clearSettingsHandoff();
+      const mp = morphRef.current;
+      const fallback = panelGeometry(panel, currentPillXRef.current, currentPillWRef.current);
+      const validLive = mp.w > 24 && mp.h > 24;
+      const sourceRect = {
+        sourceWindow: dockWindowId,
+        x: validLive ? mp.x : fallback.tx,
+        y: validLive ? mp.y : fallback.ty,
+        w: validLive ? mp.w : fallback.tw,
+        h: validLive ? mp.h : fallback.th,
+        radius: validLive ? mp.r : 26,
+        topFillet: 0,
+      };
+      const timerId = window.setTimeout(() => {
+        if (settingsHandoffRef.current?.timerId === timerId) {
+          closePanel();
+        }
+      }, SETTINGS_HANDOFF_TIMEOUT_MS);
+      settingsHandoffRef.current = {
+        panel,
+        startMs: performance.now(),
+        timerId,
+      };
+      wakeDockLoopRef.current();
+      void requestSettingsWindowWithMorph({
+        section,
+        origin: "dock",
+        sourceRect,
+      }).catch(() => {
+        closePanel();
+      });
+    },
+    [clearSettingsHandoff, closePanel, dockWindowId, panelGeometry]
+  );
+
   const hoveredEntry = hoveredIdx !== null ? orderedEntries[hoveredIdx] : null;
   const hoveredItemId =
     hoveredEntry?.kind === "launcher"
@@ -2885,6 +3059,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
           dockItems={items}
           onDockItemsChange={setItems}
           onRefreshApps={refreshInstalledApps}
+          onOpenSettings={(sec) => handleOpenSettingsFromPanel("launchpad", sec)}
           onClose={closePanel}
         />
       </div>
@@ -2922,6 +3097,7 @@ export function DockApp({ isSecondary = false, monitorIndex = -1 }: DockAppProps
             onToggleTimer={toggleTimer}
             onResetTimer={resetTimer}
             mediaArtBgOpacity={settings.mediaArtBgOpacity ?? 0.25}
+            onOpenSettings={(sec) => handleOpenSettingsFromPanel("control-center", sec)}
             onClose={closePanel}
           />
         </div>
